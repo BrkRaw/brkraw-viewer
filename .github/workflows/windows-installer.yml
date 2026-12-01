@@ -93,37 +93,68 @@ jobs:
       - name: Silent install
         shell: pwsh
         run: |
+          function Fail($reason) {
+            Write-Output "::error::$reason"
+            foreach ($n in "install.log","viewer.log") {
+              $f = Join-Path (Join-Path $env:LOCALAPPDATA "BrkRaw") $n
+              if (Test-Path $f) { Get-Content $f -Tail 30 | ForEach-Object { Write-Output "::error::${n}: $_" } }
+              else { Write-Output "::error::${n}: (not found)" }
+            }
+            exit 1
+          }
           $exe = (Get-ChildItem dist -Filter BrkRaw-Setup-*.exe | Select-Object -First 1).FullName
           $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA\BrkRaw\install.log" -ErrorAction SilentlyContinue; throw "installer exit $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) { Fail "installer exit $($p.ExitCode)" }
       - name: Check installed commands and shortcut
         shell: pwsh
         run: |
+          function Fail($reason) {
+            Write-Output "::error::$reason"
+            foreach ($n in "install.log","viewer.log") {
+              $f = Join-Path (Join-Path $env:LOCALAPPDATA "BrkRaw") $n
+              if (Test-Path $f) { Get-Content $f -Tail 30 | ForEach-Object { Write-Output "::error::${n}: $_" } }
+              else { Write-Output "::error::${n}: (not found)" }
+            }
+            exit 1
+          }
           $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
           $bin = Join-Path $root "bin"
           & "$bin\brkraw.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "brkraw --version failed" }
+          if ($LASTEXITCODE -ne 0) { Fail "brkraw --version failed (exit $LASTEXITCODE)" }
           & "$bin\brkraw.exe" viewer --help
-          if ($LASTEXITCODE -ne 0) { throw "brkraw viewer --help failed" }
+          if ($LASTEXITCODE -ne 0) { Fail "brkraw viewer --help failed (exit $LASTEXITCODE)" }
           $lnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "BrkRaw Viewer.lnk"
-          if (-not (Test-Path $lnk)) { throw "desktop shortcut missing: $lnk" }
+          if (-not (Test-Path $lnk)) { Fail "desktop shortcut missing: $lnk" }
           $item = (New-Object -ComObject Shell.Application).Namespace((Split-Path $lnk)).ParseName((Split-Path $lnk -Leaf))
           $target = $item.GetLink.Path
-          if (-not (Test-Path $target)) { throw "shortcut target missing: $target" }
-          if ($target -notlike "*pythonw.exe") { throw "unexpected shortcut target: $target" }
+          if (-not (Test-Path $target)) { Fail "shortcut target missing: $target" }
+          if ($target -notlike "*pythonw.exe") { Fail "unexpected shortcut target: $target" }
           $pyw = Join-Path $root "launch-viewer.pyw"
-          if (-not (Test-Path $pyw)) { throw "launch-viewer.pyw missing" }
-          & $target $pyw --check
-          if ($LASTEXITCODE -ne 0) { throw "launch-viewer.pyw --check failed" }
+          if (-not (Test-Path $pyw)) { Fail "launch-viewer.pyw missing" }
+          $pyexe = Join-Path (Split-Path $target) "python.exe"
+          if (-not (Test-Path $pyexe)) { Fail "python.exe missing next to shortcut target: $pyexe" }
+          & $pyexe $pyw --check
+          if ($LASTEXITCODE -ne 0) { Fail "launch-viewer.pyw --check failed with python.exe (exit $LASTEXITCODE)" }
+          $q = Start-Process -FilePath $target -ArgumentList "`"$pyw`"","--check" -Wait -PassThru
+          if ($q.ExitCode -ne 0) { Fail "launch-viewer.pyw --check failed with pythonw.exe (exit $($q.ExitCode))" }
       - name: Uninstall and check removal
         shell: pwsh
         run: |
+          function Fail($reason) {
+            Write-Output "::error::$reason"
+            foreach ($n in "install.log","viewer.log") {
+              $f = Join-Path (Join-Path $env:LOCALAPPDATA "BrkRaw") $n
+              if (Test-Path $f) { Get-Content $f -Tail 30 | ForEach-Object { Write-Output "::error::${n}: $_" } }
+              else { Write-Output "::error::${n}: (not found)" }
+            }
+            exit 1
+          }
           $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
           $un = Get-ChildItem $root -Filter "unins*.exe" | Select-Object -First 1
-          if (-not $un) { throw "uninstaller not found" }
+          if (-not $un) { Fail "uninstaller not found" }
           Start-Process -FilePath $un.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait | Out-Null
           Start-Sleep -Seconds 5
-          if (Test-Path $root) { throw "$root still exists after uninstall" }
+          if (Test-Path $root) { Fail "$root still exists after uninstall" }
       - name: Upload installer log
         if: always()
         uses: actions/upload-artifact@v4
