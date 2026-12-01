@@ -144,3 +144,13 @@ jobs:
           target="${{ steps.prerelease.outputs.value == 'true' && 'testpypi' || 'pypi' }}"
           tag="${{ steps.tag.outputs.value }}"
           gh workflow run publish.yml -f target="$target" -f tag="$tag"
+
+      - name: Trigger Windows installer workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.tag.outputs.value }}"
+          gh workflow run windows-installer.yml \
+            -f viewer_version="$tag" \
+            -f prerelease="${{ steps.prerelease.outputs.value }}" \
+            -f attach_tag="$tag"
