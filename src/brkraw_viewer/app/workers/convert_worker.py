@@ -24,6 +24,7 @@ from .protocol import (
     RegistryRequest,
     RegistryResult,
     ReleaseSharedRequest,
+    ReloadDatasetRequest,
 )
 from ..services import registry as registry_service
 from .shm import close_all_held_blocks, create_shared_array, release_held_blocks
@@ -225,6 +226,9 @@ def run_worker(
                 continue
             if isinstance(task, ReleaseSharedRequest):
                 release_held_blocks(task.names)
+                continue
+            if isinstance(task, ReloadDatasetRequest):
+                _reload_dataset(task.path)
                 continue
         except Exception as exc:
             logger.error("Worker loop exception: %s", exc, exc_info=True)
@@ -563,6 +567,19 @@ def _release_reco(key: tuple) -> None:
             logger.debug("Released reco %s (%s bytes)", key, nbytes)
     except Exception as exc:
         logger.debug("Release of reco %s failed: %s", key, exc)
+
+
+def _reload_dataset(path: str) -> None:
+    """Forget the loader and every cache entry of ``path`` (frees held data). Never raises."""
+    path = str(path)
+    for key in [k for k in list(_held_scans) + list(_held_recos) if k and k[0] == path]:
+        _release_reco(key)
+    for cache in (_held_recos, _held_scans, _held_hook_keys, _held_hook_data, _held_partial):
+        for key in [k for k in cache if k and k[0] == path]:
+            cache.pop(key, None)
+    for key in [k for k in _meta_cache if path in k]:
+        _meta_cache.pop(key, None)
+    _loader_cache.pop(path, None)
 
 
 def _release_others(keep: Optional[tuple], current: tuple) -> None:

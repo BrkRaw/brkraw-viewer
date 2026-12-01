@@ -39,6 +39,7 @@ from ..workers.protocol import (
     RegistryRequest,
     RegistryResult,
     ReleaseSharedRequest,
+    ReloadDatasetRequest,
 )
 
 from brkraw import api as brkapi
@@ -283,6 +284,15 @@ class ViewerController:
         else:
             if self._view is not None:
                 self._view.set_status(f"Convert completed: {len(result.saved_paths)} file(s)")
+
+    def _send_reload(self, path: object) -> None:
+        """Tell the worker to drop its caches for this dataset path."""
+        if not path:
+            return
+        try:
+            self._worker.submit(ReloadDatasetRequest(path=str(path)))
+        except Exception:
+            logger.debug("Could not send ReloadDatasetRequest", exc_info=True)
 
     def _send_release(self, names: list) -> None:
         """Tell the worker main is done with these shared blocks (needed on Windows)."""
@@ -3152,6 +3162,10 @@ class ViewerController:
 
     def action_open_dataset(self, path: Path) -> None:
         logger.debug("Open dataset: %s", path)
+        old_path = self.state.dataset.path
+        if old_path and str(old_path) != str(path):
+            self._send_reload(old_path)
+        self._send_reload(path)
         if self._external_name is not None:
             self.close_external()
         summary = self.dataset.open_dataset(path)
@@ -3280,6 +3294,7 @@ class ViewerController:
         self._apply_memory_config(cfg)
 
         if current_path:
+            self._send_reload(current_path)
             try:
                 summary = self.dataset.open_dataset(current_path)
                 self.state.dataset.path = summary.path

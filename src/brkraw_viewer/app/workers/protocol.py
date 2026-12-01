@@ -161,3 +161,11 @@ class ReleaseSharedRequest:
     Nothing is put on the output queue."""
 
     names: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReloadDatasetRequest:
+    """Main reopened (or refreshed) the dataset at ``path``; the worker drops everything it caches
+    for that path so new or grown scans are read again. Nothing is put on the output queue."""
+
+    path: str

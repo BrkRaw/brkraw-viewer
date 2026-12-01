@@ -34,7 +34,7 @@ Temporary ROIs of the shown scan.
 
 | Call | Result |
 |---|---|
-| `list()` | list of `{id, shape, axis, index, n, colour}` |
+| `list()` | list of `{id, shape, geometry, axis, index, n, colour}`; `geometry` is a list of floats in the same form `add` takes (rect `(u0, u1, v0, v1)`, inclusive pixels) |
 | `add(shape, geometry, axis=2, index=None)` | new ROI id (string) |
 | `remove(roi_id)` | removes one ROI; unknown id raises `ValueError` |
 | `clear()` | removes all ROIs |
@@ -67,6 +67,8 @@ callback is logged (logger `brkraw_viewer.viewer_api`) and never stops the viewe
 | `scan_changed` | `scan_id, reco_id` (`reco_id` is `None` when only the scan changed) |
 | `roi_added`, `roi_removed`, `roi_changed` | `id` |
 | `viewer_ready` | `scan_id` and further keyword arguments; accept `**kwargs` |
+| `external_opened` | `name` (an external image is shown) |
+| `external_closed` | `name` (external mode ended) |
 | `viewer_invalidated` | none; fires first when the scan or grid changes, while the old grid is still known |
 
 Write callbacks with `**kwargs` so added arguments do not break them.
@@ -103,6 +105,15 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
 `viewer_api.output_options() -> dict`
 
 - Returns the Convert tab options as a dict with keys `sidecar` (write a JSON sidecar), `sidecar_format` (sidecar file format) and `compress` (compress the NIfTI output).
+
+## External image mode
+
+Module-level calls on `viewer_api`, used by an extension that shows its own 3D or 4D array (for example a NIfTI it produced) in the Viewer tab.
+
+- `viewer_api.open_external(data, affine, *, name, tr=None)`: shows `data` (3D `x, y, z` or 4D `x, y, z, t`, numeric) with the 4x4 `affine`, read-only. `name` is a non-empty label; `tr` is None or a positive number in seconds. Bad input raises `ValueError`. The loaded dataset is unloaded, any ROI is dropped, and the Viewer tab is selected. Addons, Params and Convert are disabled. Fires `viewer_ready` then `external_opened` (`name`).
+- `viewer_api.close_external()`: leaves the mode, clears the image and re-enables the tabs; fires `external_closed` (`name`). No-op outside the mode.
+- `viewer_api.external_mode`: True while an external image is shown.
+- While the mode is on, saving and convert are refused: `save_overlay` and `output_base` raise `ValueError` (close the external image first); exports from the UI show a refusal in the status bar. Opening a dataset or another external image closes the current one first.
 
 ## Aliases
 
