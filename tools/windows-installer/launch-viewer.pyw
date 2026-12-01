@@ -1,7 +1,7 @@
 """Start the BrkRaw viewer without a console window.
 
 The shortcut runs the installed tool environment's pythonw.exe with this file:
-  {localappdata}\\BrkRaw\\tools\\brkraw-viewer\\Scripts\\pythonw.exe launch-viewer.pyw
+  {localappdata}\\BrkRaw\\tools\\brkraw\\Scripts\\pythonw.exe launch-viewer.pyw
 pythonw has no console, so sys.stdout and sys.stderr are None; they are
 redirected to {LOCALAPPDATA}\\BrkRaw\\viewer.log before brkraw is imported.
 With --check it runs `viewer --help` and exits 0 only if it ends with

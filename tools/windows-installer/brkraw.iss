@@ -47,8 +47,8 @@ Source: "launch-viewer.pyw"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\src\brkraw_viewer\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userdesktop}\BrkRaw Viewer"; Filename: "{app}\tools\brkraw-viewer\Scripts\pythonw.exe"; Parameters: """{app}\launch-viewer.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
-Name: "{userprograms}\BrkRaw Viewer"; Filename: "{app}\tools\brkraw-viewer\Scripts\pythonw.exe"; Parameters: """{app}\launch-viewer.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\icon.ico"
+Name: "{userdesktop}\BrkRaw Viewer"; Filename: "{app}\tools\brkraw\Scripts\pythonw.exe"; Parameters: """{app}\launch-viewer.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
+Name: "{userprograms}\BrkRaw Viewer"; Filename: "{app}\tools\brkraw\Scripts\pythonw.exe"; Parameters: """{app}\launch-viewer.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\icon.ico"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
