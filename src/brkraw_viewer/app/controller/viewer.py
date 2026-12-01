@@ -28,6 +28,7 @@ from ..services.viewer_config import load_viewer_config, resolve_cache_dir
 from ..services.worker_manager import WorkerManager
 from ..services.registry import load_registry
 from ..workers.shm import release_shared_array
+from ..workers import shm as _shm
 from ..workers.protocol import (
     ConvertRequest,
     ConvertResult,
@@ -37,6 +38,7 @@ from ..workers.protocol import (
     TimecourseResult,
     RegistryRequest,
     RegistryResult,
+    ReleaseSharedRequest,
 )
 
 from brkraw import api as brkapi
@@ -278,6 +280,18 @@ class ViewerController:
             if self._view is not None:
                 self._view.set_status(f"Convert completed: {len(result.saved_paths)} file(s)")
 
+    def _send_release(self, names: list) -> None:
+        """Tell the worker main is done with these shared blocks (needed on Windows)."""
+        if not getattr(_shm, "_IS_WINDOWS", False):
+            return
+        names = tuple(n for n in names if n)
+        if not names:
+            return
+        try:
+            self._worker.submit(ReleaseSharedRequest(names=names))
+        except Exception:
+            logger.debug("Could not send ReleaseSharedRequest", exc_info=True)
+
     def _on_volume_result(self, result: LoadVolumeResult) -> None:
         logger.debug(
             "Volume result: job=%s error=%s shape=%s slicepacks=%s frames=%s",
@@ -303,6 +317,7 @@ class ViewerController:
         if self._viewer_job_id and result.job_id != self._viewer_job_id:
             # Nobody will read this result: free its shared memory.
             release_shared_array(result.shm_name)
+            self._send_release([result.shm_name])
             return
         if result.shm_name is None:
             if self._view is not None:
@@ -316,9 +331,11 @@ class ViewerController:
             data = map_shared_array(result.shm_name, result.shape, result.dtype)
         except Exception as exc:
             release_shared_array(result.shm_name)
+            self._send_release([result.shm_name])
             if self._view is not None:
                 self._view.set_status(f"Load failed: {exc}")
             return
+        self._send_release([result.shm_name])
         self._viewer_raw_volume = data
         self._viewer_raw_affine = result.affine
         data = self._reorient_viewer_volume()

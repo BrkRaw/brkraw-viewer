@@ -23,9 +23,10 @@ from .protocol import (
     TimecourseResult,
     RegistryRequest,
     RegistryResult,
+    ReleaseSharedRequest,
 )
 from ..services import registry as registry_service
-from .shm import create_shared_array
+from .shm import close_all_held_blocks, create_shared_array, release_held_blocks
 
 logger = logging.getLogger("brkraw.worker")
 _loader_cache: dict[str, brkapi.BrukerLoader] = {}
@@ -222,9 +223,13 @@ def run_worker(
             if isinstance(task, RegistryRequest):
                 _process_registry(task, output_queue)
                 continue
+            if isinstance(task, ReleaseSharedRequest):
+                release_held_blocks(task.names)
+                continue
         except Exception as exc:
             logger.error("Worker loop exception: %s", exc, exc_info=True)
             output_queue.put(ConvertResult(job_id="", saved_paths=[], error=f"Worker loop error: {exc}"))
+    close_all_held_blocks()
     logger.info("Worker stopped.")
 
 

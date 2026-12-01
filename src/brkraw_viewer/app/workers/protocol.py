@@ -153,3 +153,11 @@ class RegistryResult:
     removed: int = 0
     skipped: int = 0
     error: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ReleaseSharedRequest:
+    """Main is done with these shared-memory blocks; the worker may close its handles.
+    Nothing is put on the output queue."""
+
+    names: Tuple[str, ...]

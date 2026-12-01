@@ -15,6 +15,7 @@ from ..workers.protocol import (
     TimecourseResult,
     RegistryRequest,
     RegistryResult,
+    ReleaseSharedRequest,
 )
 
 logger = logging.getLogger("brkraw.manager")
@@ -69,7 +70,7 @@ class WorkerManager:
         self._running = False
         logger.info("Worker stopped.")
 
-    def submit(self, request: ConvertRequest | LoadVolumeRequest | TimecourseRequest | RegistryRequest) -> None:
+    def submit(self, request: ConvertRequest | LoadVolumeRequest | TimecourseRequest | RegistryRequest | ReleaseSharedRequest) -> None:
         if not self._running:
             self.start()
         self._input_queue.put(request)
