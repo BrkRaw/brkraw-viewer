@@ -21,9 +21,18 @@ try {
 
     function Run-Step($title, $uvArgs) {
         Log ("STEP " + $title + ": uv " + ($uvArgs -join " "))
-        $out = & $uv @uvArgs 2>&1 | Out-String
-        Log $out
-        if ($LASTEXITCODE -ne 0) { throw ("step failed ($title), exit code $LASTEXITCODE") }
+        # Windows PowerShell 5.1 turns native stderr lines into ErrorRecords; "Stop" would abort on
+        # uv's normal progress output. Relax it for the native call only and judge by exit code.
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & $uv @uvArgs 2>&1 | ForEach-Object { Log ([string]$_) }
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($code -ne 0) { throw ("step failed ($title), exit code $code") }
     }
 
     Run-Step "python" @("python", "install", "3.12")
