@@ -85,7 +85,7 @@ def test_rois_add_list_remove_clear(env, api):
     assert (a, b) == ("R1", "R2")
     rows = api.rois.list()
     assert [r["id"] for r in rows] == ["R1", "R2"]
-    assert set(rows[0]) == {"id", "shape", "axis", "index", "n", "colour"}
+    assert set(rows[0]) == {"id", "shape", "axis", "index", "n", "colour", "geometry"}
     assert rows[0]["shape"] == "rect" and rows[0]["axis"] == 2 and rows[0]["index"] == 1 and rows[0]["n"] == 4
     assert rows[0]["colour"] != rows[1]["colour"]
     api.rois.remove("R1")
@@ -237,7 +237,7 @@ def test_view_setters_without_a_scan_raise(env, api):
 def test_event_names_are_the_specified_set():
     assert set(EVENT_NAMES) == {
         "crosshair_changed", "frame_changed", "scan_changed", "roi_added", "roi_removed",
-        "roi_changed", "viewer_ready", "viewer_invalidated",
+        "roi_changed", "viewer_ready", "viewer_invalidated", "external_opened", "external_closed",
     }
 
 

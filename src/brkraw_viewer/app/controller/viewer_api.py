@@ -29,6 +29,8 @@ EVENT_NAMES = (
     "roi_changed",
     "viewer_ready",
     "viewer_invalidated",
+    "external_opened",
+    "external_closed",
 )
 SPACES = ("raw", "scanner", "subject_ras")
 
@@ -63,7 +65,7 @@ class EventsAPI:
             raise ValueError(f"token: got {token!r}, expected a token returned by subscribe and not yet unsubscribed")
         del self._subs[token]
 
-    def _emit(self, name: str, **payload: Any) -> None:
+    def _emit(self, name: str, /, **payload: Any) -> None:
         for token, (ev, cb) in list(self._subs.items()):
             if ev != name or token not in self._subs:
                 continue
@@ -80,9 +82,12 @@ class ROIsAPI:
         self._ctl = ctl
 
     def list(self) -> List[dict]:
+        """ROIs in creation order: ``id``, ``shape``, ``geometry`` (list of numbers), ``axis``, ``index``,
+        ``n`` (voxels) and ``colour``."""
         _main_thread()
         return [
-            {"id": r["id"], "shape": r["shape"], "axis": r["axis"], "index": r["index"],
+            {"id": r["id"], "shape": r["shape"], "geometry": [float(v) for v in r["geometry"]],
+             "axis": r["axis"], "index": r["index"],
              "n": int(r["n_mask"]), "colour": r["colour"]}
             for r in self._ctl.rois()
         ]
@@ -250,6 +255,31 @@ class ViewerAPI:
         self.rois = ROIsAPI(ctl)
         self.view = ViewAPI(ctl)
 
+    def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
+        """Show an array in the Viewer tab like a scan (temporary, read-only, never saved).
+
+        ``data``: 3D or 4D (x, y, z[, t]) numeric array (copied, shown as float), ``affine``: finite
+        4x4, ``name``: label for the title/status, ``tr``: optional seconds per frame. Any loaded
+        dataset is unloaded (as closing it does). The Addons, Params and Convert tabs are disabled,
+        ``external_mode`` is True, and the status reads "External image: <name> (read-only, not
+        saved)". ``layers.get_image()`` returns the array on the display grid. Fires
+        ``external_opened`` (payload ``name``). Bad input raises ValueError. ROI timecourses over
+        frames are not computed in this mode.
+        """
+        _main_thread()
+        self._ctl.open_external(data, affine, name=name, tr=tr)
+
+    def close_external(self) -> None:
+        """Leave external mode: clear the image, re-enable the tabs, fire ``external_closed``."""
+        _main_thread()
+        self._ctl.close_external()
+
+    @property
+    def external_mode(self) -> bool:
+        """True while an external image is shown."""
+        _main_thread()
+        return self._ctl.external_mode
+
     def output_base(
         self,
         scan_id: Optional[int] = None,
@@ -264,6 +294,7 @@ class ViewerAPI:
         output folder, an absolute one is used as is.
         """
         _main_thread()
+        self._ctl._refuse_external("output_base")
         ds = self._ctl.state.dataset
         sid = _int("scan_id", scan_id) if scan_id is not None else ds.selected_scan_id
         rid = _int("reco_id", reco_id) if reco_id is not None else ds.selected_reco_id

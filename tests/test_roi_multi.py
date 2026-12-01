@@ -263,3 +263,13 @@ def test_set_roi_colour_updates_outline_list_and_plot_line(env, monkeypatch):
         env.set_roi_colour(rid, "red")
     with pytest.raises(ValueError):
         env.set_roi_colour("R9", "#112233")
+
+
+@pytest.mark.parametrize("shape", ["rect", "ellipse"])
+def test_api_rois_list_carries_geometry(env, monkeypatch, shape):  # noqa: F811
+    _windows(env, monkeypatch)
+    rid = env.set_roi(shape, (2, 5, 1, 3), axis=2)
+    entry = env.viewer_api.rois.list()[0]
+    assert entry["id"] == rid and entry["shape"] == shape
+    assert entry["geometry"] == [float(v) for v in env.rois()[0]["geometry"]]
+    assert all(isinstance(v, (int, float)) for v in entry["geometry"])

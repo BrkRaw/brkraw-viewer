@@ -68,6 +68,7 @@ def _api(tmp_path, planned):
         _convert_output_dir=tmp_path,
         _convert_sidecar_enabled=True,
         _convert_sidecar_format="yaml",
+        _refuse_external=lambda what: None,
     )
     calls = []
 
