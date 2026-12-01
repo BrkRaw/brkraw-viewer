@@ -89,6 +89,21 @@ api.overlays.clear(owner, plane=None)
 Note: at the time of writing this section follows the approved spec (item B of the viewer API work); the overlay
 code was not yet merged in the tree this page was checked against, so confirm `getattr(api, "overlays", None)`.
 
+## Output helpers
+
+Two module-level helpers on `viewer_api` let an extension write next to where the Convert tab would write.
+
+`viewer_api.output_base(scan_id=None, reco_id=None, *, subdir=None) -> Path`
+
+- Returns the base path the Convert tab would use: the output folder plus the rendered layout name, without a file extension. Sub-folders in the layout (for example `sub-01/func/...`) are kept, as in `brkraw convert`.
+- `subdir`: a relative path is joined to the output folder; an absolute path is used as is.
+- A layout name that is absolute or contains `..` is not used as folders: it is flattened into one file name (`/` becomes `_`, runs of dots are removed) and a warning is logged; no error is raised.
+- Returns the first planned output path with a trailing `.nii.gz` removed; if no path is planned it falls back to `scan###_reco###` in the output folder. Without a shown scan, `scan_id` is required (`ValueError`).
+
+`viewer_api.output_options() -> dict`
+
+- Returns the Convert tab options as a dict with keys `sidecar` (write a JSON sidecar), `sidecar_format` (sidecar file format) and `compress` (compress the NIfTI output).
+
 ## Aliases
 
 The earlier provisional controller calls keep working and are aliases: `set_roi` (= `rois.add`), `clear_roi`

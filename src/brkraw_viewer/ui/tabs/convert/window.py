@@ -56,6 +56,8 @@ class ConvertTab:
         self._output_dir_var.trace_add("write", lambda *_: self._on_output_dir_change())
         self._convert_sidecar_var = tk.BooleanVar(master=parent, value=False)
         self._convert_sidecar_format_var = tk.StringVar(master=parent, value="json")
+        self._convert_sidecar_var.trace_add("write", lambda *_: self._on_sidecar_change())
+        self._convert_sidecar_format_var.trace_add("write", lambda *_: self._on_sidecar_change())
         self._use_viewer_orientation_var = tk.BooleanVar(master=parent, value=True)
         self._space_var = tk.StringVar(master=parent, value="scanner")
         self._subject_type_var = tk.StringVar(master=parent, value="Biped")
@@ -548,6 +550,11 @@ class ConvertTab:
             sidecar_enabled=self._convert_sidecar_var.get(),
             sidecar_format=self._convert_sidecar_format_var.get(),
         )
+
+    def _on_sidecar_change(self) -> None:
+        handler = getattr(self._cb, "on_convert_sidecar_change", None)
+        if callable(handler):
+            handler(self._convert_sidecar_var.get(), self._convert_sidecar_format_var.get())
 
     def _on_output_dir_change(self) -> None:
         handler = getattr(self._cb, "on_convert_output_dir_change", None)

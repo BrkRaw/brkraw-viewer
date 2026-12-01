@@ -272,6 +272,7 @@ def _process_convert(task: ConvertRequest, output_queue: multiprocessing.Queue) 
                 break
             dest = task.output_paths[i]
             logger.info("Saving output %d to %s", i + 1, dest)
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
 
             if hasattr(img, "to_filename"):
                 img.to_filename(dest)
@@ -340,6 +341,7 @@ def _write_sidecars(
     for dest in output_paths:
         try:
             logger.debug("Writing sidecar for %s", dest)
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
             _write_sidecar(Path(dest), meta, sidecar_format=sidecar_format)
         except Exception as exc:
             logger.error("Sidecar write failed for %s: %s", dest, exc, exc_info=True)

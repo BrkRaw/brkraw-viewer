@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -248,6 +249,55 @@ class ViewerAPI:
         self.events = EventsAPI()
         self.rois = ROIsAPI(ctl)
         self.view = ViewAPI(ctl)
+
+    def output_base(
+        self,
+        scan_id: Optional[int] = None,
+        reco_id: Optional[int] = None,
+        *,
+        subdir: Optional[str] = None,
+    ) -> Path:
+        """Base path (no extension) the Convert tab would use for a scan/reco.
+
+        Output folder (plus ``subdir``) joined with the rendered layout name, which may hold
+        sub-folders. Defaults to the shown scan/reco. A relative ``subdir`` is joined to the
+        output folder, an absolute one is used as is.
+        """
+        _main_thread()
+        ds = self._ctl.state.dataset
+        sid = _int("scan_id", scan_id) if scan_id is not None else ds.selected_scan_id
+        rid = _int("reco_id", reco_id) if reco_id is not None else ds.selected_reco_id
+        if sid is None:
+            raise ValueError("scan_id: no scan is shown, pass scan_id")
+        if rid is None:
+            recos = [int(r) for r, _ in self._ctl.dataset.reco_entries(int(sid))]
+            rid = recos[0] if recos else 1
+        out_dir = Path(self._ctl._convert_output_dir or Path.cwd())
+        if subdir is not None:
+            sub = Path(str(subdir))
+            out_dir = sub if sub.is_absolute() else out_dir / sub
+        planned = self._ctl._plan_output_paths(
+            output_dir=out_dir,
+            base_name="",
+            scan_id=int(sid),
+            reco_id=int(rid),
+        )
+        if planned:
+            first = Path(planned[0])
+            name = first.name
+            if name.endswith(".nii.gz"):
+                name = name[:-7]
+            return first.with_name(name)
+        return out_dir / f"scan{int(sid):03d}_reco{int(rid):03d}"
+
+    def output_options(self) -> dict:
+        """The Convert tab's current ``sidecar``, ``sidecar_format`` and ``compress`` choices."""
+        _main_thread()
+        return {
+            "sidecar": bool(self._ctl._convert_sidecar_enabled),
+            "sidecar_format": str(self._ctl._convert_sidecar_format),
+            "compress": True,  # the viewer always writes .nii.gz
+        }
 
     @property
     def overlays(self):

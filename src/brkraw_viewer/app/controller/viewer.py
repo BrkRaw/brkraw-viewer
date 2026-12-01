@@ -166,6 +166,8 @@ class ViewerController:
         self._convert_layout_auto = True
         self._convert_layout_template = ""
         self._convert_output_dir: Path = Path.cwd()
+        self._convert_sidecar_enabled: bool = False
+        self._convert_sidecar_format: str = "json"
         self._context_map_path: Optional[str] = None
         self._convert_layout_cache_key: Optional[tuple] = None
         self._convert_use_viewer_orientation: bool = True
@@ -3916,6 +3918,8 @@ class ViewerController:
 
         out_dir = Path(output_dir) if output_dir else Path.cwd()
         self._convert_output_dir = out_dir
+        self._convert_sidecar_enabled = bool(sidecar_enabled)
+        self._convert_sidecar_format = sidecar_format or "json"
         out_dir.mkdir(parents=True, exist_ok=True)
         base = base_name.strip()
         if not base:
@@ -4043,6 +4047,8 @@ class ViewerController:
         )
         output_dir = Path(output_dir) if output_dir else Path.cwd()
         self._convert_output_dir = output_dir
+        self._convert_sidecar_enabled = bool(sidecar_enabled)
+        self._convert_sidecar_format = sidecar_format or "json"
         planned = self._plan_output_paths(
             output_dir=output_dir,
             base_name=layout_template.strip() if layout_template else "",
@@ -4061,6 +4067,10 @@ class ViewerController:
         settings = f"Layout source: {layout_source}\nAuto: {layout_auto}\nTemplate: {layout_template or '(config)'}\n"
         self._view.set_convert_preview_text(preview_text)
         self._view.set_convert_settings_text(settings)
+
+    def on_convert_sidecar_change(self, enabled: bool, sidecar_format: str) -> None:
+        self._convert_sidecar_enabled = bool(enabled)
+        self._convert_sidecar_format = sidecar_format or "json"
 
     def on_convert_output_dir_change(self, output_dir: str) -> None:
         self._convert_output_dir = Path(output_dir) if output_dir else Path.cwd()

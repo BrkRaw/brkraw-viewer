@@ -1,3 +1,33 @@
+# Release v0.5.0b3
+
+Date: 2026-12-01
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.5.0b2
+
+Summary
+
+- Viewer outputs keep layout sub-folders like `brkraw convert`.
+- Loading a scan on Windows no longer fails with WinError 2.
+- New extension API `viewer_api.output_base(...)` and `output_options()`.
+- Windows and macOS installers, with install guides.
+
+New features
+
+- Extension API `viewer_api.output_base(...)` and `viewer_api.output_options()` (WI-0129): the base output path the Convert tab would use, and its sidecar and compression options. See docs/dev/viewer-api.md.
+- Windows installer (BrkRaw-Setup .exe: per-user, bundled uv, Python 3.12, desktop shortcut) and macOS installers (.dmg for Apple silicon and Intel; not notarized), built by CI and attachable to a release. Install guides: docs/install-windows.md and docs/install-macos.md.
+
+Fixes
+
+- Viewer outputs keep layout sub-folders like `brkraw convert`: a context map layout_template such as `sub-01/func/...` was flattened to `sub-01_func_...`. A layout name that is absolute or contains `..` is not used as folders but flattened into one file name, with a warning logged (WI-0129).
+- Loading a scan on Windows failed with WinError 2 because the shared memory block was closed before the main process mapped it; the worker now keeps the block until the main process releases it (WI-0113).
+
+CI
+
+- windows-latest shared memory test job.
+- Installer workflows build the viewer from source on branch pushes.
+
 # Release v0.5.0b2
 
 Date: 2026-12-01
