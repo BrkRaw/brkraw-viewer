@@ -22,10 +22,16 @@ nav:
       - Addon & Params: user/addon-params.md
       - Convert: user/convert.md
       - Config: user/config.md
+      - Examples: user/examples.md
+      - Try new features: user/try-new-features.md
   - Extensions:
       - Overview: extensions/index.md
   - Developer Guide:
       - Viewer Hooks: dev/hooks.md
       - GUI Best Practices: dev/gui.md
-      - Release Flow: dev/release.md
+      - Release Flow: dev/releasing.md
       - Contributors: dev/contributors.md
+      - How-to: dev/howto.md
+      - Style Notes: STYLE.md
+  - References:
+      - Public Bruker 4D Datasets: references/public-bruker-4d-datasets.md

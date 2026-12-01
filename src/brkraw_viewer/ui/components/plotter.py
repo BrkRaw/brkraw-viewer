@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
@@ -94,6 +95,11 @@ class PlotCanvas(ttk.Frame):
         self._invert_x: bool = False
         self._xlim: Optional[Tuple[float, float]] = None
         self._ylim: Optional[Tuple[float, float]] = None
+        self._bands: list[Tuple[Sequence[float], Sequence[float], str]] = []  # (low, high, colour)
+        # frames never acquired: (first lost x, last lost x), shaded grey and labelled "data lost"
+        self._lost: Optional[Tuple[float, float]] = None
+        self._lost_tip_text = ""
+        self._lost_tip = None
 
         # Hist
         self._hist_bins: Optional[Sequence[float]] = None  # bin edges
@@ -153,7 +159,7 @@ class PlotCanvas(ttk.Frame):
             from ..assets import load_icon
             from ..components.icon_button import IconButton
 
-            self._capture_icon = load_icon("viewport-capture.png", size=(12, 12), invert=True)
+            self._capture_icon = load_icon("viewport-capture.png", size=(12, 12), invert=True, master=self)
             if self._capture_icon is not None:
                 self._capture_btn = IconButton(
                     self._canvas,
@@ -218,6 +224,27 @@ class PlotCanvas(ttk.Frame):
         self._ylim = None
         self._schedule_redraw()
 
+    def _show_lost_tip(self, event) -> None:
+        self._hide_lost_tip()
+        try:
+            tip = tk.Toplevel(self._canvas)
+            tip.wm_overrideredirect(True)
+            tip.wm_geometry(f"+{event.x_root + 12}+{event.y_root + 12}")
+            tk.Label(tip, text=self._lost_tip_text, background="#ffffe0", foreground="#000000",
+                     relief="solid", borderwidth=1).pack()
+            self._lost_tip = tip
+        except tk.TclError:
+            self._lost_tip = None
+
+    def _hide_lost_tip(self, _event=None) -> None:
+        tip = getattr(self, "_lost_tip", None)
+        self._lost_tip = None
+        if tip is not None:
+            try:
+                tip.destroy()
+            except tk.TclError:
+                pass
+
     def set_lines(
         self,
         x: Sequence[float],
@@ -230,8 +257,12 @@ class PlotCanvas(ttk.Frame):
         ylim: Optional[Tuple[float, float]] = None,
         x_fmt: Callable[[float], str] | None = None,
         y_fmt: Callable[[float], str] | None = None,
+        bands: Optional[Sequence[Tuple[Sequence[float], Sequence[float], str]]] = None,
+        lost: Optional[Tuple[float, float]] = None,
     ) -> None:
         self._mode = "lines"
+        self._lost = None if lost is None else (float(lost[0]), float(lost[1]))
+        self._bands = [(lo, hi, col) for lo, hi, col in (bands or [])]
         self._x = x
         self._ys = [y for y in ys]
         self._invert_x = bool(invert_x)
@@ -491,6 +522,13 @@ class PlotCanvas(ttk.Frame):
         else:
             y_min = float(min(min(y[:n]) for y in ys))
             y_max = float(max(max(y[:n]) for y in ys))
+            for lo, hi, _col in self._bands:
+                lo_f = [float(v) for v in lo[:n] if math.isfinite(float(v))]
+                hi_f = [float(v) for v in hi[:n] if math.isfinite(float(v))]
+                if lo_f:
+                    y_min = min(y_min, min(lo_f))
+                if hi_f:
+                    y_max = max(y_max, max(hi_f))
 
         if x_max == x_min:
             x_max = x_min + 1.0
@@ -534,6 +572,32 @@ class PlotCanvas(ttk.Frame):
             return x_max <= v <= x_min
 
         c = self._canvas
+        if self._lost is not None:
+            first, last = self._lost
+            left = max(l, x_to_px(max(first - 0.5, min(x_min, x_max))))
+            right = min(r, x_to_px(min(last, max(x_min, x_max))))
+            if right > left:
+                c.create_rectangle(left, t, right, b, fill="#6a6a6a", outline="", stipple="gray50", tags="lost")
+                mark = c.create_text((left + right) // 2, t + 12, text="!", fill=self.theme.text,
+                                     font=("TkDefaultFont", 11, "bold"), tags=("lost", "lost_marker"))
+                self._lost_tip_text = f"data lost (frames {int(round(first))}..{int(round(last))})"
+                c.tag_bind(mark, "<Enter>", self._show_lost_tip)
+                c.tag_bind(mark, "<Leave>", self._hide_lost_tip)
+        for lo, hi, col in self._bands:
+            up: list[int] = []
+            down: list[int] = []
+            for k in idx:
+                xv = float(x[k])
+                if not in_xrange(xv) or k >= len(lo) or k >= len(hi):
+                    continue
+                lv, hv = float(lo[k]), float(hi[k])
+                if not (math.isfinite(lv) and math.isfinite(hv)):
+                    continue
+                px = x_to_px(xv)
+                up.extend([px, y_to_py(hv)])
+                down = [px, y_to_py(lv)] + down
+            if len(up) >= 4:
+                c.create_polygon(*up, *down, fill=col, outline="", stipple="gray25")
         for trace_i, y in enumerate(ys):
             style = self._line_styles[trace_i] if trace_i < len(self._line_styles) else LineStyle()
 

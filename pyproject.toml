@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brkraw-viewer"
-version = "0.4.2"
+version = "0.5.0b2"
 description = "BrkRaw scan viewer plugin for brkraw CLI."
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-  "brkraw>=0.5.5",
+  "brkraw>=0.6.1rc3,<0.7",
   "nibabel>=5.0",
   "pillow>=10.0",
   "ruamel.yaml>=0.17.0",
@@ -29,10 +29,26 @@ docs = [
 test = [
   "pytest>=7.4",
 ]
+dev = [
+  "pytest>=7.4",
+]
+
+[tool.uv]
+# Temporary: brkraw 0.6.1rc3 is a pre-release on TestPyPI only. Remove this index
+# and the brkraw source when brkraw 0.6.1 is on PyPI, then run `uv lock`.
+
+[[tool.uv.index]]
+name = "testpypi"
+url = "https://test.pypi.org/simple/"
+explicit = true
+
+[tool.uv.sources]
+brkraw = { index = "testpypi" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -m 'not realdata'"
+markers = ["realdata: needs the public PV5.1 dataset (BRKRAW_VIEWER_REALDATA) and a display; deselected by default, run with -m realdata"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

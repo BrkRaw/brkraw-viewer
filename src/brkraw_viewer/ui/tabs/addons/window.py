@@ -59,10 +59,13 @@ class AddonsTab:
         except Exception:
             pass
 
+        # One editor window per target file (and rule category), so a later Save cannot overwrite
+        # the changes of an earlier window.
+        self._editor_windows: Dict[tuple, Any] = {}
         self._addon_rule_sections: Dict[str, Dict[str, Any]] = {}
         self._addon_spec_sections: Dict[str, Dict[str, Any]] = {}
-        self._addon_context_map_var = tk.StringVar(value="")
-        self._addon_context_status_var = tk.StringVar(value="No context map")
+        self._addon_context_map_var = tk.StringVar(master=parent, value="")
+        self._addon_context_status_var = tk.StringVar(master=parent, value="No context map")
         self._addon_transform_text: Optional[tk.Text] = None
         self._spec_tabs: Optional[ttk.Notebook] = None
 
@@ -70,12 +73,12 @@ class AddonsTab:
 
         for category in ("info_spec", "metadata_spec", "converter_hook"):
             self._addon_rule_sections[category] = {
-                "file_var": tk.StringVar(value="None"),
-                "name_var": tk.StringVar(value="None"),
-                "auto_var": tk.BooleanVar(value=True),
-                "status_var": tk.StringVar(value="Not configured"),
-                "desc_var": tk.StringVar(value=""),
-                "hook_var": tk.StringVar(value="None"),
+                "file_var": tk.StringVar(master=parent, value="None"),
+                "name_var": tk.StringVar(master=parent, value="None"),
+                "auto_var": tk.BooleanVar(master=parent, value=True),
+                "status_var": tk.StringVar(master=parent, value="Not configured"),
+                "desc_var": tk.StringVar(master=parent, value=""),
+                "hook_var": tk.StringVar(master=parent, value="None"),
                 "file_combo": None,
                 "combo": None,
                 "browse_button": None,
@@ -84,11 +87,11 @@ class AddonsTab:
             }
         for category in ("info_spec", "metadata_spec"):
             self._addon_spec_sections[category] = {
-                "auto_var": tk.BooleanVar(value=True),
-                "file_var": tk.StringVar(value="None"),
-                "name_var": tk.StringVar(value=""),
-                "status_var": tk.StringVar(value="Not configured"),
-                "desc_var": tk.StringVar(value=""),
+                "auto_var": tk.BooleanVar(master=parent, value=True),
+                "file_var": tk.StringVar(master=parent, value="None"),
+                "name_var": tk.StringVar(master=parent, value=""),
+                "status_var": tk.StringVar(master=parent, value="Not configured"),
+                "desc_var": tk.StringVar(master=parent, value=""),
                 "combo": None,
                 "name_entry": None,
                 "browse_button": None,
@@ -946,8 +949,62 @@ class AddonsTab:
             return
         self._open_text_editor(path=Path(path), title="Edit spec")
 
+    @staticmethod
+    def _editor_key(path: Path, category: Optional[str] = None) -> tuple:
+        try:
+            resolved = str(Path(path).resolve())
+        except Exception:
+            resolved = str(path)
+        return (resolved, category)
+
+    def _show_existing_editor(self, key: tuple) -> bool:
+        """Bring the open editor window of ``key`` forward. Returns False when there is none."""
+        win = self._editor_windows.get(key)
+        if win is None:
+            return False
+        try:
+            if not win.winfo_exists():
+                self._editor_windows.pop(key, None)
+                return False
+            win.deiconify()
+            win.lift()
+            win.focus_force()
+        except Exception:
+            self._editor_windows.pop(key, None)
+            return False
+        return True
+
+    def _editor_conflict(self, key: tuple) -> bool:
+        """True (after telling the user) when the other kind of editor has this file open.
+
+        The general text editor writes the whole file and a rule-section editor writes one
+        section of it, so whichever Save came last would undo the other's change.
+        Two sections of one file do not conflict: each Save re-reads the file.
+        """
+        resolved, category = key
+        for other in list(self._editor_windows):
+            if other[0] != resolved or (other[1] is None) == (category is None):
+                continue
+            if self._show_existing_editor(other):
+                try:
+                    messagebox.showinfo(
+                        "Editor",
+                        f"This file is already open in another editor:\n{resolved}\n\n"
+                        "Close that editor first, then open this one.",
+                    )
+                except Exception:
+                    pass
+                return True
+        return False
+
     def _open_text_editor(self, *, path: Path, title: str) -> None:
+        key = self._editor_key(path)
+        if self._show_existing_editor(key):
+            return
+        if self._editor_conflict(key):
+            return
         win = tk.Toplevel(self.frame)
+        self._editor_windows[key] = win
         win.title(title)
         win.geometry("640x480")
         win.columnconfigure(0, weight=1)
@@ -978,12 +1035,18 @@ class AddonsTab:
         def _save() -> None:
             try:
                 path.write_text(text.get("1.0", tk.END), encoding="utf-8")
-            except Exception:
-                pass
+            except Exception as exc:
+                messagebox.showerror("Editor", f"Failed to save:\n{path}\n{exc}")
         ttk.Button(actions, text="Save", command=_save).grid(row=0, column=1, sticky="e")
 
     def _open_rule_section_editor(self, *, path: Path, category: str) -> None:
+        key = self._editor_key(path, category)
+        if self._show_existing_editor(key):
+            return
+        if self._editor_conflict(key):
+            return
         win = tk.Toplevel(self.frame)
+        self._editor_windows[key] = win
         win.title(f"Edit rule ({category})")
         win.geometry("720x520")
         win.columnconfigure(0, weight=1)
@@ -1195,45 +1258,25 @@ class AddonsTab:
             return
         current = handler(spec_category, spec_path)
         try:
-            from brkraw.specs import remapper as remapper_core
-            remapper_core.validate_context_map(Path(path))
-            map_data = remapper_core.load_context_map(path)
+            from brkraw.specs import context_map as context_map_core
+            context_map_core.validate_context_map(Path(path))
+            map_data = context_map_core.load_context_map(path)
         except Exception as exc:
             messagebox.showerror("Context Map", f"Context map validation failed:\n{exc}")
             return
         if not isinstance(current, Mapping):
             messagebox.showerror("Context Map", "Spec output is not a mapping.")
             return
-        target = spec_category
-        if target and not self._context_map_has_targets(map_data):
-            target = None
+        # 0.6 context maps: originals stay as they are; the map adds namespaces
+        # (info_spec) or sidecar fields (metadata_spec).
+        target = "metadata_spec" if spec_category == "metadata_spec" else "info_spec"
         try:
-            remapped = remapper_core.apply_context_map(current, map_data, target=target, context=None)
+            remapped = context_map_core.apply_context_map(current, map_data, target=target, context=None)
         except Exception as exc:
             messagebox.showerror("Context Map", f"Failed to apply context map:\n{exc}")
             return
         self._addon_context_status_var.set("applied")
         self.set_output(remapped)
-
-    def _context_map_has_targets(self, map_data: Any) -> bool:
-        if not isinstance(map_data, dict):
-            return False
-        for raw_rule in map_data.values():
-            if self._context_rule_targets(raw_rule):
-                return True
-        return False
-
-    def _context_rule_targets(self, raw_rule: Any) -> bool:
-        if isinstance(raw_rule, dict):
-            if isinstance(raw_rule.get("target"), str):
-                return True
-            cases = raw_rule.get("cases")
-            if isinstance(cases, list):
-                return any(self._context_rule_targets(case) for case in cases)
-            return False
-        if isinstance(raw_rule, list):
-            return any(self._context_rule_targets(item) for item in raw_rule)
-        return False
 
     def set_output(self, payload: Any) -> None:
         if self._info_output_text is None:

@@ -1,0 +1,272 @@
+"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.0).
+
+One facade with ``layers``, ``rois``, ``view`` and ``events``. Every call is main-thread
+only (RuntimeError elsewhere); bad input raises ValueError and is never clamped silently.
+It imports no Tk.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from .layers_api import _main_thread
+
+if TYPE_CHECKING:
+    from .viewer import ViewerController
+
+logger = logging.getLogger("brkraw_viewer.viewer_api")
+
+API_VERSION = "1.0"
+EVENT_NAMES = (
+    "crosshair_changed",
+    "frame_changed",
+    "scan_changed",
+    "roi_added",
+    "roi_removed",
+    "roi_changed",
+    "viewer_ready",
+    "viewer_invalidated",
+)
+SPACES = ("raw", "scanner", "subject_ras")
+
+
+def _int(name: str, v: Any) -> int:
+    if isinstance(v, bool) or not hasattr(v, "__index__"):
+        raise ValueError(f"{name}: got {v!r}, expected an integer")
+    return int(v)
+
+
+class EventsAPI:
+    """Subscribe to viewer events; callbacks run on the Tk main thread."""
+
+    def __init__(self) -> None:
+        self._subs: Dict[int, Tuple[str, Callable[..., Any]]] = {}
+        self._next = 1
+
+    def subscribe(self, name: str, callback: Callable[..., Any]) -> int:
+        _main_thread()
+        if name not in EVENT_NAMES:
+            raise ValueError(f"name: got {name!r}, expected one of {list(EVENT_NAMES)}")
+        if not callable(callback):
+            raise ValueError(f"callback: got {callback!r}, expected a callable")
+        token = self._next
+        self._next += 1
+        self._subs[token] = (name, callback)
+        return token
+
+    def unsubscribe(self, token: int) -> None:
+        _main_thread()
+        if token not in self._subs:
+            raise ValueError(f"token: got {token!r}, expected a token returned by subscribe and not yet unsubscribed")
+        del self._subs[token]
+
+    def _emit(self, name: str, **payload: Any) -> None:
+        for token, (ev, cb) in list(self._subs.items()):
+            if ev != name or token not in self._subs:
+                continue
+            try:
+                cb(**payload)
+            except Exception:
+                logger.exception("viewer_api event %r: callback failed", name)
+
+
+class ROIsAPI:
+    """Temporary ROIs of the shown scan."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    def list(self) -> List[dict]:
+        _main_thread()
+        return [
+            {"id": r["id"], "shape": r["shape"], "axis": r["axis"], "index": r["index"],
+             "n": int(r["n_mask"]), "colour": r["colour"]}
+            for r in self._ctl.rois()
+        ]
+
+    def add(self, shape: str, geometry: Sequence[float], axis: int = 2, index: Optional[int] = None) -> str:
+        _main_thread()
+        return self._ctl.set_roi(shape, geometry, axis=axis, index=index)
+
+    def remove(self, roi_id: str) -> None:
+        _main_thread()
+        if roi_id not in self._ctl._rois:
+            raise ValueError(f"roi_id: got {roi_id!r}, expected one of {sorted(self._ctl._rois)}")
+        self._ctl._delete_roi(roi_id)
+
+    def clear(self) -> None:
+        _main_thread()
+        self._ctl._drop_roi("cleared by the API")
+
+    def timecourse(self, roi_id: str, *, wait: bool = False, timeout: Optional[float] = None) -> Optional[dict]:
+        """``{mean, sd, sem, n}`` per frame of one ROI, or None while the answer is pending."""
+        _main_thread()
+        ctl = self._ctl
+        end = None if timeout is None else time.monotonic() + float(timeout)
+        while True:
+            roi = ctl._rois.get(roi_id)
+            if roi is None:
+                raise ValueError(f"roi_id: got {roi_id!r}, expected one of {sorted(ctl._rois)}")
+            ans = ctl._roi_answer(roi)
+            if ans is not None:
+                n = [int(v) for v in ans["n_per_frame"]]
+                sd = [float(v) for v in ans["sd"]] if ans["sd"] else [float("nan")] * len(n)
+                sem = [s / math.sqrt(k) if k > 0 else float("nan") for s, k in zip(sd, n)]
+                return {"mean": [float(v) for v in ans["values"]], "sd": sd, "sem": sem, "n": n}
+            if not wait:
+                return None
+            if end is not None and time.monotonic() >= end:
+                raise TimeoutError(f"ROI timecourse not ready after {float(timeout):g} s.")
+            ctl._pump_events()
+            time.sleep(0.005)
+
+    def label_timecourse(self, layer: str, label: Optional[int] = None) -> dict:
+        """``{label: values}`` of a label layer, as ``roi_timecourse(layer=, label=)`` today."""
+        _main_thread()
+        return self._ctl._label_timecourse(layer, label)
+
+
+class ViewAPI:
+    """Read and set the crosshair, frame, extra indices, shown scan/reco and space."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    def _shape(self) -> tuple:
+        shape = self._ctl._viewer_shape
+        if self._ctl._viewer_volume is None or not shape or len(shape) < 3:
+            raise ValueError("image: got no loaded scan, expected a loaded scan (open a dataset and select a scan first)")
+        return tuple(int(n) for n in shape)
+
+    @property
+    def crosshair(self) -> Tuple[int, int, int]:
+        _main_thread()
+        st = self._ctl.state.viewer
+        return (int(st.x_index), int(st.y_index), int(st.z_index))
+
+    @crosshair.setter
+    def crosshair(self, xyz: Sequence[int]) -> None:
+        _main_thread()
+        try:
+            x, y, z = xyz
+        except (TypeError, ValueError):
+            raise ValueError(f"crosshair: got {xyz!r}, expected (x, y, z)") from None
+        shape = self._shape()
+        vals = []
+        for name, v, n in zip("xyz", (x, y, z), shape[:3]):
+            i = _int(name, v)
+            if not 0 <= i < n:
+                raise ValueError(f"{name}: got {i}, expected 0..{n - 1}")
+            vals.append(i)
+        self._ctl.on_viewer_jump(*vals)
+
+    @property
+    def frame(self) -> int:
+        _main_thread()
+        return int(self._ctl.state.viewer.frame_index)
+
+    @frame.setter
+    def frame(self, value: int) -> None:
+        _main_thread()
+        shape = self._shape()
+        frames = int(self._ctl._viewer_frames) if self._ctl._viewer_frames > 1 else (shape[3] if len(shape) > 3 else 1)
+        i = _int("frame", value)
+        if not 0 <= i < frames:
+            raise ValueError(f"frame: got {i}, expected 0..{frames - 1}")
+        self._ctl.on_viewer_frame_change(i)
+
+    @property
+    def extra_indices(self) -> List[int]:
+        _main_thread()
+        return [int(i) for i in self._ctl.state.viewer.extra_indices]
+
+    @extra_indices.setter
+    def extra_indices(self, values: Sequence[int]) -> None:
+        _main_thread()
+        dims = list(self._shape()[4:])
+        try:
+            vals = [_int("extra_indices", v) for v in values]
+        except TypeError:
+            raise ValueError(f"extra_indices: got {values!r}, expected a list of integers") from None
+        if len(vals) != len(dims):
+            raise ValueError(f"extra_indices: got {len(vals)} values, expected {len(dims)}")
+        for k, (v, n) in enumerate(zip(vals, dims)):
+            if not 0 <= v < n:
+                raise ValueError(f"extra_indices[{k}]: got {v}, expected 0..{n - 1}")
+        for k, v in enumerate(vals):
+            self._ctl.on_viewer_extra_dim_change(k, v)
+
+    @property
+    def scan_id(self) -> Optional[int]:
+        _main_thread()
+        return self._ctl.state.dataset.selected_scan_id
+
+    @property
+    def reco_id(self) -> Optional[int]:
+        _main_thread()
+        return self._ctl.state.dataset.selected_reco_id
+
+    def show(self, scan_id: int, reco_id: Optional[int] = None) -> None:
+        """Show scan ``scan_id`` (and reco ``reco_id``, else the first one)."""
+        _main_thread()
+        sid = _int("scan_id", scan_id)
+        scans = [int(s) for s, _ in self._ctl.dataset.scan_entries()]
+        if sid not in scans:
+            raise ValueError(f"scan_id: got {sid}, expected one of {scans}")
+        rid = None
+        if reco_id is not None:
+            rid = _int("reco_id", reco_id)
+            recos = [int(r) for r, _ in self._ctl.dataset.reco_entries(sid)]
+            if rid not in recos:
+                raise ValueError(f"reco_id: got {rid}, expected one of {recos}")
+        self._ctl.action_select_scan(sid)
+        if rid is not None and self._ctl.state.dataset.selected_reco_id != rid:
+            self._ctl.action_select_reco(rid)
+
+    @property
+    def space(self) -> str:
+        _main_thread()
+        return str(self._ctl.state.viewer.space)
+
+    @space.setter
+    def space(self, value: str) -> None:
+        _main_thread()
+        if value not in SPACES:
+            raise ValueError(f"space: got {value!r}, expected one of {list(SPACES)}")
+        self._ctl.on_viewer_space_change(value)
+
+
+class ViewerAPI:
+    """The one entry point for viewer extensions (``app.viewer_api``)."""
+
+    api_version = API_VERSION
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+        self.events = EventsAPI()
+        self.rois = ROIsAPI(ctl)
+        self.view = ViewAPI(ctl)
+
+    @property
+    def overlays(self):
+        """Plane overlays (``OverlaysAPI``): set_param, set_rgba, clear."""
+        _main_thread()
+        return self._ctl.overlays_api
+
+    @property
+    def layers(self):
+        """The existing layers API (``LayersAPI``), unchanged."""
+        _main_thread()
+        return self._ctl.layers_api
+
+    def label_table(self, layer_id: str) -> dict:
+        """``{index: {name, rgb, voxels}}`` of a label layer, read-only."""
+        return self.layers.label_table(layer_id)
+
+    def set_label_name(self, layer_id: str, index: int, name: str) -> None:
+        self.layers.set_label_name(layer_id, index, name)
+
+    def set_label_color(self, layer_id: str, index: int, rgb) -> None:
+        self.layers.set_label_color(layer_id, index, rgb)

@@ -24,12 +24,12 @@ class MainWindow(ttk.Frame):
         super().__init__(master)
         self._cb = callbacks
 
-        self._path_var = tk.StringVar(value="")
-        self._status_var = tk.StringVar(value="Ready")
+        self._path_var = tk.StringVar(master=self, value="")
+        self._status_var = tk.StringVar(master=self, value="Ready")
 
-        self._study_id_var = tk.StringVar(value="None")
-        self._subject_id_var = tk.StringVar(value="None")
-        self._study_date_var = tk.StringVar(value="None")
+        self._study_id_var = tk.StringVar(master=self, value="None")
+        self._subject_id_var = tk.StringVar(master=self, value="None")
+        self._study_date_var = tk.StringVar(master=self, value="None")
         self._study_window: Optional[StudyInfoWindow] = None
         self._registry_window: Optional[RegistryWindow] = None
         self._task_window: Optional[TaskProgressWindow] = None
@@ -67,6 +67,10 @@ class MainWindow(ttk.Frame):
         )
         self.subject.pack(side="top", fill="x")
 
+        # Status bar: packed before the body so it is never the widget that loses space.
+        self.status = StatusBar(self, status_var=self._status_var, on_open_worker_log=self._open_worker_log)
+        self.status.pack(side="bottom", fill="x")
+
         # Body: left sidebar + right tabs
         body = ttk.Frame(self, padding=(10, 4, 10, 10))
         body.pack(side="top", fill="both", expand=True)
@@ -94,10 +98,6 @@ class MainWindow(ttk.Frame):
         paned.add(self.sidebar, weight=0)
         paned.add(self.tabs, weight=1)
 
-        # Status bar
-        self.status = StatusBar(self, status_var=self._status_var, on_open_worker_log=self._open_worker_log)
-        self.status.pack(side="bottom", fill="x")
-
     def _bind_close(self) -> None:
         root = self.winfo_toplevel()
         try:
@@ -116,39 +116,39 @@ class MainWindow(ttk.Frame):
         except Exception:
             pass
 
+    def _required_width(self) -> int:
+        """Width at which the side panel and a minimum viewport width fit (0 when unknown)."""
+        try:
+            top = self.tabs.get_tab("Viewer")._tab_instance.top  # type: ignore[attr-defined]
+            box_w = int(top.required_width())
+            tab_w = int(self.tabs.get_tab("Viewer")._tab_instance.frame.winfo_width())  # type: ignore[attr-defined]
+            chrome = int(self.winfo_toplevel().winfo_width()) - tab_w
+            if tab_w <= 1 or chrome < 0:
+                chrome = int(self.sidebar.winfo_reqwidth()) + 60
+            return box_w + chrome
+        except Exception:
+            return 0
+
     def _finalize_geometry(self) -> None:
-        # Ensure the initial toplevel size can accommodate all children,
-        # so the status bar is not clipped on first show.
+        # Make the initial toplevel big enough for the side panel, a minimum view width and all children, but never larger
+        # than the usable screen area, so the status bar is not clipped on first show.
+        from brkraw_viewer.app.bootstrap import MIN_HEIGHT, MIN_WIDTH, center_on_current_monitor
+
         root = self.winfo_toplevel()
+
         def _apply() -> None:
             try:
                 root.update_idletasks()
-            except Exception:
-                return
-
-            req_w = int(max(self.winfo_reqwidth(), root.winfo_reqwidth()))
-            req_h = int(max(self.winfo_reqheight(), root.winfo_reqheight()))
-
-            try:
+                req_w = max(self._required_width(), MIN_WIDTH)
+                req_h = int(max(self.winfo_reqheight(), root.winfo_reqheight()))
                 cur_w = int(root.winfo_width())
                 cur_h = int(root.winfo_height())
+                root.minsize(req_w, MIN_HEIGHT)
+                center_on_current_monitor(
+                    root, width=max(cur_w, req_w), height=max(cur_h, req_h)
+                )
             except Exception:
-                cur_w, cur_h = req_w, req_h
-
-            root.minsize(1050, 600)
-
-            # Only adjust height to avoid clipping; don't lock width.
-            if cur_h < req_h:
-                new_h = max(cur_h, req_h)
-                try:
-                    x = int(root.winfo_x())
-                    y = int(root.winfo_y())
-                    root.geometry(f"{cur_w}x{new_h}+{x}+{y}")
-                except Exception:
-                    try:
-                        root.geometry(f"{cur_w}x{new_h}")
-                    except Exception:
-                        pass
+                pass
 
         try:
             self.after(0, _apply)
@@ -166,10 +166,14 @@ class MainWindow(ttk.Frame):
         # ViewerView expects this to be a UI side-effect. Keep the handle internally.
         try:
             if self._task_window is not None and self._task_window.winfo_exists():
+                # One progress window: bring the open one forward and hand it back, so the
+                # caller finishes the window that is on screen (a second window used
+                # to be created and the first lost).
                 try:
                     self._task_window.lift()
                 except Exception:
                     pass
+                return self._task_window
             self._task_window = TaskProgressWindow(self.winfo_toplevel(), log_queue, title=title)
             return self._task_window
         except Exception:
@@ -318,6 +322,8 @@ class MainWindow(ttk.Frame):
         allow_overflow: bool = False,
         overflow_blend: float | None = None,
         zoom_scale: float | None = None,
+        window: tuple[float, float] | None = None,
+        layers: dict | None = None,
     ) -> None:
         tab = self.tabs.get_tab("Viewer")
         target = getattr(tab, "_tab_instance", None)
@@ -332,7 +338,23 @@ class MainWindow(ttk.Frame):
                 allow_overflow=allow_overflow,
                 overflow_blend=overflow_blend,
                 zoom_scale=zoom_scale,
+                window=window,
+                layers=layers,
             )
+
+    def set_viewer_rois(self, rois: list | None) -> None:
+        """Draw the ROI outlines: ``(id, shape, geometry, axis, colour, visible)`` each."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "right"):
+            target.right.set_rois(rois or [])
+
+    def set_viewer_roi_list(self, entries: list | None, active: str | None) -> None:
+        """Fill the ROI list of the ROI tool box: ``(id, colour, shape, n_voxels)`` each."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "top"):
+            target.top.tool_box.set_roi_list(entries or [], active)
 
     def set_viewer_subject_enabled(self, enabled: bool) -> None:
         tab = self.tabs.get_tab("Viewer")
@@ -454,6 +476,29 @@ class MainWindow(ttk.Frame):
                 messagebox.showerror(title, message, parent=self.winfo_toplevel())
         except Exception:
             pass
+
+    def notify_warning(self, title: str, message: str) -> None:
+        try:
+            messagebox.showwarning(title, message, parent=self.winfo_toplevel())
+        except Exception:
+            pass
+
+    def confirm_large_load(self, estimated_mb: float, limit_mb: float, message: str | None = None) -> bool:
+        """Warn that the data held would go over the memory limit; Yes continues, No cancels.
+
+        ``message`` is the full text from the controller (sizes, the limit and where it comes
+        from); without it the short text of earlier versions is shown.
+        """
+        text = message or (
+            f"With this scan the viewer would hold about {estimated_mb:,.0f} MB, over the "
+            f"{limit_mb:,.0f} MB limit (viewer.cache.memory_limit_mb).\n\n"
+            "Loading keeps the data in memory and needs somewhat more while loading. "
+            "Load it anyway?"
+        )
+        try:
+            return bool(messagebox.askyesno("Large data", text, icon="warning", parent=self.winfo_toplevel()))
+        except Exception:
+            return False
 
     def set_viewer_ranges(
         self,

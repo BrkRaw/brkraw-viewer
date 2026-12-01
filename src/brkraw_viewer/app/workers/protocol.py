@@ -35,8 +35,8 @@ class LoadVolumeRequest:
     path: str
     scan_id: int
     reco_id: int
-    cycle_index: Optional[int] = None
-    cycle_count: Optional[int] = None
+    frame_start: Optional[int] = None
+    frame_count: Optional[int] = None
     hook_name: Optional[str] = None
     hook_args: Optional[Dict[str, Any]] = None
     slicepack_index: int = 0
@@ -46,6 +46,21 @@ class LoadVolumeRequest:
     flip_x: bool = False
     flip_y: bool = False
     flip_z: bool = False
+    # Ask before a load that would make the data the worker holds larger than this
+    # (0 = never ask). The limit is for the total held by all layers.
+    memory_limit_bytes: int = 0
+    # The user already chose "continue" for this reco.
+    memory_confirmed: bool = False
+    # (path, scan_id, reco_id) of the layers still shown. The worker frees the data it holds
+    # for any other reco before loading. None keeps everything (the old behaviour).
+    keep: Optional[Tuple[Tuple[str, int, int], ...]] = None
+    # Bytes the main process holds for layers it owns (arrays given in main, source "array");
+    # counted in the same total as what the worker holds.
+    other_held_bytes: int = 0
+    # With a converter hook on: ask when the hook's reconstruction peak (``peak_nbytes``, plus
+    # what is held for other data) is over this many bytes (a share of the installed memory).
+    # 0 = do not ask for the peak.
+    peak_limit_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -57,16 +72,36 @@ class LoadVolumeResult:
     affine: Optional[list] = None
     slicepacks: int = 1
     frames: int = 1
+    # A 2dseq shorter than its metadata: ``frames`` stays the expected count (M) and this is how many
+    # frames were acquired (N). None = all of them.
+    frames_available: Optional[int] = None
     error: Optional[str] = None
+    # Nothing was loaded: the expected size is over the limit and the user must choose.
+    needs_confirm: bool = False
+    # This load's expected bytes, and the bytes the worker already holds for the layers
+    # that stay; the notice compares their sum with limit_bytes.
+    estimated_bytes: Optional[int] = None
+    limit_bytes: int = 0
+    held_bytes: int = 0
+    # Why it asked: "size" (the data held would pass limit_bytes), "peak" (the hook's
+    # reconstruction peak, peak_bytes, would pass peak_limit_bytes) or "both". One question.
+    reason: str = ""
+    peak_bytes: Optional[int] = None
+    peak_limit_bytes: int = 0
 
 
 @dataclass(frozen=True)
-class TimecourseCacheRequest:
+class TimecourseRequest:
+    """One voxel's values over all frames, answered by the worker from the data it holds
+    (no full-volume file is written)."""
+
     job_id: str
     path: str
     scan_id: int
     reco_id: int
-    cache_path: str
+    # Voxel index on the displayed (RAS-reoriented) grid, and indices of axes after the 4th.
+    index: Tuple[int, int, int] = (0, 0, 0)
+    extra_indices: Tuple[int, ...] = ()
     slicepack_index: int = 0
     space: str = "scanner"
     subject_type: Optional[str] = None
@@ -74,16 +109,33 @@ class TimecourseCacheRequest:
     flip_x: bool = False
     flip_y: bool = False
     flip_z: bool = False
+    # ROI over time: when roi_mask is given, the answer is the per-frame
+    # mean of the finite values inside this 2D mask on display slice roi_index of roi_axis
+    # (mask laid out like np.take(volume, roi_index, roi_axis)); ``index`` is then unused.
+    roi_axis: Optional[int] = None
+    roi_index: int = 0
+    roi_mask: Optional[Any] = None
+    # With a converter hook on, the answer comes from the hook's whole result the worker holds
+    # (the one loaded with this name and these options); None = the plain 2dseq.
+    hook_name: Optional[str] = None
+    hook_args: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
-class TimecourseCacheResult:
+class TimecourseResult:
     job_id: str
-    cache_path: Optional[str]
-    shape: Tuple[int, ...]
-    dtype: str
+    values: Optional[List[float]]
+    index: Tuple[int, int, int] = (0, 0, 0)
     frames: int = 1
+    # A 2dseq shorter than its metadata: ``frames`` (and ``values``) hold the acquired frames and this
+    # the frames the scan should have. None = no frame is missing.
+    frames_expected: Optional[int] = None
     error: Optional[str] = None
+    # ROI answers: voxels in the mask, and per frame how many of them were finite.
+    n_mask: int = 0
+    n_per_frame: Optional[List[int]] = None
+    # ROI answers: per-frame sample SD (ddof=1) of the finite voxels; 0.0 for one voxel, NaN for none.
+    sd_per_frame: Optional[List[float]] = None
 
 
 @dataclass(frozen=True)

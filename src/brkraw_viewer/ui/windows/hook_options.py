@@ -7,10 +7,14 @@ import inspect
 import json
 from typing import Any, Dict, Mapping, Optional, get_args, get_origin, get_type_hints
 
+import logging
+
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from brkraw.specs import hook as converter_core
+
+logger = logging.getLogger(__name__)
 
 _PRESET_IGNORE_PARAMS = frozenset(
     {
@@ -237,25 +241,72 @@ class HookOptionsDialog:
         self._on_apply = on_apply
         self._window: Optional[tk.Toplevel] = None
         self._container: Optional[ttk.Frame] = None
+        self._header_label: Optional[ttk.Label] = None
         self._vars: Dict[str, tk.StringVar] = {}
         self._defaults: Dict[str, Any] = {}
         self._choices: Dict[str, Dict[str, Any]] = {}
+        self._preset: Optional[Dict[str, Any]] = None
+        self._hints: Dict[str, Any] = {}
 
-    def show(self) -> None:
-        if not self._hook_name:
-            return
+    def is_open(self) -> bool:
+        """True while the window exists (shown or withdrawn); a destroyed window is not open."""
+        win = self._window
+        if win is None:
+            return False
         try:
-            entry = converter_core.resolve_hook(self._hook_name)
+            return bool(win.winfo_exists())
         except Exception:
+            return False
+
+    def update(self, *, hook_name: str, hook_args: Optional[dict], on_apply) -> None:
+        """Point an existing window at the current hook, applied values and apply callback."""
+        if hook_name != self._hook_name:
+            self._defaults = {}
+        self._hook_name = hook_name
+        self._hook_args = hook_args or {}
+        self._on_apply = on_apply
+        # Show what is applied now, not what was typed and left unapplied earlier.
+        self._vars = {}
+
+    def refresh(self, *, hook_name: str, hook_args: Optional[dict]) -> None:
+        """Show values applied elsewhere (the other tab) in this open window.
+
+        Does nothing when the window is for another hook, when the values are the ones it
+        already holds (its own Apply echoed back, so a typed value is not lost), or before it
+        was ever shown. A hidden window stays hidden and shows the new values when opened.
+        """
+        new_args = dict(hook_args or {})
+        if (hook_name or "").strip() != self._hook_name or new_args == (self._hook_args or {}):
             return
+        self._hook_args = new_args
+        self._vars = {}  # the form is rebuilt from the applied values
+        if self._preset is not None and self.is_open():
+            self._render_form(self._preset, self._hints)
+
+    def show(self) -> Optional[str]:
+        """Show the window. Returns None when shown, else the reason it cannot be shown."""
+        name = (self._hook_name or "").strip()
+        if not name or name in ("None", "Disabled"):
+            return "This scan has no converter hook, so there are no hook options."
+        try:
+            entry = converter_core.resolve_hook(name)
+        except Exception as exc:
+            logger.warning("Hook options: hook %s could not be loaded: %s", name, exc)
+            return f"Hook '{name}' could not be loaded, so its options cannot be shown ({exc})."
         preset = infer_hook_preset(entry)
         if not preset:
-            return
+            return f"Hook '{name}' has no options to edit."
         hints = infer_hook_option_hints(entry)
+        self._preset, self._hints = preset, hints
 
         if self._window is None or not self._window.winfo_exists():
             win = tk.Toplevel(self._parent)
             win.title("Converter Hook Options")
+            try:
+                # Stay above the viewer window so a second press is not needed to find it.
+                win.transient(self._parent.winfo_toplevel())
+            except Exception:
+                pass
             win.resizable(True, True)
             win.columnconfigure(0, weight=1)
             win.rowconfigure(0, weight=1)
@@ -269,7 +320,8 @@ class HookOptionsDialog:
             header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
             header.columnconfigure(1, weight=1)
             ttk.Label(header, text="Hook").grid(row=0, column=0, sticky="w")
-            ttk.Label(header, text=self._hook_name).grid(row=0, column=1, sticky="w")
+            self._header_label = ttk.Label(header, text=self._hook_name)
+            self._header_label.grid(row=0, column=1, sticky="w")
 
             self._container = ttk.Frame(container)
             self._container.grid(row=1, column=0, sticky="nsew")
@@ -285,10 +337,16 @@ class HookOptionsDialog:
 
             self._window = win
 
+        if self._header_label is not None:
+            try:
+                self._header_label.configure(text=self._hook_name)
+            except Exception:
+                pass
         self._render_form(preset, hints)
         if self._window is not None:
             self._window.deiconify()
             self._window.lift()
+        return None
 
     def _render_form(self, preset: Dict[str, Any], hints: Dict[str, Any]) -> None:
         container = self._container
@@ -305,7 +363,10 @@ class HookOptionsDialog:
         row = 1
         for key, default in preset.items():
             value = self._hook_args.get(key, default)
-            var = self._vars.get(key) or tk.StringVar(value="" if value is None else str(value))
+            var = self._vars.get(key)
+            if var is None:
+                var = tk.StringVar(self._window)
+                var.set("" if value is None else str(value))
             self._vars[key] = var
             self._defaults[key] = default
 
@@ -365,6 +426,7 @@ class HookOptionsDialog:
                 continue
             default = self._defaults.get(key)
             values[key] = coerce_hook_value(var.get(), default)
+        self._hook_args = dict(values)
         if callable(self._on_apply):
             self._on_apply(values)
 
@@ -374,3 +436,44 @@ class HookOptionsDialog:
                 self._window.withdraw()
             except Exception:
                 pass
+
+
+def show_hook_options(owner: Any, parent: tk.Misc, *, hook_name: str, hook_args: Optional[dict], on_apply) -> HookOptionsDialog:
+    """Open the hook options window for ``owner`` (a tab or panel), never a second one.
+
+    The window is kept on ``owner._hook_options_dialog``. Pressing the button again brings the
+    existing window forward (or shows it again after Close); a window closed with the window
+    button is created anew. Each press used to create a new window.
+    """
+    dialog = getattr(owner, "_hook_options_dialog", None)
+    if dialog is not None and dialog.is_open():
+        dialog.update(hook_name=hook_name, hook_args=hook_args, on_apply=on_apply)
+    else:
+        dialog = HookOptionsDialog(parent, hook_name=hook_name, hook_args=hook_args, on_apply=on_apply)
+        owner._hook_options_dialog = dialog
+    reason = dialog.show()
+    if reason:
+        notify(parent, reason)
+    return dialog
+
+
+def refresh_open_dialog(owner: Any, hook_name: str, hook_args: Optional[dict]) -> None:
+    """Pass options applied elsewhere on to the options window ``owner`` has open, if any."""
+    dialog = getattr(owner, "_hook_options_dialog", None)
+    if dialog is None or not dialog.is_open():
+        return
+    try:
+        dialog.refresh(hook_name=hook_name, hook_args=hook_args)
+    except Exception:
+        logger.debug("Hook options window refresh failed", exc_info=True)
+
+
+def notify(parent: Any, text: str) -> None:
+    """Tell the user why the options window did not open; never raises."""
+    try:
+        messagebox.showinfo("Hook Options", text, parent=parent.winfo_toplevel())
+    except Exception:
+        try:
+            messagebox.showinfo("Hook Options", text)
+        except Exception:
+            pass

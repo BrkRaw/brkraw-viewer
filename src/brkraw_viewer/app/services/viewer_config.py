@@ -27,8 +27,15 @@ def _default_registry_columns() -> List[Dict[str, Any]]:
 def default_viewer_config() -> Dict[str, Any]:
     return {
         "cache": {
-            "enabled": False,
-            "max_items": 10,
+            # Ask (a warning with continue / cancel) before a load that would make the data held
+            # for all layers larger than this. "auto" (also when the key is missing) = 16 % of
+            # the installed memory, at least 512 MB; a number is in MB
+            # and wins, also when an older config still holds the old 1536; 0 = never ask.
+            "memory_limit_mb": "auto",
+            # With a converter hook on: ask when the hook's reconstruction peak (plus what the
+            # viewer holds for other data) would pass this percent of the installed memory
+            # 0 = do not ask for the peak.
+            "hook_memory_percent": 25,
         },
         "registry": {
             "path": "viewer/registry.jsonl",
@@ -38,6 +45,25 @@ def default_viewer_config() -> Dict[str, Any]:
             "popup": True,
         },
     }
+
+
+def resolve_cache_dir() -> Path:
+    """Folder named by ``viewer.cache.path``; ``cache`` in the config folder when empty.
+
+    Relative paths are taken from the BrkRaw config folder. The exit prompt uses this
+    folder; the Timecourse no longer writes files here.
+    """
+    root = resolve_root(None)
+    try:
+        data = config_core.load_config(root=None) or {}
+        value = (data.get("viewer") or {}).get("cache", {}).get("path")
+    except Exception as exc:
+        logger.warning("Could not read viewer.cache.path: %s", exc)
+        value = None
+    if isinstance(value, str) and value.strip():
+        path = Path(value.strip()).expanduser()
+        return path if path.is_absolute() else root / path
+    return root / "cache"
 
 
 def _deep_merge(base: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:

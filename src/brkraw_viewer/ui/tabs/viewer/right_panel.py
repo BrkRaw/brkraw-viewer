@@ -4,15 +4,17 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from typing import Optional
 
+from brkraw_viewer.core.roi import RoiDrag, plane_axis
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
+from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 
 
 class ViewerRightPanel(ttk.Frame):
-    def __init__(self, parent: tk.Misc, *, callbacks) -> None:
+    def __init__(self, parent: tk.Misc, *, callbacks, tool_box: Optional[RoiToolBox] = None) -> None:
         super().__init__(parent)
         self._callbacks = callbacks
         self._resize_job: Optional[str] = None
-        self._value_var = tk.StringVar(value="[ - ]")
+        self._value_var = tk.StringVar(master=self, value="[ - ]")
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
@@ -56,13 +58,24 @@ class ViewerRightPanel(ttk.Frame):
             scale.configure(variable=var)
             return scale
 
-        self._x_var = tk.IntVar(value=0)
-        self._y_var = tk.IntVar(value=0)
-        self._z_var = tk.IntVar(value=0)
+        self._x_var = tk.IntVar(master=self, value=0)
+        self._y_var = tk.IntVar(master=self, value=0)
+        self._z_var = tk.IntVar(master=self, value=0)
 
         self._y_scale = _axis_box(axis_bar, "Y", self._y_var, lambda v: self._on_axis(callbacks, "y", v), 0)
         self._z_scale = _axis_box(axis_bar, "Z", self._z_var, lambda v: self._on_axis(callbacks, "z", v), 1)
         self._x_scale = _axis_box(axis_bar, "X", self._x_var, lambda v: self._on_axis(callbacks, "x", v), 2)
+
+        # The ROI tool box lives in the top row (the tab passes it in); it decides who owns the mouse:
+        # Crosshair, Selection (square / circle ROI drag; sticky until another mode or Esc) or painting (Segment tool section)
+        # (left paints, right erases).
+        self._roi_drag = RoiDrag()
+        self._roi_previewed = False
+        self._roi_tool_var = tk.StringVar(master=self, value="off")  # the drag tool in effect; this window's root
+        self._stroke_button: Optional[int] = None
+        self._tool_box = tool_box if tool_box is not None else RoiToolBox(self, callbacks=callbacks)
+        self._paint = self._tool_box.paint
+        self._tool_box.set_listener(self._on_tool_mode)
 
         viewer_host = ttk.Frame(self)
         viewer_host.grid(row=1, column=0, sticky="nsew")
@@ -93,6 +106,21 @@ class ViewerRightPanel(ttk.Frame):
         self._xy.set_capture_callback(lambda: self._on_view_capture("xy", self._xy))
         self._zy.set_capture_callback(lambda: self._on_view_capture("zy", self._zy))
 
+        self._views = {"xz": self._xz, "xy": self._xy, "zy": self._zy}
+        for plane, vp in self._views.items():
+            vp.bind_canvas("<ButtonPress-1>", lambda e, p=plane: self._on_tool_press(p, e, 1))
+            vp.bind_canvas("<B1-Motion>", lambda e, p=plane: self._on_tool_move(p, e, 1))
+            vp.bind_canvas("<ButtonRelease-1>", lambda e, p=plane: self._on_tool_release(p, e, 1))
+            erase_buttons = [3]
+            if self.tk.call("tk", "windowingsystem") == "aqua":
+                erase_buttons.append(2)  # the right button is Button-2 on macOS
+            for n in erase_buttons:
+                vp.bind_canvas(f"<ButtonPress-{n}>", lambda e, p=plane, n=n: self._on_tool_press(p, e, n))
+                vp.bind_canvas(f"<B{n}-Motion>", lambda e, p=plane, n=n: self._on_tool_move(p, e, n))
+                vp.bind_canvas(f"<ButtonRelease-{n}>", lambda e, p=plane, n=n: self._on_tool_release(p, e, n))
+            vp.bind_canvas("<Escape>", lambda _e: self._on_tool_escape())
+            vp.bind_canvas("<Control-z>", lambda _e: self._paint.undo())
+
         bottom_bar = ttk.Frame(self)
         bottom_bar.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         bottom_bar.columnconfigure(0, weight=0)
@@ -101,7 +129,7 @@ class ViewerRightPanel(ttk.Frame):
         
         frame_inner = ttk.Frame(bottom_bar)
         frame_inner.grid(row=0, column=0, sticky="w")
-        self._frame_var = tk.IntVar(value=0)
+        self._frame_var = tk.IntVar(master=self, value=0)
         frame_row, self._frame_scale = self._create_slider_row(
             frame_inner, "Frame", self._frame_var, 
             lambda v: self._on_frame(callbacks, v), length=160
@@ -116,7 +144,7 @@ class ViewerRightPanel(ttk.Frame):
 
         slicepack_box = ttk.Frame(bottom_bar)
         slicepack_box.grid(row=0, column=2, sticky="e")
-        self._slicepack_var = tk.IntVar(value=0)
+        self._slicepack_var = tk.IntVar(master=self, value=0)
         sp_row, self._slicepack_scale = self._create_slider_row(
             slicepack_box, "Slicepack", self._slicepack_var,
             lambda v: self._on_slicepack(callbacks, v), length=160
@@ -210,6 +238,148 @@ class ViewerRightPanel(ttk.Frame):
         if callable(handler):
             handler(int(index), int(float(value)))
 
+    # ----- ROI tool -----
+
+    def _on_tool_mode(self) -> None:
+        """The box changed mode or shape: one tool owns the mouse at a time."""
+        mode = self._tool_box.mode
+        tool = self._tool_box.shape if mode == "selection" else "off"
+        if mode != "selection" and self._roi_drag.dragging:
+            self._cancel_roi_drag()  # leaving Selection drops a drag in progress (ROIs stay)
+        if mode != "drawing":
+            self._stroke_button = None  # the box already ended any stroke
+        self._roi_drag.set_tool(tool)
+        self._roi_tool_var.set(tool)
+        self._sync_click_enabled()
+        handler = getattr(self._callbacks, "on_viewer_tool_mode", None)
+        if callable(handler):
+            handler(mode)
+
+    def _sync_click_enabled(self) -> None:
+        free = self._tool_box.mode == "crosshair"
+        for vp in self._views.values():
+            vp.set_click_enabled(free)  # voxel click only while no tool owns the button
+
+    def _on_tool_press(self, plane: str, event, button: int = 1) -> None:
+        mode = self._tool_box.mode
+        if mode == "selection":
+            if button == 1:
+                self._on_roi_press(plane, event)
+            return
+        if mode != "drawing" or self._stroke_button is not None:
+            return
+        rc = self._roi_rc(plane, event)
+        if rc is not None and self._paint.press(plane, rc[0], rc[1], erase=button != 1):
+            self._stroke_button = button
+            try:
+                self._views[plane]._canvas.focus_set()  # Ctrl+Z and Esc go to this view
+            except Exception:
+                pass
+
+    def _on_tool_move(self, plane: str, event, button: int = 1) -> None:
+        mode = self._tool_box.mode
+        if mode == "selection":
+            if button == 1:
+                self._on_roi_move(plane, event)
+            return
+        if mode != "drawing" or self._stroke_button != button:
+            return
+        rc = self._roi_rc(plane, event)
+        if rc is not None:
+            self._paint.move(plane, rc[0], rc[1])
+
+    def _on_tool_release(self, plane: str, event, button: int = 1) -> None:
+        mode = self._tool_box.mode
+        if mode == "selection":
+            if button == 1:
+                self._on_roi_release(plane, event)
+            return
+        if mode == "drawing" and self._stroke_button == button:
+            self._stroke_button = None
+            self._paint.release()
+
+    def _on_tool_escape(self) -> None:
+        if self._tool_box.mode == "drawing":
+            self._stroke_button = None
+            self._paint.cancel()
+        elif self._tool_box.mode == "selection":
+            self._on_roi_escape()  # Esc ends the sticky Selection mode
+
+    def _roi_rc(self, plane: str, event):
+        return self._views[plane].canvas_to_image(int(event.x), int(event.y))
+
+    def _on_roi_press(self, plane: str, event) -> None:
+        rc = self._roi_rc(plane, event)
+        if rc is None:
+            return
+        if self._roi_drag.press(plane, rc[0], rc[1]):
+            try:
+                self._views[plane].focus_set()
+                self._views[plane]._canvas.focus_set()
+            except Exception:
+                pass
+
+    def _on_roi_move(self, plane: str, event) -> None:
+        rc = self._roi_rc(plane, event)
+        if rc is None:
+            return
+        shown = self._roi_drag.move(plane, rc[0], rc[1])
+        if shown is not None:
+            self._roi_previewed = True
+            _plane, shape, (r0, r1, c0, c1) = shown
+            self._show_only(plane)
+            self._views[plane].set_shape_overlay(shape, r0, r1, c0, c1)
+
+    def _on_roi_release(self, plane: str, event) -> None:
+        if not self._roi_drag.dragging:
+            return
+        rc = self._roi_rc(plane, event)
+        done = self._roi_drag.release(plane, rc[0], rc[1]) if rc is not None else None
+        if rc is None:
+            self._roi_drag.cancel()
+        self._roi_previewed = False
+        for vp in self._views.values():
+            vp.clear_shape_overlay()  # the drag preview ends here; the controller draws the ROI
+        if done is None:
+            return  # a click or empty drag leaves no ROI; Selection stays active
+        axis, shape, geometry = done
+        handler = getattr(self._callbacks, "on_viewer_roi_set", None)
+        if callable(handler):
+            handler(shape, geometry, axis)  # a drag never moves the crosshair; the mode stays Selection
+
+    def _cancel_roi_drag(self) -> None:
+        self._roi_drag.cancel()
+        self._roi_previewed = False
+        for vp in self._views.values():
+            vp.clear_shape_overlay()
+
+    def _on_roi_escape(self) -> None:
+        """Esc: drop a drag in progress and leave Selection for Crosshair; ROIs stay."""
+        self._cancel_roi_drag()
+        if self._tool_box.mode == "selection":
+            self._tool_box.set_mode("crosshair")
+
+    def _show_only(self, plane: str) -> None:
+        for name, vp in self._views.items():
+            if name != plane:
+                vp.clear_shape_overlay()
+
+    def set_rois(self, rois) -> None:
+        """Draw the controller's ROIs as outlines with their id.
+
+        ``rois`` is a list of ``(id, shape, geometry, axis, colour, visible)``; an outline is drawn on
+        the plane of its axis only while ``visible`` (the ROI's slice is the shown one).
+        """
+        from brkraw_viewer.core.roi import roi_extent
+
+        for plane, vp in self._views.items():
+            outlines = []
+            for roi_id, shape, geometry, axis, colour, visible in rois or ():
+                if visible and plane_axis(plane) == axis:
+                    r0, r1, c0, c1 = roi_extent(plane, shape, geometry)
+                    outlines.append((shape, r0, r1, c0, c1, colour, roi_id))
+            vp.set_roi_outlines(outlines)
+
     def _on_view_click(self, plane: str, row: int, col: int) -> None:
         handler = getattr(self._callbacks, "on_viewer_jump", None)
         if not callable(handler):
@@ -292,7 +462,7 @@ class ViewerRightPanel(ttk.Frame):
             self._extra_dim_vars = []
             self._extra_dim_scales = []
             for idx, size in enumerate(sizes):
-                var = tk.IntVar(value=0)
+                var = tk.IntVar(master=self, value=0)
                 row, scale = self._create_slider_row(
                     self._extra_frame, f"Dim {idx + 5}", var,
                     lambda v, i=idx: self._on_extra_dim(i, v), length=160
@@ -340,8 +510,12 @@ class ViewerRightPanel(ttk.Frame):
         allow_overflow: bool = False,
         overflow_blend: float | None = None,
         zoom_scale: float | None = None,
+        window: tuple[float, float] | None = None,
+        layers: dict | None = None,
     ) -> None:
         self._last_indices = indices
+        self._tool_box.refresh()  # the selected layer or its undo state may have changed
+        layers = layers or {}
         if not views:
             self._xz.clear()
             self._xy.clear()
@@ -373,6 +547,8 @@ class ViewerRightPanel(ttk.Frame):
                 mm_per_px=lock_mm_per_px,
                 allow_overflow=allow_overflow,
                 zoom_scale=zoom_scale,
+                window=window,
+                layers=layers.get("xz"),
             )
         if "xy" in views:
             self._xy.set_view(
@@ -386,6 +562,8 @@ class ViewerRightPanel(ttk.Frame):
                 mm_per_px=lock_mm_per_px,
                 allow_overflow=allow_overflow,
                 zoom_scale=zoom_scale,
+                window=window,
+                layers=layers.get("xy"),
             )
         if "zy" in views:
             self._zy.set_view(
@@ -399,6 +577,8 @@ class ViewerRightPanel(ttk.Frame):
                 mm_per_px=lock_mm_per_px,
                 allow_overflow=allow_overflow,
                 zoom_scale=zoom_scale,
+                window=window,
+                layers=layers.get("zy"),
             )
         self._last_zoom_source = None
 

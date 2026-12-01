@@ -9,6 +9,8 @@ from typing import Callable, Optional, Tuple, Dict, List
 import numpy as np
 from PIL import Image, ImageTk, ImageDraw
 
+from ...core.composite import composite_over, window_to_index
+from ...core.window import default_window, normalize_window
 from ..assets import load_icon
 from .icon_button import IconButton
 
@@ -95,7 +97,7 @@ class ColorbarWidget(ttk.Frame):
         grad[:, :, :] = self._lut[ramp][:, None, :]
 
         pil = Image.fromarray(grad, mode="RGB")
-        self._tk_img = ImageTk.PhotoImage(pil)
+        self._tk_img = ImageTk.PhotoImage(pil, master=self._canvas)
         self._img_id = self._canvas.create_image(x0, y0, anchor="nw", image=self._tk_img)
 
         # border
@@ -175,6 +177,13 @@ class ViewportCanvas(ttk.Frame):
         self._boxes: List[int] = []
         self._marker_data: List[Tuple[int, int, str]] = []
         self._box_data: List[Tuple[int, int, int, int, str, int]] = []
+        # One temporary shape (ROI): (shape, row0, row1, col0, col1, color) in pixel-edge image space.
+        self._preview_shape: Optional[Tuple[str, float, float, float, float, str]] = None
+        self._shape_id: Optional[int] = None
+        # Persistent ROI outlines: (shape, row0, row1, col0, col1, color, label); drawn with their id.
+        self._roi_shapes: List[Tuple[str, float, float, float, float, str, str]] = []
+        self._roi_shape_ids: List[int] = []
+        self._click_enabled = True
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
         self._focus_rc: Optional[Tuple[int, int]] = None
@@ -191,6 +200,12 @@ class ViewportCanvas(ttk.Frame):
         self._last_title: str = ""
         self._last_res: Tuple[float, float] = (1.0, 1.0)
         self._last_overlay: Optional[OverlaySpec] = None
+        # Display window (vmin, vmax) of the base, computed by the caller once per frame
+        # None falls back to the slice's own 1-99 percentiles.
+        self._last_window: Optional[Tuple[float, float]] = None
+        # Layers drawn over the base, bottom to top: (rgb float (H, W, 3), alpha (H, W)) from
+        # the layer core, already sampled on this slice by the controller.
+        self._last_layers: List[Tuple[np.ndarray, np.ndarray]] = []
         self._show_crosshair: bool = False
         self._crosshair_rc: Optional[Tuple[int, int]] = None
         self._show_colorbar: bool = False
@@ -209,7 +224,7 @@ class ViewportCanvas(ttk.Frame):
         self._canvas.bind("<Motion>", self._on_motion)
 
         # capture button (bottom-right)
-        self._capture_icon = load_icon("viewport-capture.png", size=(12, 12), invert=True)
+        self._capture_icon = load_icon("viewport-capture.png", size=(12, 12), invert=True, master=self)
         if self._capture_icon is not None:
             self._capture_btn = IconButton(
                 self._canvas,
@@ -255,7 +270,8 @@ class ViewportCanvas(ttk.Frame):
         if np.iscomplexobj(base):
             base = np.abs(base)
 
-        base_rgb = self._base_to_rgb(base)
+        base_rgb = self._base_to_rgb(base, self._last_window)
+        base_rgb = self._composite_layers(base_rgb, self._last_layers)
         if self._last_overlay is not None:
             base_rgb = self._apply_overlay(base_rgb, self._last_overlay)
 
@@ -456,7 +472,7 @@ class ViewportCanvas(ttk.Frame):
         resample = getattr(resampling, "NEAREST")
         pil = pil.resize((int(dw), int(dh)), resample)
 
-        self._brush_preview_tk_img = ImageTk.PhotoImage(pil)
+        self._brush_preview_tk_img = ImageTk.PhotoImage(pil, master=self._canvas)
 
         # id might be stale if canvas was cleared
         if self._brush_preview_img_id is not None:
@@ -510,11 +526,15 @@ class ViewportCanvas(ttk.Frame):
         mm_per_px: Optional[float] = None,
         allow_overflow: bool = False,
         zoom_scale: Optional[float] = None,
+        window: Optional[Tuple[float, float]] = None,
+        layers: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
     ) -> None:
         self._last_base = np.asarray(base)
         self._last_title = str(title)
         self._last_res = (float(res[0]), float(res[1]))
         self._last_overlay = overlay
+        self._last_window = normalize_window(window)
+        self._last_layers = list(layers or [])
         self._crosshair_rc = crosshair
         self._focus_rc = focus_rc
         self._use_cursor_focus = bool(use_cursor_focus)
@@ -546,6 +566,7 @@ class ViewportCanvas(ttk.Frame):
     def clear(self) -> None:
         self._last_base = None
         self._last_overlay = None
+        self._last_layers = []
         self._canvas.delete("all")
         self._tk_img = None
         self._img_id = None
@@ -601,6 +622,80 @@ class ViewportCanvas(ttk.Frame):
         self._boxes.append(bid)
         self._box_data.append((int(row0), int(col0), int(row1), int(col1), str(color), int(width)))
 
+    def set_click_enabled(self, enabled: bool) -> None:
+        """Turn the voxel-click callback off while a drawing tool owns the left button."""
+        self._click_enabled = bool(enabled)
+
+    @property
+    def _shape_data(self) -> Optional[Tuple[str, float, float, float, float, str]]:
+        """The drag preview if any, else the last persistent ROI outline (6-tuple), else None."""
+        if self._preview_shape is not None:
+            return self._preview_shape
+        if self._roi_shapes:
+            return self._roi_shapes[-1][:6]
+        return None
+
+    def set_shape_overlay(
+        self, shape: str, row0: float, row1: float, col0: float, col1: float, *, color: str = "#ffcc00"
+    ) -> None:
+        """Draw the drag preview: one 'rect' or 'ellipse' given by its pixel-edge extent (image space)."""
+        if shape not in ("rect", "ellipse"):
+            raise ValueError("shape must be 'rect' or 'ellipse'")
+        self._preview_shape = (str(shape), float(row0), float(row1), float(col0), float(col1), str(color))
+        self._draw_shape()
+
+    def clear_shape_overlay(self) -> None:
+        """Remove the drag preview (persistent ROI outlines stay)."""
+        self._preview_shape = None
+        self._draw_shape()
+
+    def set_roi_outlines(self, outlines) -> None:
+        """Replace the persistent ROI outlines: ``(shape, row0, row1, col0, col1, color, label)`` each."""
+        out = []
+        for shape, r0, r1, c0, c1, color, label in outlines:
+            if shape not in ("rect", "ellipse"):
+                raise ValueError("shape must be 'rect' or 'ellipse'")
+            out.append((str(shape), float(r0), float(r1), float(c0), float(c1), str(color), str(label)))
+        self._roi_shapes = out
+        self._draw_shape()
+
+    def roi_outlines(self) -> list:
+        return list(self._roi_shapes)
+
+    def _draw_shape(self) -> None:
+        for item in ([self._shape_id] if self._shape_id is not None else []) + list(self._roi_shape_ids):
+            try:
+                self._canvas.delete(item)
+            except Exception:
+                pass
+        self._shape_id = None
+        self._roi_shape_ids = []
+        state = self._render_state
+        if state is None:
+            return
+        img_h, img_w, ox, oy, tw, th = state
+        if img_h <= 0 or img_w <= 0:
+            return
+
+        def _make(shape, r0, r1, c0, c1, color):
+            x0 = ox + c0 * tw / img_w
+            x1 = ox + c1 * tw / img_w
+            y0 = oy + (img_h - r1) * th / img_h
+            y1 = oy + (img_h - r0) * th / img_h
+            make = self._canvas.create_oval if shape == "ellipse" else self._canvas.create_rectangle
+            return make(x0, y0, x1, y1, outline=color, width=2), x0, y0
+
+        for shape, r0, r1, c0, c1, color, label in self._roi_shapes:
+            item, x0, y0 = _make(shape, r0, r1, c0, c1, color)
+            self._roi_shape_ids.append(item)
+            if label:
+                self._roi_shape_ids.append(
+                    self._canvas.create_text(x0 + 3, y0 - 2, text=label, fill=color, anchor="sw")
+                )
+        if self._preview_shape is not None:
+            shape, r0, r1, c0, c1, color = self._preview_shape
+            self._shape_id = _make(shape, r0, r1, c0, c1, color)[0]
+
     def clear_overlays(self) -> None:
         self._last_overlay = None
         self._render()
@@ -626,7 +721,7 @@ class ViewportCanvas(ttk.Frame):
         self._resize_job = self.after(16, self._render)
 
     def _on_click(self, event: tk.Event) -> None:
-        if self._click_cb is None:
+        if self._click_cb is None or not self._click_enabled:
             return
         rc = self.canvas_to_image(int(event.x), int(event.y))
         if rc is None:
@@ -740,6 +835,8 @@ class ViewportCanvas(ttk.Frame):
         self._brush_preview_tk_img = None
         self._markers = []
         self._boxes = []
+        self._shape_id = None
+        self._roi_shape_ids = []
 
         if self._last_base is None:
             return
@@ -748,8 +845,9 @@ class ViewportCanvas(ttk.Frame):
         if np.iscomplexobj(base):
             base = np.abs(base)
 
-        # Render base -> RGB uint8
-        base_rgb = self._base_to_rgb(base)
+        # Render base -> RGB uint8, then the layers over it
+        base_rgb = self._base_to_rgb(base, self._last_window)
+        base_rgb = self._composite_layers(base_rgb, self._last_layers)
 
         # Apply overlay if present -> RGB uint8
         if self._last_overlay is not None:
@@ -825,7 +923,7 @@ class ViewportCanvas(ttk.Frame):
         resample = getattr(resampling, "NEAREST")
         pil_img = pil_img.resize((tw, th), resample)
 
-        self._tk_img = ImageTk.PhotoImage(pil_img)
+        self._tk_img = ImageTk.PhotoImage(pil_img, master=self._canvas)
         ox = base_ox
         oy = base_oy
         ox = int(round(float(ox) + self._pan_offset[0]))
@@ -853,6 +951,7 @@ class ViewportCanvas(ttk.Frame):
             self.add_marker(r, c, color)
         for r0, c0, r1, c1, color, width in self._box_data:
             self.add_box(r0, c0, r1, c1, color=color, width=width)
+        self._draw_shape()
 
     def _render_overlay_layer(self) -> None:
         if self._overlay_rgba is None:
@@ -871,7 +970,7 @@ class ViewportCanvas(ttk.Frame):
         resample = getattr(resampling, "NEAREST")
         pil = pil.resize((int(tw), int(th)), resample)
 
-        self._overlay_tk_img = ImageTk.PhotoImage(pil)
+        self._overlay_tk_img = ImageTk.PhotoImage(pil, master=self._canvas)
 
         # If the canvas was cleared (delete("all")), the stored id may refer to a non-existent item.
         if self._overlay_img_id is not None:
@@ -901,7 +1000,8 @@ class ViewportCanvas(ttk.Frame):
             except Exception:
                 pass
 
-    def _base_to_rgb(self, base: np.ndarray) -> np.ndarray:
+    @staticmethod
+    def _base_to_rgb(base: np.ndarray, window: Optional[Tuple[float, float]] = None) -> np.ndarray:
         if base.ndim == 3 and base.shape[2] == 3:
             arr = np.asarray(base)
             if arr.dtype != np.uint8:
@@ -913,17 +1013,24 @@ class ViewportCanvas(ttk.Frame):
             return arr
 
         img = np.asarray(base)
-        try:
-            img = img.astype(np.float32, copy=False)
-        except Exception:
-            img = img.astype(float, copy=False)
-
-        vmin, vmax = np.nanpercentile(img, (1.0, 99.0))
-        if np.isclose(vmin, vmax):
-            vmax = vmin + 1.0
-        norm = np.clip((img - vmin) / (vmax - vmin), 0.0, 1.0)
-        u8 = (norm * 255.0).astype(np.uint8)
+        if np.iscomplexobj(img):
+            img = np.abs(img)
+        # the caller's frame-wide window; without one (older callers) the slice's own.
+        win = normalize_window(window)
+        if win is None:
+            win = default_window(img)
+        u8 = window_to_index(img, win[0], win[1])
         return np.stack([u8, u8, u8], axis=2)
+
+    @staticmethod
+    def _composite_layers(base_rgb: np.ndarray, layers: List[Tuple[np.ndarray, np.ndarray]]) -> np.ndarray:
+        """Straight-alpha "over" of the layers on the base; a layer whose shape does not
+        match this slice is skipped rather than drawn misaligned."""
+        h, w = base_rgb.shape[0], base_rgb.shape[1]
+        usable = [(rgb, a) for rgb, a in layers if np.shape(rgb) == (h, w, 3) and np.shape(a) == (h, w)]
+        if not usable:
+            return base_rgb
+        return composite_over(base_rgb, usable)
 
     def _apply_overlay(self, base_rgb: np.ndarray, ov: OverlaySpec) -> np.ndarray:
         h, w = base_rgb.shape[0], base_rgb.shape[1]
