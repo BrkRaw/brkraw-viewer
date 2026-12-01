@@ -1,6 +1,16 @@
-## Unreleased
+# Release v0.5.0b2
 
-Changes since 0.5.0b1
+Date: 2026-12-01
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.4.2 (the last PyPI release; 0.5.0b1 was tagged but never published, so this beta carries its changes too)
+
+Summary
+
+- Layers: RGB layer kind, label painter with NIfTI save, temporary ROI tool with timecourse plot, and a layers API (app.layers_api); details under v0.5.0b1 below.
+- New in this beta: roi_timecourse(layer=None, label=None, wait=False, timeout=None) for per-label timecourses.
+- Release tooling brought to the BrkRaw release standard (scripts/release_prep.py, workflows).
 
 New features
 

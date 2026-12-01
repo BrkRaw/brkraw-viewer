@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 import time
 import tkinter as tk
 from pathlib import Path
@@ -95,17 +94,21 @@ class Gui:
                 return True
             if time.monotonic() > end:
                 return False
-            time.sleep(0.01)
 
     def radio(self, text):
         return find_roi_radio(self.right, text)
 
+    def _set_selection(self, on):
+        box = self.right._tool_box
+        if bool(box.selection_var.get()) != on:
+            box.selection_check.invoke()
+
     def choose(self, text):
         """"Off" is the Crosshair mode; "Square" / "Circle" are Selection with that shape."""
         if text == "Off":
-            self.radio("Crosshair").invoke()
+            self._set_selection(False)
         else:
-            self.radio("Selection").invoke()
+            self._set_selection(True)
             self.radio(text).invoke()
         self.root.update()
 
@@ -166,14 +169,9 @@ def _destroy_root(root):
 
 
 @pytest.fixture
-def real(monkeypatch, tmp_path):
+def real(monkeypatch, tmp_path, gui_gate_strict):
     study = _dataset_path()
     nrep = _repetitions(study)
-    if not (sys.platform.startswith("win") or sys.platform == "darwin"):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            pytest.fail("No display available for Tk (run through scratch/checks/gui-test.sh).")
-    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
-        pytest.fail("Set BRKRAW_VIEWER_SMOKE=1 to enable GUI tests.")
     cfg = viewer_config.default_viewer_config()
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     monkeypatch.setattr(memory_limit, "installed_memory", lambda: (64 * GB, False))
@@ -229,10 +227,10 @@ def test_s3_open_dataset_select_scan_11_and_switch_roi_tool(real):
     _open_scan(g)
     for text in ("Square", "Circle"):
         g.choose(text)
-        assert g.radio("Selection").instate(["selected"]), "Selection not selected"
+        assert g.right._tool_box.selection_var.get(), "Selection not selected"
         assert g.radio(text).instate(["selected"]), f"ROI shape {text!r} not selected"
     g.choose("Off")
-    assert g.radio("Crosshair").instate(["selected"])
+    assert not g.right._tool_box.selection_var.get()
 
 
 def _assert_mask_in_drag_bounds(g, tool, mask):
@@ -278,16 +276,19 @@ def _check_roi_and_plot(g, tool, shape):
     assert np.all(np.isfinite(vals)), f"{tool}: non-finite values"
     assert not np.all(vals == vals[0]), f"{tool}: all values equal"
 
-    assert str(g.top._value_button.cget("state")) == "normal"
-    g.top._value_button.invoke()
+    assert g.top.tool_box.plot_enabled()
+    g.top.tool_box.plot_button.invoke()
     g.root.update()
-    plot = ctrl._timecourse_plot
-    assert plot is not None and ctrl._timecourse_window.winfo_exists()
+    win = roi["win"]  # Selection: Plot opens the ROI's own window
+    assert win is not None and win.exists()
+    plot = win.plot
     assert g.pump(lambda: plot._mode == "lines", 30.0)
     ys = np.asarray(list(plot._ys[0]), dtype=float)
     assert len(ys) == g.nrep and np.all(np.isfinite(ys)) and not np.all(ys == ys[0])
     assert ys == pytest.approx(vals)
-    g.escape()
+    g.escape()  # Esc ends Selection; the ROI stays until it is deleted
+    assert ctrl._roi is not None
+    ctrl.clear_roi()
     assert ctrl._roi is None
 
 

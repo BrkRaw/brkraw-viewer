@@ -178,8 +178,11 @@ class ViewportCanvas(ttk.Frame):
         self._marker_data: List[Tuple[int, int, str]] = []
         self._box_data: List[Tuple[int, int, int, int, str, int]] = []
         # One temporary shape (ROI): (shape, row0, row1, col0, col1, color) in pixel-edge image space.
-        self._shape_data: Optional[Tuple[str, float, float, float, float, str]] = None
+        self._preview_shape: Optional[Tuple[str, float, float, float, float, str]] = None
         self._shape_id: Optional[int] = None
+        # Persistent ROI outlines: (shape, row0, row1, col0, col1, color, label); drawn with their id.
+        self._roi_shapes: List[Tuple[str, float, float, float, float, str, str]] = []
+        self._roi_shape_ids: List[int] = []
         self._click_enabled = True
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
@@ -623,39 +626,75 @@ class ViewportCanvas(ttk.Frame):
         """Turn the voxel-click callback off while a drawing tool owns the left button."""
         self._click_enabled = bool(enabled)
 
+    @property
+    def _shape_data(self) -> Optional[Tuple[str, float, float, float, float, str]]:
+        """The drag preview if any, else the last persistent ROI outline (6-tuple), else None."""
+        if self._preview_shape is not None:
+            return self._preview_shape
+        if self._roi_shapes:
+            return self._roi_shapes[-1][:6]
+        return None
+
     def set_shape_overlay(
         self, shape: str, row0: float, row1: float, col0: float, col1: float, *, color: str = "#ffcc00"
     ) -> None:
-        """Draw one temporary 'rect' or 'ellipse' given by its pixel-edge extent (image space)."""
+        """Draw the drag preview: one 'rect' or 'ellipse' given by its pixel-edge extent (image space)."""
         if shape not in ("rect", "ellipse"):
             raise ValueError("shape must be 'rect' or 'ellipse'")
-        self._shape_data = (str(shape), float(row0), float(row1), float(col0), float(col1), str(color))
+        self._preview_shape = (str(shape), float(row0), float(row1), float(col0), float(col1), str(color))
         self._draw_shape()
 
     def clear_shape_overlay(self) -> None:
-        self._shape_data = None
+        """Remove the drag preview (persistent ROI outlines stay)."""
+        self._preview_shape = None
         self._draw_shape()
 
+    def set_roi_outlines(self, outlines) -> None:
+        """Replace the persistent ROI outlines: ``(shape, row0, row1, col0, col1, color, label)`` each."""
+        out = []
+        for shape, r0, r1, c0, c1, color, label in outlines:
+            if shape not in ("rect", "ellipse"):
+                raise ValueError("shape must be 'rect' or 'ellipse'")
+            out.append((str(shape), float(r0), float(r1), float(c0), float(c1), str(color), str(label)))
+        self._roi_shapes = out
+        self._draw_shape()
+
+    def roi_outlines(self) -> list:
+        return list(self._roi_shapes)
+
     def _draw_shape(self) -> None:
-        if self._shape_id is not None:
+        for item in ([self._shape_id] if self._shape_id is not None else []) + list(self._roi_shape_ids):
             try:
-                self._canvas.delete(self._shape_id)
+                self._canvas.delete(item)
             except Exception:
                 pass
-            self._shape_id = None
+        self._shape_id = None
+        self._roi_shape_ids = []
         state = self._render_state
-        if self._shape_data is None or state is None:
+        if state is None:
             return
         img_h, img_w, ox, oy, tw, th = state
         if img_h <= 0 or img_w <= 0:
             return
-        shape, r0, r1, c0, c1, color = self._shape_data
-        x0 = ox + c0 * tw / img_w
-        x1 = ox + c1 * tw / img_w
-        y0 = oy + (img_h - r1) * th / img_h
-        y1 = oy + (img_h - r0) * th / img_h
-        make = self._canvas.create_oval if shape == "ellipse" else self._canvas.create_rectangle
-        self._shape_id = make(x0, y0, x1, y1, outline=color, width=2)
+
+        def _make(shape, r0, r1, c0, c1, color):
+            x0 = ox + c0 * tw / img_w
+            x1 = ox + c1 * tw / img_w
+            y0 = oy + (img_h - r1) * th / img_h
+            y1 = oy + (img_h - r0) * th / img_h
+            make = self._canvas.create_oval if shape == "ellipse" else self._canvas.create_rectangle
+            return make(x0, y0, x1, y1, outline=color, width=2), x0, y0
+
+        for shape, r0, r1, c0, c1, color, label in self._roi_shapes:
+            item, x0, y0 = _make(shape, r0, r1, c0, c1, color)
+            self._roi_shape_ids.append(item)
+            if label:
+                self._roi_shape_ids.append(
+                    self._canvas.create_text(x0 + 3, y0 - 2, text=label, fill=color, anchor="sw")
+                )
+        if self._preview_shape is not None:
+            shape, r0, r1, c0, c1, color = self._preview_shape
+            self._shape_id = _make(shape, r0, r1, c0, c1, color)[0]
 
     def clear_overlays(self) -> None:
         self._last_overlay = None
@@ -797,6 +836,7 @@ class ViewportCanvas(ttk.Frame):
         self._markers = []
         self._boxes = []
         self._shape_id = None
+        self._roi_shape_ids = []
 
         if self._last_base is None:
             return

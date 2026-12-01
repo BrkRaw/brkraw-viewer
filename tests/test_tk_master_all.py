@@ -7,8 +7,6 @@ display and BRKRAW_VIEWER_SMOKE=1 (same gate as the image-master test).
 
 from __future__ import annotations
 
-import os
-import sys
 import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,44 +18,6 @@ from brkraw_viewer.app.controller.viewer import ViewerController
 from brkraw_viewer.app.services import memory_limit, viewer_config
 
 GB = 1024 * 1024 * 1024
-
-
-def _gui_ready() -> None:
-    has = sys.platform.startswith("win") or sys.platform == "darwin" or bool(
-        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
-    )
-    if not has:
-        pytest.skip("No display available for Tk")
-    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
-        pytest.skip("Set BRKRAW_VIEWER_SMOKE=1 to enable GUI tests.")
-
-
-def _tk() -> tk.Tk:
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk not available: {exc}")
-    root.withdraw()
-    return root
-
-
-def _destroy_root(root: tk.Tk) -> None:
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 @pytest.fixture
@@ -100,12 +60,11 @@ def _root_of(master):
     return master._root() if master is not None else None
 
 
-def test_main_window_variables_and_images_have_master(isolated, recorder) -> None:
-    _gui_ready()
+def test_main_window_variables_and_images_have_master(isolated, recorder, tk_roots) -> None:
     from brkraw_viewer.ui.main import MainWindow
 
     for _ in range(2):  # a second root after the first is destroyed
-        root = _tk()
+        root = tk_roots()
         recorder.clear()
         try:
             MainWindow(root, isolated())
@@ -114,11 +73,10 @@ def test_main_window_variables_and_images_have_master(isolated, recorder) -> Non
             bad = [(n, m) for n, m in recorder if m is None or _root_of(m) is not root]
             assert bad == []
         finally:
-            _destroy_root(root)
+            tk_roots.destroy(root)
 
 
-def test_bootstrap_icon_has_master(recorder, monkeypatch, tmp_path) -> None:
-    _gui_ready()
+def test_bootstrap_icon_has_master(recorder, monkeypatch, tmp_path, tk_roots) -> None:
     import shutil
     from pathlib import Path
 
@@ -131,7 +89,7 @@ def test_bootstrap_icon_has_master(recorder, monkeypatch, tmp_path) -> None:
     (tmp_path / "x" / "y").mkdir()
     monkeypatch.setattr(bootstrap, "__file__", str(tmp_path / "x" / "y" / "bootstrap.py"))
 
-    root = _tk()
+    root = tk_roots()
     try:
         recorder.clear()
         bootstrap._set_app_icon(root)
@@ -139,4 +97,4 @@ def test_bootstrap_icon_has_master(recorder, monkeypatch, tmp_path) -> None:
         assert all(m is root for _, m in recorder)
     finally:
         bootstrap._ICON_REF = None
-        _destroy_root(root)
+        tk_roots.destroy(root)

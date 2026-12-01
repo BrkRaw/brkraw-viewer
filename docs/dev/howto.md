@@ -110,7 +110,10 @@ Note:
 
 - This is not a way to add a separate overlay layer; it transforms or replaces the image.
 
-### 3-2. Internal API access (not recommended, fragile)
+### 3-2. Internal API access (deprecated, fragile)
+
+**Deprecated.** Use the supported `viewer_api` instead: see [viewer-api.md](viewer-api.md).
+The private route below keeps working for now but may be removed; it only gets a deprecation notice.
 
 Walking the internal widget tree as below reaches the core Viewer viewport objects (`_xy`, `_xz`, `_zy`).
 It depends on private fields, so it breaks easily when the structure changes.
@@ -178,9 +181,10 @@ my-extension = "my_pkg.viewer_hook:MyViewerHook"
 
 ## 6) Proposal: an official API (draft)
 
-This section proposes an official API that lets an extension or hook control the `Viewer` tab viewport safely.
-**It is a proposal and is not implemented in the current version**
-(`viewer_api`, `on_viewer_ready` and `on_viewer_invalidated` below do not exist in the code).
+This section proposed an official API that lets an extension or hook control the `Viewer` tab viewport safely.
+**The API is implemented as `viewer_api` (version 1.0); see [viewer-api.md](viewer-api.md) for the supported surface.**
+The draft below is kept as design background; where it differs (for example `on_viewer_ready` and
+`on_viewer_invalidated` became the `viewer_ready` and `viewer_invalidated` events), viewer-api.md is authoritative.
 
 ### 6-1. Goals
 
@@ -306,7 +310,7 @@ Recommended defaults:
 
 1. Existing extensions are not affected (`viewer_api` is an optional capability)
 2. For older versions without the official API:
-   - the extension checks `hasattr(app, "viewer_api")` and falls back
+   - the extension checks `getattr(app, "viewer_api", None)` and falls back
 3. The private access route only gets a deprecation warning and is not removed at once
 
 ### 6-9. Acceptance criteria

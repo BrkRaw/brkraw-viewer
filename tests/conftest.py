@@ -1,0 +1,151 @@
+"""Shared pytest fixtures: Tk modal dialogs fail fast instead of blocking a headless run."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+
+_MESSAGEBOX = (
+    "showinfo", "showwarning", "showerror", "askquestion", "askokcancel",
+    "askyesno", "askyesnocancel", "askretrycancel",
+)
+_FILEDIALOG = (
+    "askopenfilename", "askopenfilenames", "asksaveasfilename", "askdirectory",
+    "askopenfile", "askopenfiles", "asksaveasfile",
+)
+_SIMPLEDIALOG = ("askstring", "askinteger", "askfloat")
+
+
+def _blocker(name: str):
+    def _fail(*args, **kwargs):
+        raise RuntimeError(
+            f"{name} was called in a test; a modal dialog would block under xvfb. "
+            "Monkeypatch it in the test."
+        )
+
+    return _fail
+
+
+@pytest.fixture(autouse=True)
+def _no_modal_dialogs(monkeypatch):
+    try:
+        import tkinter
+        from tkinter import colorchooser, filedialog, messagebox, simpledialog
+    except Exception:  # pragma: no cover - Tk unavailable
+        yield
+        return
+    for mod, names in (
+        (messagebox, _MESSAGEBOX),
+        (filedialog, _FILEDIALOG),
+        (simpledialog, _SIMPLEDIALOG),
+    ):
+        for n in names:
+            if hasattr(mod, n):
+                monkeypatch.setattr(mod, n, _blocker(f"{mod.__name__}.{n}"))
+    monkeypatch.setattr(colorchooser, "askcolor", _blocker("colorchooser.askcolor"))
+    monkeypatch.setattr(tkinter.Misc, "wait_window", _blocker("wait_window"))
+    monkeypatch.setattr(tkinter.Misc, "wait_variable", _blocker("wait_variable"))
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _dump_stacks_on_hang():
+    import faulthandler
+    import sys
+
+    faulthandler.dump_traceback_later(100, exit=False, file=sys.stderr)
+    yield
+    faulthandler.cancel_dump_traceback_later()
+
+
+@pytest.fixture(autouse=True)
+def _desktop_sized_screen(monkeypatch):
+    """GUI tests run on a desktop-sized usable area.
+
+    ``xvfb-run`` defaults to a 640x480 screen, and the main window fits itself into the usable
+    area, which shrinks it to about 624 px: views a few pixels wide, a side panel that no longer
+    fits. The tests assume an ordinary desktop, so the screen query returns one.
+    """
+    try:
+        from brkraw_viewer.app import bootstrap
+    except Exception:  # pragma: no cover - viewer not importable here
+        return
+    monkeypatch.setattr(bootstrap, "usable_area", lambda root: (0, 0, 1920, 1080))
+
+
+def _display_available() -> bool:
+    if sys.platform.startswith("win") or sys.platform == "darwin":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+@pytest.fixture(scope="session")
+def gui_gate():
+    """Skip a GUI test unless BRKRAW_VIEWER_SMOKE=1 and a display exist (the one shared gate)."""
+    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
+        pytest.skip("Set BRKRAW_VIEWER_SMOKE=1 to enable GUI tests (run under xvfb-run).")
+    if not _display_available():
+        pytest.skip("No display available for Tk")
+
+
+@pytest.fixture(scope="session")
+def gui_gate_strict():
+    """Like ``gui_gate`` but a missing smoke flag or display is a failure (real-data tests)."""
+    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
+        pytest.fail("Set BRKRAW_VIEWER_SMOKE=1 to enable GUI tests.")
+    if not _display_available():
+        pytest.fail("No display available for Tk (run under xvfb-run).")
+
+
+class TkRoots:
+    """Creates withdrawn Tk roots and destroys them cleanly (pending ``after`` jobs, default root)."""
+
+    def __init__(self):
+        self._roots = []
+
+    def __call__(self):
+        import tkinter as tk
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            pytest.skip(f"Tk not available: {exc}")
+        root.withdraw()
+        self._roots.append(root)
+        return root
+
+    def destroy(self, root) -> None:
+        import tkinter as tk
+
+        try:
+            jobs = root.tk.splitlist(root.tk.call("after", "info"))
+        except tk.TclError:
+            jobs = ()
+        for job in jobs:
+            try:
+                root.after_cancel(job)
+            except tk.TclError:
+                pass
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+        finally:
+            if getattr(tk, "_default_root", None) is root:
+                tk._default_root = None
+        if root in self._roots:
+            self._roots.remove(root)
+
+    def close_all(self) -> None:
+        for root in list(self._roots):
+            self.destroy(root)
+
+
+@pytest.fixture
+def tk_roots(gui_gate):
+    """Shared GUI fixture: ``tk_roots()`` returns a withdrawn Tk root, ``tk_roots.destroy(root)`` ends it."""
+    roots = TkRoots()
+    yield roots
+    roots.close_all()

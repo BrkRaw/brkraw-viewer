@@ -255,3 +255,148 @@ class RoiDrag:
             return None
         shape, geom = drag_geometry(self.tool, start, end)
         return plane_axis(plane), shape, tuple(geom)
+
+
+def frame_stats(values: np.ndarray) -> Dict[str, Any]:
+    """Statistics of the voxel values of one frame inside a ROI.
+
+    ``n_voxels`` counts every value, the others use the finite ones only (``n_finite``). The SD is the
+    sample SD (one degree of freedom less) and 0.0 for a single voxel; all four are None without a
+    finite voxel.
+    """
+    vals = np.asarray(values, dtype=float).reshape(-1)
+    fin = vals[np.isfinite(vals)]
+    out: Dict[str, Any] = {"n_voxels": int(vals.size), "n_finite": int(fin.size)}
+    if fin.size == 0:
+        out.update(mean=None, sd=None, min=None, max=None)
+        return out
+    out.update(
+        mean=float(fin.mean()),
+        sd=float(fin.std(ddof=1)) if fin.size > 1 else 0.0,
+        min=float(fin.min()),
+        max=float(fin.max()),
+    )
+    return out
+
+
+def series_statistics(
+    mean: Sequence[float],
+    sd: Optional[Sequence[float]] = None,
+    n_per_frame: Optional[Sequence[int]] = None,
+    n_mask: int = 0,
+    frames_expected: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Statistics of a ROI timecourse (per-frame mean, SD and finite count).
+
+    ``n_voxels`` is the mask size; ``n_finite_min``/``n_finite_max`` the least and most finite voxels in
+    a frame (equal when it does not vary). ``mean``/``sd`` are the temporal mean and sample SD (ddof=1)
+    of the mean series, ``min``/``max`` its extremes, ``tsnr`` = temporal mean / temporal SD (None when
+    the SD is 0 or undefined). Non-finite frames are left out; all None without a finite frame.
+    ``frames_expected`` (a truncated scan) is how many frames the scan should have; the statistics use the
+    ``n_frames`` available ones and ``n_frames_expected`` says so.
+    """
+    m = np.asarray(mean, dtype=float).reshape(-1)
+    fin = m[np.isfinite(m)]
+    counts = [int(c) for c in (np.asarray(n_per_frame).reshape(-1) if n_per_frame is not None else [])]
+    out: Dict[str, Any] = {
+        "n_voxels": int(n_mask),
+        "n_finite_min": min(counts) if counts else None,
+        "n_finite_max": max(counts) if counts else None,
+        "n_frames": int(m.size),
+        "n_frames_expected": int(frames_expected) if frames_expected is not None else int(m.size),
+    }
+    if fin.size == 0:
+        out.update(mean=None, sd=None, min=None, max=None, tsnr=None)
+        return out
+    t_mean = float(fin.mean())
+    t_sd = float(fin.std(ddof=1)) if fin.size > 1 else 0.0
+    out.update(
+        mean=t_mean,
+        sd=t_sd,
+        min=float(fin.min()),
+        max=float(fin.max()),
+        tsnr=(t_mean / t_sd) if t_sd > 0 else None,
+    )
+    return out
+
+
+def format_series_statistics(st: Dict[str, Any]) -> str:
+    """Text of the statistics panel in a ROI plot window."""
+
+    def fmt(v: Any) -> str:
+        return "-" if v is None else f"{v:.6g}"
+
+    lo, hi = st.get("n_finite_min"), st.get("n_finite_max")
+    lines = [f"n voxels: {st['n_voxels']}"]
+    total = st.get("n_frames_expected")
+    if total is not None and total != st.get("n_frames"):
+        lines.append(f"frames: {st['n_frames']} of {total} available (statistics use the available frames)")
+    if lo is not None and hi is not None and lo != hi:
+        lines.append(f"n finite per frame: {lo} to {hi}")
+    lines += [
+        f"temporal mean: {fmt(st['mean'])}",
+        f"temporal SD: {fmt(st['sd'])}",
+        f"min (of mean): {fmt(st['min'])}",
+        f"max (of mean): {fmt(st['max'])}",
+        f"tSNR: {fmt(st['tsnr'])}",
+    ]
+    return "\n".join(lines)
+
+
+def sem_series(sd: Sequence[float], n: Sequence[float]) -> "np.ndarray":
+    """Standard error per frame: SD / sqrt(n finite voxels); NaN where n is 0 or SD is undefined."""
+    sd_a = np.asarray(sd, dtype=float)
+    n_a = np.asarray(n, dtype=float)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n_a > 0, sd_a / np.sqrt(np.where(n_a > 0, n_a, 1.0)), np.nan)
+
+
+def sem_band(mean: Sequence[float], sd: Sequence[float], n: Sequence[float]):
+    """(low, high) = mean -/+ 1 SEM per frame, or None when the lengths differ."""
+    m = np.asarray(mean, dtype=float)
+    sem = sem_series(sd, n)
+    if sem.shape != m.shape:
+        return None
+    return m - sem, m + sem
+
+
+def roi_csv_text(
+    *,
+    roi_id: str,
+    shape: str,
+    axis: str,
+    index: int,
+    n_voxels: int,
+    scan: Any,
+    reco: Any,
+    mean: Sequence[float],
+    sd: Sequence[float],
+    n: Sequence[int],
+    frames_expected: Optional[int] = None,
+) -> str:
+    """CSV of a ROI timecourse: ``#`` header lines, then columns frame, mean, sd, sem, n.
+
+    With ``frames_expected`` above the rows available (a truncated scan) a frame never acquired gets a
+    row of NaN (never a value) and an ``available`` column (1 or 0) is added.
+    """
+    partial = frames_expected is not None and int(frames_expected) > len(mean)
+    lines = [
+        f"# ROI: {roi_id}",
+        f"# shape: {shape}",
+        f"# axis: {axis}",
+        f"# index: {index}",
+        f"# n voxels: {n_voxels}",
+        f"# scan: {scan}",
+        f"# reco: {reco}",
+    ]
+    if partial:
+        lines.append(f"# frames available: {len(mean)} of {int(frames_expected)}")  # type: ignore[arg-type]
+    lines.append("frame,mean,sd,sem,n,available" if partial else "frame,mean,sd,sem,n")
+    sem = sem_series(sd, n) if len(n) == len(sd) else np.full(len(sd), np.nan)
+    for i, (a, b) in enumerate(zip(mean, sd)):
+        cnt = int(n[i]) if i < len(n) else ""
+        lines.append(f"{i},{float(a):.10g},{float(b):.10g},{float(sem[i]):.10g},{cnt}" + (",1" if partial else ""))
+    if partial:
+        for i in range(len(mean), int(frames_expected)):  # type: ignore[arg-type]
+            lines.append(f"{i},nan,nan,nan,,0")
+    return "\n".join(lines) + "\n"

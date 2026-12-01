@@ -14,6 +14,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, LAYER_BUTTON_WIDTH, ROW_GAP
+
 CMAPS = ("gray", "hot", "red", "green", "blue")
 _ON = "☑"
 _OFF = "☐"
@@ -25,7 +27,7 @@ def _fmt(value: float) -> str:
 
 class LayersBox(ttk.LabelFrame):
     def __init__(self, parent: tk.Misc, *, callbacks, on_changed: Optional[Callable[[], None]] = None) -> None:
-        super().__init__(parent, text="Layers", padding=(6, 4))
+        super().__init__(parent, text="Layers", padding=FRAME_PAD)
         self._callbacks = callbacks
         self._on_changed = on_changed
         self._rows: list[dict] = []
@@ -58,23 +60,23 @@ class LayersBox(ttk.LabelFrame):
         self.tree.bind("<Button-1>", self._on_click, add="+")
 
         buttons = ttk.Frame(self)
-        buttons.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.new_button = ttk.Button(buttons, text="New label layer", command=self.new_layer)
-        self.new_button.pack(side=tk.LEFT, padx=(0, 1))
-        self.up_button = ttk.Button(buttons, text="Up", width=3, command=lambda: self.move("up"))
-        self.up_button.pack(side=tk.LEFT, padx=1)
-        self.down_button = ttk.Button(buttons, text="Down", width=4, command=lambda: self.move("down"))
-        self.down_button.pack(side=tk.LEFT, padx=1)
-        self.delete_button = ttk.Button(buttons, text="Delete", width=5, command=self.delete)
-        self.delete_button.pack(side=tk.LEFT, padx=(1, 0))
+        buttons.grid(row=1, column=0, sticky="w", pady=(ROW_GAP, 0))
+        # a 2x2 grid of buttons that share one width
+        self.new_button = ttk.Button(buttons, text="New label layer", width=LAYER_BUTTON_WIDTH, command=self.new_layer)
+        self.up_button = ttk.Button(buttons, text="Up", width=LAYER_BUTTON_WIDTH, command=lambda: self.move("up"))
+        self.down_button = ttk.Button(buttons, text="Down", width=LAYER_BUTTON_WIDTH, command=lambda: self.move("down"))
+        self.delete_button = ttk.Button(buttons, text="Delete", width=LAYER_BUTTON_WIDTH, command=self.delete)
+        for idx, btn in enumerate((self.new_button, self.up_button, self.down_button, self.delete_button)):
+            btn.grid(row=idx // 2, column=idx % 2, sticky="ew",
+                     padx=(0, COL_GAP) if idx % 2 == 0 else 0, pady=(0, ROW_GAP) if idx < 2 else 0)
 
         style = ttk.Frame(self)
-        style.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        style.grid(row=2, column=0, sticky="ew", pady=(ROW_GAP, 0))
         ttk.Label(style, text="Colormap").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.cmap_var = tk.StringVar(master=self, value="gray")
         self.cmap_combo = ttk.Combobox(style, textvariable=self.cmap_var, values=CMAPS, state="disabled", width=6)
         self.cmap_combo.grid(row=0, column=1, sticky="w")
-        self.apply_button = ttk.Button(style, text="Apply", width=6, command=self.apply_style, state="disabled")
+        self.apply_button = ttk.Button(style, text="Apply", width=BUTTON_WIDTH, command=self.apply_style, state="disabled")
         self.apply_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
         ttk.Label(style, text="Min").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=(3, 0))
         self.min_var = tk.StringVar(master=self, value="")

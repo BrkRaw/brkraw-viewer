@@ -16,8 +16,6 @@ each root down like that fixture.
 
 from __future__ import annotations
 
-import os
-import sys
 import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,45 +29,6 @@ from brkraw_viewer.ui import assets
 from brkraw_viewer.ui.assets import load_icon
 
 GB = 1024 * 1024 * 1024
-
-
-def _gui_ready() -> None:
-    has = sys.platform.startswith("win") or sys.platform == "darwin" or bool(
-        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
-    )
-    if not has:
-        pytest.skip("No display available for Tk")
-    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
-        pytest.skip("Set BRKRAW_VIEWER_SMOKE=1 to enable GUI tests.")
-
-
-def _tk() -> tk.Tk:
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk not available: {exc}")
-    root.withdraw()
-    return root
-
-
-def _destroy_root(root: tk.Tk) -> None:
-    """Cancel every pending ``after`` job, destroy the root, reset the default root."""
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 @pytest.fixture
@@ -96,12 +55,11 @@ def test_no_default_root_is_created(monkeypatch) -> None:
     assert tk._default_root is None
 
 
-def test_main_window_on_two_roots_in_turn(isolated) -> None:
-    _gui_ready()
+def test_main_window_on_two_roots_in_turn(isolated, tk_roots) -> None:
     from brkraw_viewer.ui.main import MainWindow
 
     for _ in range(2):
-        root = _tk()
+        root = tk_roots()
         try:
             win = MainWindow(root, isolated())
             root.update_idletasks()
@@ -109,13 +67,12 @@ def test_main_window_on_two_roots_in_turn(isolated) -> None:
             panel = win.tabs.get_tab("Viewer")._tab_instance.right
             assert panel._roi_tool_var._root is root  # bound to this window's root
         finally:
-            _destroy_root(root)
+            tk_roots.destroy(root)
 
 
-def test_load_icon_differs_per_master() -> None:
-    _gui_ready()
-    a = _tk()
-    b = _tk()
+def test_load_icon_differs_per_master(tk_roots) -> None:
+    a = tk_roots()
+    b = tk_roots()
     try:
         ia = load_icon("registry.png", size=(18, 18), master=a)
         ib = load_icon("registry.png", size=(18, 18), master=b)
@@ -123,5 +80,5 @@ def test_load_icon_differs_per_master() -> None:
         assert ia is not ib
         assert load_icon("registry.png", size=(18, 18), master=a) is ia
     finally:
-        _destroy_root(b)
-        _destroy_root(a)
+        tk_roots.destroy(b)
+        tk_roots.destroy(a)

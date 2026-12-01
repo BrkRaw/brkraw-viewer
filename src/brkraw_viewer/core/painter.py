@@ -188,6 +188,21 @@ class LabelEditor:
 
         return self._run(go)
 
+    def clear_value(self, value: int) -> int:
+        """Set every voxel holding ``value`` to 0 as one undo step; returns how many changed."""
+        if self._active is not None:
+            self.end_stroke()
+        if isinstance(value, bool) or int(value) != value or int(value) < 1:
+            raise ValueError(f"value: got {value!r}, expected an integer >= 1")
+        key = np.nonzero(self.data == int(value))
+        flat = np.ravel_multi_index(key, self.data.shape)
+        if flat.size == 0:
+            return 0
+        self._active = [(flat, self.data[key].copy())]
+        self.data[key] = 0
+        self.end_stroke()
+        return int(flat.size)
+
     # -- undo -------------------------------------------------------------
     def begin_stroke(self) -> None:
         if self._active is None:

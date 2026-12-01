@@ -1,7 +1,7 @@
 """GUI test of the foldable side panel of the Viewer tab (real ``MainWindow``, Xvfb, BRKRAW_VIEWER_SMOKE=1).
 
 - ``CollapsibleSection`` toggles its body;
-- default fold state: Orientation, ROI tool and Layers open, Hook, Value and Control folded;
+- default fold state: Orientation and ROI tool open, Hook and Control folded;
 - folding the panel and restoring it keeps widget identity and variable values;
 - the ROI tool box and the Layers box still work after a fold / unfold cycle;
 - the panel scrolls when the boxes are taller than the window.
@@ -24,12 +24,9 @@ def _panel(gui):
     return gui.win.tabs.get_tab("Viewer")._tab_instance.top
 
 
-def test_section_toggles_its_body():
-    import os
-
-    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
-        pytest.skip("GUI tests need BRKRAW_VIEWER_SMOKE=1 (run under Xvfb)")
-    root = tk.Tk()
+def test_section_toggles_its_body(tk_roots):
+    root = tk_roots()
+    root.deiconify()
     try:
         calls = []
         sec = CollapsibleSection(root, "Demo", expanded=False, on_toggle=calls.append)
@@ -48,14 +45,14 @@ def test_section_toggles_its_body():
         sec.set_expanded(True)
         assert calls == [True, False, True]
     finally:
-        root.destroy()
+        tk_roots.destroy(root)
 
 
 def test_default_fold_state(gui):
     panel = _panel(gui)
     open_now = {name: sec.expanded for name, sec in panel.sections.items()}
     assert open_now == {
-        "Orientation": True, "ROI tool": True, "Hook": False, "Value": False, "Control": False, "Layers": True}
+        "Orientation": True, "ROI tool": True, "Segment tool": False, "Hook": False, "Control": False}
     for name, sec in panel.sections.items():
         assert sec.body.winfo_ismapped() == open_now[name], name
     assert panel.panel_open
@@ -98,17 +95,15 @@ def test_panel_collapse_restore_keeps_widgets_and_values(gui):
 
 def test_roi_tool_and_layers_work_after_fold_cycle(gui):
     panel = _panel(gui)
-    for name in ("ROI tool", "Layers"):
-        panel.sections[name].toggle()
+    panel.sections["ROI tool"].toggle()
     panel.set_panel_open(False)
     panel.set_panel_open(True)
-    for name in ("ROI tool", "Layers"):
-        panel.sections[name].toggle()
+    panel.sections["ROI tool"].toggle()
     gui.root.update()
     gui.box.set_mode("selection")
     gui.root.update()
     assert gui.box.mode == "selection"
-    gui.box._mode_radios["crosshair"].invoke()
+    gui.box.selection_check.invoke()
     assert gui.box.mode == "crosshair"
     before = _listed(gui)
     lid = _add_image(gui)
@@ -150,3 +145,64 @@ def test_fold_runs_the_viewport_refit(gui):
     panel.toggle_panel()
     _settle()
     assert len(calls) >= 3
+
+
+def test_layers_pinned_below_scroll_region(gui):
+    panel = _panel(gui)
+    assert "Layers" not in panel.sections
+    assert panel.layers_frame.winfo_ismapped()
+    assert panel.layers_box.winfo_ismapped()
+    # outside the scrolling inner frame, below the canvas
+    w = panel.layers_box
+    while w is not None and w is not panel._inner and w is not panel:
+        w = w.master
+    assert w is panel
+    gui.root.update()
+    assert panel.layers_frame.winfo_rooty() >= panel._canvas.winfo_rooty() + panel._canvas.winfo_height()
+    # stays put at a small window height with every section open
+    for sec in panel.sections.values():
+        sec.set_expanded(True)
+    gui.win.winfo_toplevel().geometry("1100x420")
+    gui.pump(lambda: panel._canvas.winfo_height() < panel._inner.winfo_reqheight())
+    gui.root.update()
+    assert panel.layers_frame.winfo_ismapped()
+    assert panel.layers_frame.winfo_rooty() >= panel._canvas.winfo_rooty() + panel._canvas.winfo_height()
+
+
+def _fit_check(panel, root):
+    for name, sec in panel.sections.items():
+        sec_w = sec.winfo_width()
+        for child in sec.body.winfo_children():
+            assert child.winfo_reqwidth() <= sec_w, (name, child, child.winfo_reqwidth(), sec_w)
+    assert panel.layers_frame.winfo_reqwidth() <= panel.winfo_width()
+    assert not panel._scroll.winfo_ismapped() or panel._inner.winfo_reqwidth() <= panel._canvas.winfo_width()
+    assert panel._inner.winfo_reqwidth() <= panel._canvas.winfo_width()
+
+
+def test_section_order_and_layers_pinned(gui):
+    panel = _panel(gui)
+    assert list(panel.sections) == ["Orientation", "ROI tool", "Segment tool", "Hook", "Control"]
+    rows = [int(sec.grid_info()["row"]) for sec in panel.sections.values()]
+    assert rows == sorted(rows)
+    # Layers sits below the scrolling sections, outside the scroll region
+    assert panel.layers_frame.master is panel._wrap
+    assert int(panel.layers_frame.grid_info()["row"]) > int(panel._canvas.grid_info()["row"])
+
+
+def test_children_fit_section_width_default_and_1280x800(gui):
+    panel = _panel(gui)
+    for sec in panel.sections.values():
+        sec.set_expanded(True)
+    gui.root.update()
+    _fit_check(panel, gui.root)
+    gui.win.winfo_toplevel().geometry("1280x800+0+0")
+    gui.root.update()
+    gui.root.update_idletasks()
+    _fit_check(panel, gui.root)
+
+
+def test_row_buttons_share_one_width(gui):
+    panel = _panel(gui)
+    lb = panel.layers_box
+    widths = {str(b.cget("width")) for b in (lb.new_button, lb.up_button, lb.down_button, lb.delete_button)}
+    assert len(widths) == 1

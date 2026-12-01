@@ -96,3 +96,36 @@ def test_large_4d_case():
     assert out[5].shape == (200,)
     ref = data[labels == 5].astype(np.float64).mean(axis=0)
     assert np.max(np.abs(out[5] - ref)) < 1e-9
+
+
+def test_label_series_mean_sd_n_match_numpy_and_ignore_nan():
+    from brkraw_viewer.core.labelstats import label_series
+
+    rng = np.random.default_rng(1)
+    data = rng.random((3, 3, 2, 4))
+    data[0, 0, 0, 1] = np.nan
+    labels = np.zeros((3, 3, 2), dtype=np.int32)
+    labels[0, 0, 0] = 1
+    labels[1, 1, :] = 1
+    labels[2, 2, 1] = 5  # a single voxel: SD 0
+    out = label_series(data, labels)
+    assert list(out) == [1, 5]
+    sel = data[labels == 1]
+    np.testing.assert_allclose(out[1]["mean"], np.nanmean(sel, axis=0))
+    np.testing.assert_allclose(out[1]["sd"], np.nanstd(sel, axis=0, ddof=1))
+    assert out[1]["n"].tolist() == [3, 2, 3, 3] and out[1]["n_voxels"].tolist() == [3]
+    assert out[5]["sd"].tolist() == [0.0] * 4 and out[5]["n_voxels"].tolist() == [1]
+
+
+def test_label_series_3d_and_csv_text():
+    from brkraw_viewer.core.labelstats import label_series, labels_csv_text
+
+    data = np.arange(8, dtype=float).reshape(2, 2, 2)
+    labels = np.zeros((2, 2, 2), dtype=np.uint8)
+    labels[0, 0, :] = 2
+    s = label_series(data, labels)
+    assert s[2]["mean"].shape == (1,) and s[2]["n"].tolist() == [2]
+    text = labels_csv_text(layer="L", scan=3, reco=1, values=[2], series=s)
+    lines = text.splitlines()
+    assert lines[0] == "# label layer: L" and "# label 2: n voxels 2" in lines
+    assert lines[-2] == "frame,mean_2,sd_2,sem_2,n_2" and lines[-1].startswith("0,0.5,")

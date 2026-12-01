@@ -7,7 +7,6 @@ real ``MainWindow`` and ``run_app``'s geometry steps are applied to it.
 
 from __future__ import annotations
 
-import os
 import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,21 +75,8 @@ def test_geometry_string_signs(size, expected):
 
 # ---- real window ----
 
-def _has_display() -> bool:
-    try:
-        r = tk.Tk()
-    except tk.TclError:
-        return False
-    r.destroy()
-    return True
-
-
 @pytest.fixture
-def window(monkeypatch, tmp_path):
-    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
-        pytest.skip("GUI tests need BRKRAW_VIEWER_SMOKE=1 (run under Xvfb)")
-    if not _has_display():
-        pytest.fail("BRKRAW_VIEWER_SMOKE=1 needs a display (run under Xvfb)")
+def window(monkeypatch, tmp_path, gui_gate):
     cfg = viewer_config.default_viewer_config()
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     monkeypatch.setattr(memory_limit, "installed_memory", lambda: (64 * 1024**3, False))

@@ -152,6 +152,11 @@ class IconButton(tk.Label):
                 # Do not raise inside Tk callback.
                 pass
 
+    def invoke(self) -> None:
+        """Run the command as a click would (like ``ttk.Button.invoke``); nothing while disabled."""
+        if self._enabled and self._command:
+            self._command()
+
     # Tooltip placeholders - implement later when needed.
     def _maybe_show_tooltip(self, e: tk.Event) -> None:
         return

@@ -15,8 +15,6 @@ Runs only with a display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.m
 
 from __future__ import annotations
 
-import os
-import sys
 import time
 import tkinter as tk
 from pathlib import Path
@@ -37,12 +35,6 @@ GB = 1024 * 1024 * 1024
 N = 3
 SHAPE = (32, 28, 6, N)
 PHANTOM = np.random.default_rng(0).random(SHAPE).astype(np.float32) * 100.0
-
-
-def _has_display() -> bool:
-    if sys.platform.startswith("win") or sys.platform == "darwin":
-        return True
-    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 class _Queue:
@@ -85,7 +77,6 @@ class Gui:
                 return True
             if time.monotonic() > end:
                 return False
-            time.sleep(0.01)
 
     def button(self, text):
         found = []
@@ -97,24 +88,29 @@ class Gui:
                 walk(c)
 
         walk(self.box)
+        walk(self.box.segment)  # the Segment tool section: Save label...
         walk(self.layers)
         assert len(found) == 1, f"button {text!r}: found {len(found)}"
         return found[0]
 
     def mode(self, mode):
         """"paint" / "erase": Drawing mode, pressing the left / right button; "off": Crosshair."""
+        seg = self.box.segment
         if mode == "off":
-            self.box._mode_radios["crosshair"].invoke()
+            if seg.painting:
+                seg.paint_check.invoke()
         else:
-            self.box._mode_radios["drawing"].invoke()
+            if not seg.painting:
+                seg.paint_check.invoke()
             self.btn = 1 if mode == "paint" else 3
         self.root.update()
 
     def radio_state(self, mode):
-        return str(self.box._mode_radios["drawing"].cget("state"))
+        return str(self.box.segment.paint_check.cget("state"))
 
     def roi(self, text):
-        self.box._mode_radios["selection"].invoke()
+        if not self.box.selection_var.get():  # Selection is a toggle: turn it on, never off
+            self.box.selection_check.invoke()
         self.box._shape_radios[text.lower()].invoke()
         self.root.update()
 
@@ -181,11 +177,7 @@ def _destroy_root(root):
 
 
 @pytest.fixture
-def gui(monkeypatch, tmp_path):
-    if not _has_display():
-        pytest.skip("No display available for Tk")
-    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
-        pytest.skip("Set BRKRAW_VIEWER_SMOKE=1 to enable GUI tests.")
+def gui(monkeypatch, tmp_path, gui_gate):
     cfg = viewer_config.default_viewer_config()
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     monkeypatch.setattr(memory_limit, "installed_memory", lambda: (64 * GB, False))

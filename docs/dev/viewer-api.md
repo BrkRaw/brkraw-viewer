@@ -1,0 +1,134 @@
+# Viewer API for extensions (`viewer_api`, version 1.0)
+
+`viewer_api` is the supported way for an extension or hook to read and drive the core Viewer tab.
+It replaces the private-field route of [howto.md](howto.md) section 3-2 and implements the draft of
+howto section 6. Code: `src/brkraw_viewer/app/controller/viewer_api.py`.
+
+## Entry point and versioning
+
+```python
+api = getattr(app, "viewer_api", None)
+if api is None:
+    ...  # older viewer: fall back to your own viewport
+```
+
+- `app.viewer_api` (also `ViewerController.viewer_api`) returns one `ViewerAPI`; it is created on first use.
+- `api.api_version` is the string `"1.0"`. Additive changes keep the major number; a breaking change bumps it.
+  Test the version before using calls newer than 1.0.
+- `api.layers`, `api.rois`, `api.view`, `api.events` and `api.overlays` are the sub-APIs below.
+
+## Threading rule and error policy
+
+- Every call is main-thread only (the Tk thread, same guard as `LayersAPI`). A call from another thread
+  raises `RuntimeError`. From a worker thread, schedule the call with `after` on the Tk root.
+- Bad input raises `ValueError` with the message `name: got X, expected Y`. Values are never clamped silently.
+- `TimeoutError` is raised only by `rois.timecourse(..., wait=True, timeout=...)`.
+
+## `api.layers`
+
+The existing `LayersAPI` (LayerHandle surface), unchanged. `ViewerController.layers_api` still returns the same object.
+
+## `api.rois`
+
+Temporary ROIs of the shown scan.
+
+| Call | Result |
+|---|---|
+| `list()` | list of `{id, shape, axis, index, n, colour}` |
+| `add(shape, geometry, axis=2, index=None)` | new ROI id (string) |
+| `remove(roi_id)` | removes one ROI; unknown id raises `ValueError` |
+| `clear()` | removes all ROIs |
+| `timecourse(roi_id, *, wait=False, timeout=None)` | `{mean, sd, sem, n}` lists, one value per frame; `None` while the answer is pending unless `wait=True` |
+| `label_timecourse(layer, label=None)` | `{label: values}` of a label layer, as `roi_timecourse(layer=, label=)` |
+
+## `api.view`
+
+| Property or call | Notes |
+|---|---|
+| `crosshair` | read or set `(x, y, z)` voxel indices |
+| `frame` | read or set the frame index |
+| `extra_indices` | read or set the list of indices of dimensions beyond 4; the length must match |
+| `scan_id`, `reco_id` | read only |
+| `show(scan_id, reco_id=None)` | show a scan (and reco, else the first) |
+| `space` | read or set one of `"raw"`, `"scanner"`, `"subject_ras"` |
+
+Setters check ranges and raise `ValueError` (also when no scan is loaded); they never clamp.
+
+## `api.events`
+
+`subscribe(name, callback)` returns an integer token; `unsubscribe(token)` removes it (an unknown token
+raises `ValueError`). Callbacks are called with keyword arguments on the Tk main thread. An exception in a
+callback is logged (logger `brkraw_viewer.viewer_api`) and never stops the viewer or other callbacks.
+
+| Event | Keyword arguments |
+|---|---|
+| `crosshair_changed` | `x, y, z` |
+| `frame_changed` | `frame` |
+| `scan_changed` | `scan_id, reco_id` (`reco_id` is `None` when only the scan changed) |
+| `roi_added`, `roi_removed`, `roi_changed` | `id` |
+| `viewer_ready` | `scan_id` and further keyword arguments; accept `**kwargs` |
+| `viewer_invalidated` | none; fires first when the scan or grid changes, while the old grid is still known |
+
+Write callbacks with `**kwargs` so added arguments do not break them.
+
+## `api.overlays` (plane overlays)
+
+```python
+api.overlays.set_param(owner, plane, array2d, cmap, alpha, vmin, vmax, zindex=0)
+api.overlays.set_rgba(owner, plane, rgba2d, zindex=0)
+api.overlays.clear(owner, plane=None)
+```
+
+- `plane` is one of `"xy"`, `"xz"`, `"zy"`; `owner` is a string naming your extension.
+- Overlays are keyed by `(owner, plane)` and composited above the image and layers by `zindex`.
+  Two owners never overwrite each other.
+- They survive tab detach/attach and are cleared when the scan or grid changes (`viewer_invalidated` fires first,
+  so re-draw after `scan_changed`/`viewer_ready`).
+- An array whose shape does not match the shown plane raises `ValueError`; a failing overlay never stops rendering.
+
+Note: at the time of writing this section follows the approved spec (item B of the viewer API work); the overlay
+code was not yet merged in the tree this page was checked against, so confirm `getattr(api, "overlays", None)`.
+
+## Aliases
+
+The earlier provisional controller calls keep working and are aliases: `set_roi` (= `rois.add`), `clear_roi`
+(= `rois.clear`), `roi_timecourse`, `rois` (= `rois.list`, with the controller's own field names) and `layers_api`
+(= `viewer_api.layers`). New code should use `viewer_api`.
+
+## Minimal extension example
+
+```python
+import numpy as np
+
+
+class MyExtension:
+    def __init__(self, app):
+        self.api = getattr(app, "viewer_api", None)
+        if self.api is None:
+            return  # older viewer: nothing to do
+        self.tokens = [
+            self.api.events.subscribe("crosshair_changed", self.on_crosshair),
+            self.api.events.subscribe("viewer_invalidated", self.on_invalidated),
+        ]
+
+    def on_crosshair(self, x, y, z, **kwargs):
+        if len(self.api.rois.list()) == 0:
+            self.api.rois.add("circle", (x, y, 3), axis=2, index=z)
+        overlays = getattr(self.api, "overlays", None)
+        if overlays is not None:
+            plane = np.zeros((64, 64), dtype=float)  # must match the shown xy plane
+            plane[y, x] = 1.0
+            try:
+                overlays.set_param("my-ext", "xy", plane, "viridis", 0.6, 0.0, 1.0)
+            except ValueError as exc:
+                print(f"overlay skipped: {exc}")
+
+    def on_invalidated(self, **kwargs):
+        pass  # drop cached arrays; the viewer clears overlays itself
+
+    def close(self):
+        for t in self.tokens:
+            self.api.events.unsubscribe(t)
+```
+
+The ROI `geometry` layout depends on `shape`; see `ViewerController.set_roi` for the accepted shapes.

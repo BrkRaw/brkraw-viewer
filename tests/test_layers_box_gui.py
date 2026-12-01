@@ -68,12 +68,14 @@ def _listed(gui):
 def test_box_sits_below_control(gui):
     gui.root.update()
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
-    sections = tab.top.sections
-    box = tab.top.layers_box
-    assert box is gui.layers and box.master is sections["Layers"].body
+    top = tab.top
+    sections = top.sections
+    box = top.layers_box
+    assert "Layers" not in sections  # Layers is pinned below the scrolling sections, not foldable
+    assert box is gui.layers and box.master is top.layers_frame
     assert box.winfo_ismapped()
     control = sections["Control"]
-    assert control.winfo_rooty() < sections["Layers"].winfo_rooty()  # Layers is the last section
+    assert control.winfo_rooty() < top.layers_frame.winfo_rooty()  # Layers sits below the last section
 
 
 def test_list_order_and_base_marking(gui):

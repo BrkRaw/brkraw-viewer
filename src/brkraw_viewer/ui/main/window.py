@@ -342,11 +342,19 @@ class MainWindow(ttk.Frame):
                 layers=layers,
             )
 
-    def set_viewer_roi(self, roi: tuple[str, tuple[float, ...], int] | None) -> None:
+    def set_viewer_rois(self, rois: list | None) -> None:
+        """Draw the ROI outlines: ``(id, shape, geometry, axis, colour, visible)`` each."""
         tab = self.tabs.get_tab("Viewer")
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "right"):
-            target.right.set_roi(roi)
+            target.right.set_rois(rois or [])
+
+    def set_viewer_roi_list(self, entries: list | None, active: str | None) -> None:
+        """Fill the ROI list of the ROI tool box: ``(id, colour, shape, n_voxels)`` each."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "top"):
+            target.top.tool_box.set_roi_list(entries or [], active)
 
     def set_viewer_subject_enabled(self, enabled: bool) -> None:
         tab = self.tabs.get_tab("Viewer")

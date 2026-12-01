@@ -5,7 +5,9 @@ from tkinter import ttk
 
 from brkraw_viewer.ui.components.collapsible import CollapsibleSection
 from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
+from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 from brkraw_viewer.ui.tabs.viewer.layers_box import LayersBox
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, SECTION_GAP
 from brkraw_viewer.ui.windows.hook_options import refresh_open_dialog, show_hook_options
 
 
@@ -53,19 +55,18 @@ class ViewerTopPanel(ttk.Frame):
 
         def section(title: str, expanded: bool) -> CollapsibleSection:
             sec = CollapsibleSection(self._inner, title, expanded=expanded, on_toggle=lambda _o: self._after_fold())
-            sec.grid(row=len(self._sections), column=0, sticky="ew", pady=(0, 4))
+            sec.grid(row=len(self._sections), column=0, sticky="ew", pady=(0, SECTION_GAP))
             sec.body.columnconfigure(0, weight=1)
             self._sections[title] = sec
             return sec
 
         sec_orientation = section("Orientation", True)
         sec_tool = section("ROI tool", True)
+        sec_segment = section("Segment tool", False)
         sec_hook = section("Hook", False)
-        sec_value = section("Value", False)
         sec_control = section("Control", False)
-        sec_layers = section("Layers", True)
 
-        self.orientation_frame = ttk.Frame(sec_orientation.body, padding=(4, 2))
+        self.orientation_frame = ttk.Frame(sec_orientation.body, padding=FRAME_PAD)
         self.orientation_frame.grid(row=0, column=0, sticky="nsew")
         self.orientation_frame.columnconfigure(1, weight=1, uniform="viewer_orientation_cols")
         self.orientation_frame.columnconfigure(2, weight=1, uniform="viewer_orientation_cols")
@@ -83,7 +84,7 @@ class ViewerTopPanel(ttk.Frame):
                 variable=self._space_var,
             ).pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Label(self.orientation_frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, 8))
+        ttk.Label(self.orientation_frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP))
         self._subject_type_var = tk.StringVar(master=self, value="Biped")
         self._subject_type_combo = ttk.Combobox(
             self.orientation_frame,
@@ -98,11 +99,11 @@ class ViewerTopPanel(ttk.Frame):
         ttk.Button(
             self.orientation_frame,
             text="RESET",
-            width=6,
+            width=BUTTON_WIDTH,
             command=lambda: self._on_subject_reset(callbacks),
         ).grid(row=1, column=2, sticky="ew", padx=(4, 0))
 
-        ttk.Label(self.orientation_frame, text="Pose").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
+        ttk.Label(self.orientation_frame, text="Pose").grid(row=2, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         self._pose_primary_var = tk.StringVar(master=self, value="Head")
         self._pose_secondary_var = tk.StringVar(master=self, value="Supine")
         self._pose_primary_combo = ttk.Combobox(
@@ -112,7 +113,7 @@ class ViewerTopPanel(ttk.Frame):
             values=("Head", "Foot"),
             width=7,
         )
-        self._pose_primary_combo.grid(row=2, column=1, sticky="ew", padx=(0, 4), pady=(6, 0))
+        self._pose_primary_combo.grid(row=2, column=1, sticky="ew", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         self._pose_primary_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
         self._pose_secondary_combo = ttk.Combobox(
             self.orientation_frame,
@@ -121,12 +122,12 @@ class ViewerTopPanel(ttk.Frame):
             values=("Supine", "Prone", "Left", "Right"),
             width=7,
         )
-        self._pose_secondary_combo.grid(row=2, column=2, sticky="ew", padx=(4, 0), pady=(6, 0))
+        self._pose_secondary_combo.grid(row=2, column=2, sticky="ew", padx=(COL_GAP, 0), pady=(ROW_GAP, 0))
         self._pose_secondary_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
 
         flip_row = ttk.Frame(self.orientation_frame)
-        flip_row.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        ttk.Label(flip_row, text="Flip").pack(side=tk.LEFT, padx=(0, 8))
+        flip_row.grid(row=3, column=0, columnspan=3, sticky="w", pady=(ROW_GAP, 0))
+        ttk.Label(flip_row, text="Flip").pack(side=tk.LEFT, padx=(0, COL_GAP))
         self._flip_x_var = tk.BooleanVar(master=self, value=False)
         self._flip_y_var = tk.BooleanVar(master=self, value=False)
         self._flip_z_var = tk.BooleanVar(master=self, value=False)
@@ -149,11 +150,13 @@ class ViewerTopPanel(ttk.Frame):
             command=lambda: self._on_flip(callbacks, "z"),
         ).pack(side=tk.LEFT)
 
-        self.tool_box = RoiToolBox(sec_tool.body, callbacks=callbacks)
+        self.segment_box = SegmentToolBox(sec_segment.body, callbacks=callbacks)
+        self.segment_box.grid(row=0, column=0, sticky="nsew")
+        self.tool_box = RoiToolBox(sec_tool.body, callbacks=callbacks, segment=self.segment_box)
         self.tool_box.configure(text="")  # the section header carries the title
         self.tool_box.grid(row=0, column=0, sticky="nsew")
 
-        hook_frame = ttk.Frame(sec_hook.body, padding=(6, 4))
+        hook_frame = ttk.Frame(sec_hook.body, padding=FRAME_PAD)
         hook_frame.grid(row=0, column=0, sticky="nsew")
         hook_frame.columnconfigure(1, weight=1)
 
@@ -168,7 +171,7 @@ class ViewerTopPanel(ttk.Frame):
             command=lambda: self._on_hook_toggle(callbacks),
             state="disabled",
         )
-        self._hook_check.grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self._hook_check.grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
         name_entry = ttk.Entry(hook_frame, textvariable=self._hook_name_var, width=10, state="readonly")
         name_entry.grid(row=0, column=1, sticky="ew")
         self._hook_options_button = ttk.Button(
@@ -177,22 +180,9 @@ class ViewerTopPanel(ttk.Frame):
             command=lambda: self._open_hook_options(callbacks),
             state="disabled",
         )
-        self._hook_options_button.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self._hook_options_button.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
 
-        self._value_var = tk.StringVar(master=self, value="-")
-        value_frame = ttk.Frame(sec_value.body, padding=(6, 4))
-        value_frame.grid(row=0, column=0, sticky="nsew")
-        value_frame.columnconfigure(0, weight=1)
-        
-        self._value_button = ttk.Button(
-            value_frame,
-            textvariable=self._value_var,
-            command=self._on_timecourse,
-            state="disabled",
-        )
-        self._value_button.grid(row=0, column=0, sticky="ew")
-
-        self.control_frame = ttk.Frame(sec_control.body, padding=(6, 4))
+        self.control_frame = ttk.Frame(sec_control.body, padding=FRAME_PAD)
         self.control_frame.grid(row=0, column=0, sticky="nsew")
         self.control_frame.columnconfigure(0, weight=1)
 
@@ -239,8 +229,12 @@ class ViewerTopPanel(ttk.Frame):
         self._zoom_scale.set(1.0)
         self._zoom_scale.pack(side=tk.TOP, fill=tk.X, expand=True)
 
-        self.layers_box = LayersBox(sec_layers.body, callbacks=callbacks, on_changed=self.tool_box.refresh)
-        self.layers_box.configure(text="")  # the section header carries the title
+        # Layers is not foldable: its own always-expanded frame, pinned to the bottom of the side panel
+        # and outside the scroll region.
+        self.layers_frame = ttk.Frame(self._wrap)
+        self.layers_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.layers_frame.columnconfigure(0, weight=1)
+        self.layers_box = LayersBox(self.layers_frame, callbacks=callbacks, on_changed=self.tool_box.refresh)
         self.layers_box.grid(row=0, column=0, sticky="nsew")
 
     # ---- side panel: scrolling and folding ----
@@ -315,14 +309,25 @@ class ViewerTopPanel(ttk.Frame):
 
     def _after_fold(self) -> None:
         # Refresh the scroll region, then run the viewport refit (the one bound to <Configure>) explicitly.
-        self.after_idle(self._on_inner_configure)
+        self.after_idle(self._refit)
         if callable(self._on_fold):
             self.after_idle(self._on_fold)
+
+    def _refit(self) -> None:
+        """Re-read what the sections ask for: the inner frame is forced to the canvas width, so a wider
+        section opened later raises no <Configure> of its own and the panel would stay too narrow."""
+        try:
+            self._inner.update_idletasks()
+        except tk.TclError:
+            return
+        self._on_inner_configure()
 
     def panel_width(self) -> int:
         """Width of the open side panel: handle, boxes and scrollbar."""
         return int(
-            self._handle.winfo_reqwidth() + self._inner.winfo_reqwidth() + self._scroll.winfo_reqwidth() + self._GAP
+            self._handle.winfo_reqwidth()
+            + max(self._inner.winfo_reqwidth() + self._scroll.winfo_reqwidth(), self.layers_frame.winfo_reqwidth())
+            + self._GAP
         )
 
     def required_width(self) -> int:
@@ -456,19 +461,8 @@ class ViewerTopPanel(ttk.Frame):
         except Exception: pass
 
     def set_value_display(self, value_text: str, *, plot_enabled: bool) -> None:
-        text = value_text.strip()
-        if text.startswith("[") and text.endswith("]"):
-            text = text[1:-1].strip()
-        self._value_var.set(text)
-        state = "normal" if plot_enabled else "disabled"
-        try:
-            self._value_button.configure(state=state)
-        except Exception: pass
-
-    def _on_timecourse(self) -> None:
-        handler = getattr(self._callbacks, "on_viewer_timecourse_toggle", None)
-        if callable(handler):
-            handler()
+        """The crosshair voxel value goes to the ROI tool box (read-out next to the Plot button)."""
+        self.tool_box.set_value_display(value_text, plot_enabled=plot_enabled)
 
     def set_controls_enabled(self, enabled: bool) -> None:
         target_state = "normal" if enabled else "disabled"

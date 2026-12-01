@@ -67,7 +67,8 @@ class ViewerRightPanel(ttk.Frame):
         self._x_scale = _axis_box(axis_bar, "X", self._x_var, lambda v: self._on_axis(callbacks, "x", v), 2)
 
         # The ROI tool box lives in the top row (the tab passes it in); it decides who owns the mouse:
-        # Crosshair, Selection (square / circle ROI drag, one shot) or Drawing (left paints, right erases).
+        # Crosshair, Selection (square / circle ROI drag; sticky until another mode or Esc) or painting (Segment tool section)
+        # (left paints, right erases).
         self._roi_drag = RoiDrag()
         self._roi_previewed = False
         self._roi_tool_var = tk.StringVar(master=self, value="off")  # the drag tool in effect; this window's root
@@ -244,12 +245,15 @@ class ViewerRightPanel(ttk.Frame):
         mode = self._tool_box.mode
         tool = self._tool_box.shape if mode == "selection" else "off"
         if mode != "selection" and self._roi_drag.dragging:
-            self._on_roi_escape()  # leaving Selection clears a drag in progress
+            self._cancel_roi_drag()  # leaving Selection drops a drag in progress (ROIs stay)
         if mode != "drawing":
             self._stroke_button = None  # the box already ended any stroke
         self._roi_drag.set_tool(tool)
         self._roi_tool_var.set(tool)
         self._sync_click_enabled()
+        handler = getattr(self._callbacks, "on_viewer_tool_mode", None)
+        if callable(handler):
+            handler(mode)
 
     def _sync_click_enabled(self) -> None:
         free = self._tool_box.mode == "crosshair"
@@ -298,8 +302,8 @@ class ViewerRightPanel(ttk.Frame):
         if self._tool_box.mode == "drawing":
             self._stroke_button = None
             self._paint.cancel()
-        else:
-            self._on_roi_escape()
+        elif self._tool_box.mode == "selection":
+            self._on_roi_escape()  # Esc ends the sticky Selection mode
 
     def _roi_rc(self, plane: str, event):
         return self._views[plane].canvas_to_image(int(event.x), int(event.y))
@@ -333,44 +337,48 @@ class ViewerRightPanel(ttk.Frame):
         done = self._roi_drag.release(plane, rc[0], rc[1]) if rc is not None else None
         if rc is None:
             self._roi_drag.cancel()
-        if done is None:
-            if self._roi_previewed or rc is None:
-                self._on_roi_escape()  # the drag left no ROI: drop its preview and any older ROI
-            self._roi_previewed = False
-            return
         self._roi_previewed = False
+        for vp in self._views.values():
+            vp.clear_shape_overlay()  # the drag preview ends here; the controller draws the ROI
+        if done is None:
+            return  # a click or empty drag leaves no ROI; Selection stays active
         axis, shape, geometry = done
         handler = getattr(self._callbacks, "on_viewer_roi_set", None)
         if callable(handler):
-            handler(shape, geometry, axis)
-        self._tool_box.set_mode("crosshair")  # Selection is one-shot; the ROI stays shown
+            handler(shape, geometry, axis)  # a drag never moves the crosshair; the mode stays Selection
 
-    def _on_roi_escape(self) -> None:
+    def _cancel_roi_drag(self) -> None:
         self._roi_drag.cancel()
-        self._clear_roi()
-
-    def _clear_roi(self) -> None:
+        self._roi_previewed = False
         for vp in self._views.values():
             vp.clear_shape_overlay()
-        handler = getattr(self._callbacks, "on_viewer_roi_clear", None)
-        if callable(handler):
-            handler()
+
+    def _on_roi_escape(self) -> None:
+        """Esc: drop a drag in progress and leave Selection for Crosshair; ROIs stay."""
+        self._cancel_roi_drag()
+        if self._tool_box.mode == "selection":
+            self._tool_box.set_mode("crosshair")
 
     def _show_only(self, plane: str) -> None:
         for name, vp in self._views.items():
             if name != plane:
                 vp.clear_shape_overlay()
 
-    def set_roi(self, roi) -> None:
-        """Draw the controller's ROI (shape, geometry, axis) on the plane of its axis; None clears."""
+    def set_rois(self, rois) -> None:
+        """Draw the controller's ROIs as outlines with their id.
+
+        ``rois`` is a list of ``(id, shape, geometry, axis, colour, visible)``; an outline is drawn on
+        the plane of its axis only while ``visible`` (the ROI's slice is the shown one).
+        """
         from brkraw_viewer.core.roi import roi_extent
 
         for plane, vp in self._views.items():
-            if roi is not None and plane_axis(plane) == roi[2]:
-                r0, r1, c0, c1 = roi_extent(plane, roi[0], roi[1])
-                vp.set_shape_overlay(roi[0], r0, r1, c0, c1)
-            else:
-                vp.clear_shape_overlay()
+            outlines = []
+            for roi_id, shape, geometry, axis, colour, visible in rois or ():
+                if visible and plane_axis(plane) == axis:
+                    r0, r1, c0, c1 = roi_extent(plane, shape, geometry)
+                    outlines.append((shape, r0, r1, c0, c1, colour, roi_id))
+            vp.set_roi_outlines(outlines)
 
     def _on_view_click(self, plane: str, row: int, col: int) -> None:
         handler = getattr(self._callbacks, "on_viewer_jump", None)

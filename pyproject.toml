@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brkraw-viewer"
-version = "0.5.0b1"
+version = "0.5.0b2"
 description = "BrkRaw scan viewer plugin for brkraw CLI."
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-  "brkraw>=0.6.1rc2,<0.7",
+  "brkraw>=0.6.1rc3,<0.7",
   "nibabel>=5.0",
   "pillow>=10.0",
   "ruamel.yaml>=0.17.0",
@@ -34,12 +34,16 @@ dev = [
 ]
 
 [tool.uv]
-# feat/brkraw-060-api only: lock brkraw to the upstream 0.6.1rc2 tag (a pre-release
-# on TestPyPI only) until the stable release is on PyPI. Before merging to main: delete this [tool.uv.sources] table and run
-# `uv lock` so uv.lock points at the released brkraw on PyPI (upstream stable release).
+# Temporary: brkraw 0.6.1rc3 is a pre-release on TestPyPI only. Remove this index
+# and the brkraw source when brkraw 0.6.1 is on PyPI, then run `uv lock`.
+
+[[tool.uv.index]]
+name = "testpypi"
+url = "https://test.pypi.org/simple/"
+explicit = true
 
 [tool.uv.sources]
-brkraw = { git = "https://github.com/BrkRaw/brkraw", tag = "0.6.1rc2" }
+brkraw = { index = "testpypi" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

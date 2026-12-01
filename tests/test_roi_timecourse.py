@@ -85,7 +85,7 @@ class _Plot:
         self.meta = None
         self.message = None
 
-    def set_lines(self, x, ys, meta=None, y_fmt=None):
+    def set_lines(self, x, ys, meta=None, y_fmt=None, band=None):
         self.lines = (list(x), [list(y) for y in ys])
         self.meta = meta
         self.message = None
@@ -95,6 +95,45 @@ class _Plot:
 
     def set_vline(self, value):
         pass
+
+
+class _Win:
+    """Stands in for a ROI plot window (the controller's ROI path is Tk-free)."""
+
+    def __init__(self, colour="#000000"):
+        self.colour = colour
+        self.lines = None
+        self.meta = None
+        self.message = None
+        self.stats = None
+        self.vline = None
+        self.destroyed = False
+        self.focused = 0
+
+    def set_lines(self, x, ys, meta=None, y_fmt=None, band=None):
+        self.lines = (list(x), [list(y) for y in ys])
+        self.meta = meta
+        self.message = None
+        self.stats = None
+
+    def set_message(self, text):
+        self.message = text
+
+    def set_stats(self, text):
+        self.stats = text
+        self.lines = None
+
+    def set_vline(self, value):
+        self.vline = value
+
+    def exists(self):
+        return not self.destroyed
+
+    def raise_and_focus(self):
+        self.focused += 1
+
+    def destroy(self):
+        self.destroyed = True
 
 
 class _View:
@@ -189,9 +228,12 @@ def test_ellipse_roi_and_other_axis(env):
 
 def test_roi_is_plotted_with_shape_and_voxel_count(env):
     env.set_roi("rect", (0, 1, 0, 1))
-    plot = env._timecourse_plot
-    assert plot.lines is not None and len(plot.lines[0]) == N
-    assert "rect" in plot.meta.title and "4 voxels" in plot.meta.title
+    win = env._roi["win"] = _Win()  # the ROI's own window, not the voxel one
+    env._update_roi_plot(env._roi)
+    assert win.lines is not None and len(win.lines[0]) == N
+    z = env.state.viewer.z_index
+    assert win.meta.title == f"R1 - rect - z={z} - 4 voxels"
+    assert "ROI" not in (env._timecourse_plot.meta.title if env._timecourse_plot.meta else "")
 
 
 def test_roi_request_carries_the_mask(env):
@@ -222,7 +264,7 @@ def test_answer_after_clear_is_dropped(env):
     env.clear_roi()
     env._on_timecourse_result(env.answer(req))
     assert env.roi_timecourse() is None
-    assert env._roi_series is None
+    assert env.rois() == [] and env._roi_jobs == {}
 
 
 def test_clear_roi_returns_to_the_voxel_timecourse(env):
@@ -256,12 +298,11 @@ def test_hook_options_slicepack_and_flip_clear_the_roi(env):
     assert env._roi is None
 
 
-def test_slice_change_clears_the_roi(env):
+def test_slice_change_keeps_the_roi(env):
     env.set_roi("rect", (0, 1, 0, 1), axis=2, index=1)
     env.on_viewer_jump(env.state.viewer.x_index, env.state.viewer.y_index, 2)
-    assert env._roi is None and env.roi_timecourse() is None
-    env.set_roi("rect", (0, 1, 0, 1), axis=2, index=1)
-    env.on_viewer_jump(3, 3, 1)  # same slice on the ROI axis: kept
+    assert env._roi is not None and env.roi_timecourse() is not None  # hidden, not dropped
+    env.on_viewer_jump(3, 3, 1)  # back on the ROI slice
     assert env._roi is not None and env.roi_timecourse() is not None
 
 
@@ -301,9 +342,12 @@ def test_roi_path_imports_no_tk(env, monkeypatch):
             asked.append(name)
         return real_import(name, globals, locals, fromlist, level)
 
+    env._timecourse_plot = None  # no voxel window: its update path builds a Tk PlotMeta
+    env._timecourse_window = None
     monkeypatch.setattr(builtins, "__import__", guard)
     env.set_roi("rect", (0, 1, 0, 1))
-    env._update_timecourse_plot()
+    env._roi["win"] = _Win()
+    env._update_roi_plot(env._roi)
     tc = env.roi_timecourse()
     env.on_viewer_jump(3, 3, env.state.viewer.z_index)  # same slice: ROI kept and re-plotted
     monkeypatch.setattr(builtins, "__import__", real_import)

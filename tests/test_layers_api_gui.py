@@ -121,7 +121,7 @@ def test_add_overlay_from_a_worker_thread_via_call_on_main(gui):
     end = time.monotonic() + 5.0
     while th.is_alive() and time.monotonic() < end:
         gui.root.update()
-        time.sleep(0.01)
+        th.join(0.01)  # bounded wait on the worker thread
     th.join(0.5)
     assert not th.is_alive()
     assert "error" not in out, out.get("error")

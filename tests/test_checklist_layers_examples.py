@@ -94,7 +94,8 @@ def test_thread_example_buttons_add_halve_and_remove(gui):
         end = time.monotonic() + 5.0
         while any(t.is_alive() for t in hook.threads) and time.monotonic() < end:
             gui.root.update()
-            time.sleep(0.01)
+            for t in hook.threads:
+                t.join(0.01)  # bounded wait on the hook thread
         assert hook.threads and not any(t.is_alive() for t in hook.threads)
         assert hook.errors == []
 

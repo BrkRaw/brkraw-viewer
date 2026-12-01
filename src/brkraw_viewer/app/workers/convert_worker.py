@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import logging.handlers
@@ -49,6 +50,11 @@ _held_hook_keys: dict[tuple, set] = {}
 # options, or a plain load, let the old one go. The window process gets only the frame it shows
 # (every frame of it no longer stays in main as shared memory).
 _held_hook_data: dict[tuple, tuple] = {}
+# The data of a reco whose 2dseq is shorter than its metadata says, read once with ``allow_partial``
+# (complete cycles only): ``reco_key -> array or tuple of slicepack arrays``. brkraw keeps no such
+# read, so the worker holds it for the frame requests and the timecourses. Lost frames are never
+# padded: the arrays have the available frames only.
+_held_partial: dict[tuple, object] = {}
 
 
 def _result_nbytes(result: object) -> int:
@@ -59,6 +65,7 @@ def _result_nbytes(result: object) -> int:
 def _held_bytes(key: tuple, scan: object, reco_id: int) -> int:
     """Bytes the worker holds for one reco: what brkraw keeps of it plus the hook's whole result."""
     kept = _kept_nbytes(scan, reco_id)  # type: ignore[arg-type]
+    kept += _result_nbytes(_held_partial[key]) if key in _held_partial else 0
     held = _held_hook_data.get(key)
     if held is None:
         return kept
@@ -402,6 +409,78 @@ def _expected_nbytes(scan: ScanLoader, reco_id: int) -> Optional[int]:
         return None
 
 
+def _file_nbytes(scan: ScanLoader, reco_id: int) -> Optional[int]:
+    """Size in bytes of the reco's 2dseq file, None when it cannot be told."""
+    try:
+        from brkraw.resolver.image import open_2dseq
+
+        stream = open_2dseq(scan.avail[reco_id])  # type: ignore[attr-defined]
+        try:
+            size = getattr(stream, "size", None)
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+        return None if size is None else int(size)
+    except Exception as exc:
+        logger.debug("2dseq size unavailable for reco %s: %s", reco_id, exc)
+        return None
+
+
+def _frames_expected(scan: ScanLoader, reco_id: int) -> int:
+    """Frames (cycles) the metadata promises for the reco (1 when it has no frame axis)."""
+    try:
+        info = getattr(scan, "image_info", {}).get(reco_id)
+        if isinstance(info, dict) and info.get("num_cycles") is not None:
+            return max(int(info["num_cycles"]), 1)
+    except Exception:
+        pass
+    try:
+        meta = brkapi.image_resolver.resolve(scan, reco_id, load_data=False)
+        if isinstance(meta, dict):
+            return max(int(meta.get("frames_expected") or meta.get("num_cycles") or 1), 1)
+    except Exception:
+        pass
+    return 1
+
+
+def _truncated_frames(scan: ScanLoader, reco_key: tuple) -> Optional[int]:
+    """Frames the metadata promises (M) when the 2dseq is shorter than that, else None.
+
+    Only a multi-frame reco can be read partly. None also when the sizes cannot be told: the
+    scan then loads as before.
+    """
+
+    def compute():
+        reco_id = reco_key[2]
+        expected = _expected_nbytes(scan, reco_id)
+        actual = _file_nbytes(scan, reco_id)
+        if expected is None or actual is None or actual >= expected:
+            return None
+        frames = _frames_expected(scan, reco_id)
+        return frames if frames > 1 else None
+
+    return _memo(("truncated",) + tuple(reco_key), compute)
+
+
+def _partial_data(scan: ScanLoader, reco_key: tuple, **data_kwargs: object):
+    """The complete cycles of a truncated 2dseq (array, or tuple per slicepack), read once and held."""
+    held = _held_partial.get(reco_key)
+    if held is None:
+        held = scan.get_dataobj(reco_key[2], allow_partial=True, **data_kwargs)
+        if held is None:
+            raise ValueError("No data returned")
+        _held_partial[reco_key] = held
+    return held
+
+
+def _available_frames(data: object, slicepack: int = 0) -> int:
+    parts = data if isinstance(data, tuple) else (data,)
+    part = parts[slicepack if 0 <= slicepack < len(parts) else 0]
+    shape = getattr(part, "shape", ())
+    return int(shape[3]) if len(shape) >= 4 else 1
+
+
 def _hook_output_info(scan: ScanLoader, reco_id: int, data_kwargs: dict) -> Optional[dict]:
     """What a converter hook says about its output before reading, when it says.
 
@@ -462,6 +541,7 @@ def _release_reco(key: tuple) -> None:
     nbytes = _held_recos.pop(key, 0)
     _held_hook_keys.pop(key, None)
     _held_hook_data.pop(key, None)
+    _held_partial.pop(key, None)
     scan = _held_scans.pop(key, None)
     if scan is None:
         return
@@ -651,8 +731,11 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
             _drop_hook_result(reco_key)  # a plain load does not need the hook's result
         # frame_start and frame_count both None = all frames. Never turn that into one frame.
         want_all_frames = task.frame_start is None and task.frame_count is None
+        partial_expected = None if enable_hook else _truncated_frames(scan, reco_key)
+        partial_available: Optional[int] = None
         if (
             not enable_hook
+            and partial_expected is None
             and num_cycles is not None
             and num_cycles > 1
             and allow_cycle_slice
@@ -675,6 +758,24 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
                 if "split:" not in str(exc) and "cycle" not in str(exc):
                     raise
                 data = None
+        if data is None and not enable_hook and partial_expected is not None:
+            full = _partial_data(scan, reco_key, **data_kwargs)
+            partial_available = _available_frames(full, int(task.slicepack_index or 0))
+            if want_all_frames:
+                data = full
+            else:
+                # a start in the lost frames gets the last acquired frame; main sees from
+                # ``frames_available`` that the frame it asked for was not acquired.
+                start = min(int(task.frame_start or 0), partial_available - 1)
+                stop = (
+                    partial_available
+                    if task.frame_count is None
+                    else min(start + max(int(task.frame_count), 1), partial_available)
+                )
+                if isinstance(full, tuple):
+                    data = tuple(p[:, :, :, start:stop] if getattr(p, "ndim", 0) >= 4 else p for p in full)
+                else:
+                    data = full[:, :, :, start:stop] if getattr(full, "ndim", 0) >= 4 else full
         if data is None and not enable_hook:
             data = scan.get_dataobj(
                 task.reco_id,
@@ -711,6 +812,8 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
                 frames = int(num_cycles)
         except Exception:
             frames = 1
+        if partial_expected is not None:
+            frames = int(partial_expected)  # the slider keeps every frame the scan should have
         logger.debug(
             "Load volume meta: num_cycles=%s allow_cycle_slice=%s data_shape=%s frames=%s",
             num_cycles,
@@ -736,6 +839,7 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
                 affine=affine,
                 slicepacks=slicepacks,
                 frames=frames,
+                frames_available=partial_available,
                 error=None,
             )
         )
@@ -763,8 +867,11 @@ def _timecourse_view(scan: ScanLoader, task: TimecourseRequest, held: object = N
     With ``held`` (a converter hook's whole result) that result is used instead and
     the affine is the hook's.
     """
+    reco_key = (task.path, task.scan_id, task.reco_id)
     if held is not None:
         data = held  # the hook's whole result the worker holds: not read again
+    elif _truncated_frames(scan, reco_key) is not None:
+        data = _partial_data(scan, reco_key)  # the available frames only; the timecourse is shorter
     else:
         data = scan.get_dataobj(task.reco_id)
     if data is None:
@@ -815,7 +922,7 @@ def _timecourse_view(scan: ScanLoader, task: TimecourseRequest, held: object = N
 
 
 def _roi_timecourse(task: TimecourseRequest, view: np.ndarray) -> TimecourseResult:
-    """Per-frame mean over a 2D mask on one display slice (4D statistics, computed in the worker).
+    """Per-frame mean and SD over a 2D mask on one display slice (4D statistics, computed in the worker).
 
     Reads only the masked voxels of that slice (mask voxels x frames), never the volume.
     NaN or infinite values are left out per frame; a frame with none left gives NaN.
@@ -838,6 +945,9 @@ def _roi_timecourse(task: TimecourseRequest, view: np.ndarray) -> TimecourseResu
     sums = np.where(finite, picked, 0.0).sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
         means = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
+        dev = np.where(finite, picked - np.where(counts > 0, means, 0.0), 0.0)
+        ss = (dev * dev).sum(axis=0)
+        sds = np.where(counts > 1, np.sqrt(ss / np.maximum(counts - 1, 1)), np.where(counts == 1, 0.0, np.nan))
     return TimecourseResult(
         job_id=task.job_id,
         values=[float(v) for v in means],
@@ -846,6 +956,7 @@ def _roi_timecourse(task: TimecourseRequest, view: np.ndarray) -> TimecourseResu
         error=None,
         n_mask=int(mask.sum()),
         n_per_frame=[int(c) for c in counts],
+        sd_per_frame=[float(v) for v in sds],
     )
 
 
@@ -864,6 +975,7 @@ def _process_timecourse(task: TimecourseRequest, output_queue: multiprocessing.Q
         loader = _get_loader(task.path)
         scan = _ensure_hook_state(loader, task.scan_id, enable_hook=held is not None)
         view = _timecourse_view(scan, task, held)
+        expected = _truncated_frames(scan, reco_key) if held is None else None
         if held is None:
             _held_hook_keys.setdefault(reco_key, set()).add(_hook_key(None, {}))  # it also holds the plain 2dseq
         _held_recos[reco_key] = max(_held_recos.get(reco_key, 0), _held_bytes(reco_key, scan, task.reco_id))
@@ -874,7 +986,7 @@ def _process_timecourse(task: TimecourseRequest, output_queue: multiprocessing.Q
             extra = task.extra_indices[view.ndim - 5] if (view.ndim - 5) < len(task.extra_indices) else 0
             view = view[..., min(max(int(extra), 0), view.shape[-1] - 1)]
         if task.roi_mask is not None:
-            output_queue.put(_roi_timecourse(task, view))
+            output_queue.put(dataclasses.replace(_roi_timecourse(task, view), frames_expected=expected))
             return
         xi, yi, zi = (int(v) for v in task.index)
         for axis, value in enumerate((xi, yi, zi)):
@@ -891,6 +1003,7 @@ def _process_timecourse(task: TimecourseRequest, output_queue: multiprocessing.Q
                 values=series.tolist(),
                 index=(xi, yi, zi),
                 frames=int(view.shape[3]),
+                frames_expected=expected,
                 error=None,
             )
         )

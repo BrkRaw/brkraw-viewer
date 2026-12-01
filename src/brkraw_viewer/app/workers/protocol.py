@@ -72,6 +72,9 @@ class LoadVolumeResult:
     affine: Optional[list] = None
     slicepacks: int = 1
     frames: int = 1
+    # A 2dseq shorter than its metadata: ``frames`` stays the expected count (M) and this is how many
+    # frames were acquired (N). None = all of them.
+    frames_available: Optional[int] = None
     error: Optional[str] = None
     # Nothing was loaded: the expected size is over the limit and the user must choose.
     needs_confirm: bool = False
@@ -124,10 +127,15 @@ class TimecourseResult:
     values: Optional[List[float]]
     index: Tuple[int, int, int] = (0, 0, 0)
     frames: int = 1
+    # A 2dseq shorter than its metadata: ``frames`` (and ``values``) hold the acquired frames and this
+    # the frames the scan should have. None = no frame is missing.
+    frames_expected: Optional[int] = None
     error: Optional[str] = None
     # ROI answers: voxels in the mask, and per frame how many of them were finite.
     n_mask: int = 0
     n_per_frame: Optional[List[int]] = None
+    # ROI answers: per-frame sample SD (ddof=1) of the finite voxels; 0.0 for one voxel, NaN for none.
+    sd_per_frame: Optional[List[float]] = None
 
 
 @dataclass(frozen=True)

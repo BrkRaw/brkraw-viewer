@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 import numpy as np
 
 from ...core.labelio import load_label_nifti, save_label_nifti
+from ...core.labeltable import read_sidecar
 from ...core.layer_handle import LayerHandle, LayerInfo, _check_copy
 
 if TYPE_CHECKING:
@@ -111,6 +112,7 @@ class LayersAPI:
             raise ValueError(f"path: got {str(out)!r}, expected a file that does not exist (pass overwrite=True to replace it)")
         data = self._handle.get_overlay_array(layer_id, copy=False)
         saved = save_label_nifti(data, layer.affine, out)
+        self._ctl._write_label_sidecar(layer_id, saved)
         self._ctl._layer_dirty.discard(layer_id)
         return saved
 
@@ -120,7 +122,27 @@ class LayersAPI:
         _main_thread()
         self._sync()
         data, affine = load_label_nifti(path)
-        return self._handle.add_overlay(
+        table = read_sidecar(path)  # before the layer exists: a malformed sidecar adds nothing
+        lid = self._handle.add_overlay(
             data, affine, name=name or Path(path).name.split(".")[0], kind="label",
             editable=editable, layer_id=layer_id, copy=False, **fields,
         )
+        self._ctl._apply_label_sidecar(lid, table)
+        return lid
+
+    def label_table(self, layer_id: str) -> dict:
+        """Read-only ``{index: {name, rgb, voxels}}`` of a label layer (a copy)."""
+        _main_thread()
+        self._sync()
+        return {i: {"name": e["name"], "rgb": tuple(e["rgb"]), "voxels": e["voxels"]}
+                for i, e in self._ctl.label_table(layer_id).items()}
+
+    def set_label_name(self, layer_id: str, index: int, name: str) -> None:
+        """Rename an index; ValueError on a bad index or name."""
+        _main_thread()
+        self._ctl.set_label_name(layer_id, index, name)
+
+    def set_label_color(self, layer_id: str, index: int, rgb) -> None:
+        """Recolour an index with three ints in 0..255; ValueError otherwise."""
+        _main_thread()
+        self._ctl.set_label_color(layer_id, index, rgb)

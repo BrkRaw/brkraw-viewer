@@ -52,7 +52,7 @@ def _pump(root, worker, limit=5.0):
     end = time.monotonic() + limit
     while not worker.done() and time.monotonic() < end:
         root.update()
-        time.sleep(0.01)
+        worker.thread.join(0.01)  # bounded wait on the worker thread
     worker.thread.join(0.5)
     return worker.done()
 
@@ -84,7 +84,6 @@ def test_timeout_cancels_the_call(gui):
     assert "timeout: got" in str(w.error) and "expected" in str(w.error)
     for _ in range(30):  # now pump: the cancelled record must not run
         gui.root.update()
-        time.sleep(0.01)
     gui.ctrl._drain_main_calls()
     assert ran == []
 
@@ -104,7 +103,7 @@ def test_close_releases_waiter_and_refuses_later_calls(gui, monkeypatch):
     w = _Worker(lambda: ctrl.call_on_main(lambda: 1, timeout=30))
     end = time.monotonic() + 3.0
     while ctrl._main_calls.empty() and not w.done() and time.monotonic() < end:
-        time.sleep(0.01)  # no pumping: the record stays queued
+        w.thread.join(0.01)  # no pumping: the record stays queued
     assert not w.done()
     ctrl.on_close()
     w.thread.join(2.0)
@@ -177,7 +176,7 @@ def test_admission_race_close_during_put_gives_runtime_error(ctrl, monkeypatch):
     assert entered.wait(2.0)
     closer = threading.Thread(target=ctrl.on_close)
     closer.start()
-    time.sleep(0.2)  # on_close waits for the lock held across the put
+    closer.join(0.2)  # bounded wait: on_close stays blocked on the lock held across the put
     gate.set()
     w.thread.join(1.0)
     assert w.done()  # the 1 s guarantee, checked right after the one-second join
@@ -201,11 +200,12 @@ def test_started_then_timeout_waits_for_the_result(ctrl):  # noqa: F811
     w = _Worker(lambda: ctrl.call_on_main(fn, timeout=0.3))
     end = time.monotonic() + 2.0
     while ctrl._main_calls.empty() and time.monotonic() < end:
-        time.sleep(0.01)
+        w.thread.join(0.01)
     drainer = threading.Thread(target=ctrl._drain_main_calls)
     drainer.start()
     assert started_evt.wait(2.0)
-    time.sleep(0.5)  # past the caller's timeout while fn runs
+    w.thread.join(0.5)  # bounded wait past the caller's timeout while fn runs
+    assert not w.done()  # the started call is waited for, not abandoned
     release_evt.set()
     w.thread.join(3.0)
     drainer.join(3.0)

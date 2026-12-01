@@ -11,8 +11,10 @@ button erases.
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import colorchooser, filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable, Optional
+
+from brkraw_viewer.ui.components import colour_picker
 
 PAINT_MODES = ("off", "paint", "erase")
 
@@ -45,6 +47,7 @@ class PaintTool:
         bottom.pack(side=tk.TOP, fill=tk.X, pady=(4, 0))
         self._save = ttk.Button(bottom, text="Save label...", command=self.save)
         self._save.pack(side=tk.LEFT)
+        self._build_table()
         self.refresh()
 
     # ----- state -----
@@ -84,6 +87,7 @@ class PaintTool:
             self.set_off()
             if self._on_activate is not None:
                 self._on_activate()
+        self._refresh_table(enabled)
         self._brush.configure(state="normal" if enabled else "disabled")
         self._undo_btn.configure(state="normal" if state.get("can_undo") else "disabled")
         self._save.configure(state="normal" if state.get("can_save") else "disabled")
@@ -107,10 +111,9 @@ class PaintTool:
         handler = getattr(self._callbacks, "on_viewer_paint_color", None)
         if not callable(handler) or self.color is None:
             return
-        chosen = colorchooser.askcolor(color=_hex(self.color), parent=self.frame, title="Label colour")
-        if not chosen or chosen[0] is None:
+        rgb = colour_picker.ask_colour(self.frame, _hex(self.color), "Label colour")
+        if rgb is None:
             return
-        rgb = tuple(int(round(float(c))) for c in chosen[0])
         try:
             handler(rgb)
         except ValueError as exc:
@@ -132,6 +135,7 @@ class PaintTool:
         handler = getattr(self._callbacks, "on_viewer_paint_release", None)
         if callable(handler):
             handler()
+        self._refresh_table(bool(self._rows))  # voxel counts changed
 
     def cancel(self) -> None:
         handler = getattr(self._callbacks, "on_viewer_paint_cancel", None)
@@ -164,3 +168,138 @@ class PaintTool:
         except (ValueError, OSError) as exc:
             messagebox.showerror("Save label", str(exc), parent=self.frame)
         self.refresh()
+
+    # ----- index table (one row per label index of the active label layer) -----
+
+    def _build_table(self) -> None:
+        self._rows: list[dict] = []
+        self._swatches: list[tk.PhotoImage] = []
+        self._quiet = False
+        box = ttk.Frame(self.frame)
+        box.pack(side=tk.TOP, fill=tk.X, pady=(4, 0))
+        cols = ("index", "name", "voxels", "visible")
+        self.table = ttk.Treeview(box, columns=cols, show="tree headings", height=4, selectmode="browse")
+        self.table.heading("#0", text="Colour")
+        self.table.column("#0", width=52, stretch=False)
+        for col, text, width in (("index", "Index", 44), ("name", "Name", 90), ("voxels", "Voxels", 60), ("visible", "Show", 40)):
+            self.table.heading(col, text=text)
+            self.table.column(col, width=width, anchor="w" if col == "name" else "e", stretch=col == "name")
+        self.table.pack(side=tk.TOP, fill=tk.X)
+        self.table.bind("<ButtonRelease-1>", self._on_table_click)
+        self.table.bind("<Double-Button-1>", self._on_table_double)
+        self.table.bind("<<TreeviewSelect>>", self._on_table_select)
+        bar = ttk.Frame(box)
+        bar.pack(side=tk.TOP, fill=tk.X, pady=(2, 0))
+        self.add_button = ttk.Button(bar, text="Add", width=5, command=self.add_index)
+        self.add_button.pack(side=tk.LEFT)
+        self.remove_button = ttk.Button(bar, text="Remove", width=7, command=self.remove_index)
+        self.remove_button.pack(side=tk.LEFT, padx=(4, 0))
+        self.rename_button = ttk.Button(bar, text="Rename", width=7, command=self.rename_index)
+        self.rename_button.pack(side=tk.LEFT, padx=(4, 0))
+
+    def _refresh_table(self, enabled: bool) -> None:
+        getter = getattr(self._callbacks, "viewer_label_rows", None)
+        rows = list(getter()) if enabled and callable(getter) else []
+        self._rows = rows
+        self._quiet = True
+        try:
+            for item in self.table.get_children():
+                self.table.delete(item)
+            self._swatches = []
+            for row in rows:
+                img = tk.PhotoImage(master=self.table, width=24, height=12)
+                img.put(_hex(row["rgb"]), to=(0, 0, 24, 12))
+                self._swatches.append(img)
+                self.table.insert(
+                    "", "end", iid=str(row["index"]), image=img,
+                    values=(row["index"], row["name"], row["voxels"], "x" if row["visible"] else ""),
+                )
+                if row["active"]:
+                    self.table.selection_set(str(row["index"]))
+        finally:
+            self._quiet = False
+        state = "normal" if enabled else "disabled"
+        self.add_button.configure(state=state)
+        for btn in (self.remove_button, self.rename_button):
+            btn.configure(state="normal" if rows else "disabled")
+
+    def table_rows(self) -> list[dict]:
+        """The rows as shown (index, rgb, name, voxels, visible, active)."""
+        return [dict(r) for r in self._rows]
+
+    def _call(self, name: str, *args):
+        handler = getattr(self._callbacks, name, None)
+        if not callable(handler):
+            return None
+        try:
+            return handler(*args)
+        except ValueError as exc:
+            messagebox.showerror("Label index", str(exc), parent=self.frame)
+            return None
+        finally:
+            self.refresh()
+
+    def _selected_index(self) -> Optional[int]:
+        sel = self.table.selection()
+        return int(sel[0]) if sel else None
+
+    def _on_table_select(self, _event=None) -> None:
+        if self._quiet:
+            return
+        idx = self._selected_index()
+        if idx is None:
+            return
+        # <<TreeviewSelect>> is delivered after the refresh that set the selection; selecting the
+        # already active index again would rebuild the table and re-fire the event without end.
+        if any(r["index"] == idx and r["active"] for r in self._rows):
+            return
+        self.select_index(idx)
+
+    def _on_table_click(self, event) -> None:
+        row = self.table.identify_row(event.y)
+        if not row:
+            return
+        col = self.table.identify_column(event.x)
+        if col == "#0":
+            self.recolor_index(int(row))
+        elif col == "#4":
+            self.toggle_visible(int(row))
+
+    def _on_table_double(self, event) -> None:
+        row = self.table.identify_row(event.y)
+        if row and self.table.identify_column(event.x) == "#2":
+            self.rename_index(int(row))
+
+    def select_index(self, index: int) -> None:
+        self._call("on_viewer_label_select", int(index))
+
+    def add_index(self) -> None:
+        self._call("on_viewer_label_add")
+
+    def remove_index(self, index: Optional[int] = None) -> None:
+        index = self._selected_index() if index is None else int(index)
+        if index is not None:
+            self._call("on_viewer_label_remove", index)  # the controller asks to confirm
+
+    def rename_index(self, index: Optional[int] = None, name: Optional[str] = None) -> None:
+        index = self._selected_index() if index is None else int(index)
+        if index is None:
+            return
+        if name is None:
+            current = next((r["name"] for r in self._rows if r["index"] == index), "")
+            name = simpledialog.askstring("Label name", f"Name of index {index}", initialvalue=current, parent=self.frame)
+            if name is None:
+                return
+        self._call("on_viewer_label_rename", index, name)
+
+    def recolor_index(self, index: int, rgb: Optional[tuple] = None) -> None:
+        if rgb is None:
+            current = next((r["rgb"] for r in self._rows if r["index"] == int(index)), (255, 0, 0))
+            rgb = colour_picker.ask_colour(self.frame, _hex(current), f"Colour of index {index}")
+            if rgb is None:
+                return
+        self._call("on_viewer_label_color", int(index), rgb)
+
+    def toggle_visible(self, index: int) -> None:
+        current = next((r["visible"] for r in self._rows if r["index"] == int(index)), True)
+        self._call("on_viewer_label_visible", int(index), not current)

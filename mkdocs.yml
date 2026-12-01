@@ -29,7 +29,7 @@ nav:
   - Developer Guide:
       - Viewer Hooks: dev/hooks.md
       - GUI Best Practices: dev/gui.md
-      - Release Flow: dev/release.md
+      - Release Flow: dev/releasing.md
       - Contributors: dev/contributors.md
       - How-to: dev/howto.md
       - Style Notes: STYLE.md

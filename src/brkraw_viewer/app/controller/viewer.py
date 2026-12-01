@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import inspect
 import json
+import math
 import queue
 import re
 import threading
@@ -44,6 +45,7 @@ from brkraw_viewer.utils.orientation import reorient_to_ras, ras_display_affine
 from brkraw_viewer.core.composite import label_rgba, layer_rgba, rgb_rgba, transparency_mask
 from brkraw_viewer.core.layers import Layer, LayerError, LayerStack
 from brkraw_viewer.core.labelio import save_label_nifti
+from brkraw_viewer.core import labeltable
 from brkraw_viewer.core.painter import LabelEditor
 from brkraw_viewer.core.resample import Grid, grid_matrix, map_indices, sample_slice
 from brkraw_viewer.core.window import default_window
@@ -55,6 +57,19 @@ from brkraw.api.types import (
 import numpy as np
 import logging
 logger = logging.getLogger(__name__)
+
+
+# Fixed palette of ROI colours (outline, list swatch and plot line); ROI Rn takes entry n-1, then cycles.
+ROI_PALETTE = (
+    "#e6194b",
+    "#3cb44b",
+    "#4363d8",
+    "#f58231",
+    "#911eb4",
+    "#00bcd4",
+    "#f032e6",
+    "#c0ca33",
+)
 
 
 class ViewerController:
@@ -100,6 +115,10 @@ class ViewerController:
         # Label painting: one LabelEditor per editable label layer, unsaved layers, the
         # layer the paint tool acts on, and the stroke in progress.
         self._layer_editors: dict[str, LabelEditor] = {}
+        # Index table of a label layer: names, indices added without voxels, the active index.
+        self._layer_label_names: dict[str, dict[int, str]] = {}
+        self._layer_extra_indices: dict[str, set[int]] = {}
+        self._layer_active_index: dict[str, int] = {}
         self._layer_dirty: set[str] = set()
         self._selected_layer_id: Optional[str] = None
         self._paint_stroke: Optional[dict] = None
@@ -119,11 +138,16 @@ class ViewerController:
         self._timecourse_pending: Optional[tuple] = None
         self._timecourse_series: Optional[tuple] = None  # (request key, values)
         self._timecourse_frames: int = 0
-        # Temporary ROI: one ROI at most, never saved; the answer is the per-frame mean.
-        self._roi: Optional[dict] = None
-        self._roi_job_id: Optional[str] = None
-        self._roi_pending: Optional[tuple] = None
-        self._roi_series: Optional[dict] = None  # {"key", "values", "n_mask", "n_per_frame"}
+        # Temporary ROIs: any number, never saved, ids R1, R2, ...; each keeps its own answer
+        # (the per-frame mean), pending request and plot window. One of them is the active ROI.
+        self._rois: "OrderedDict[str, dict]" = OrderedDict()
+        self._active_roi_id: Optional[str] = None
+        self._roi_jobs: dict[str, str] = {}  # worker job id -> ROI id
+        # Segment-tool label plot: one window for the active label layer (Section F).
+        self._label_win = None
+        self._label_after_id = None
+        self._label_full_requested = False
+        self._label_series: dict[int, dict] = {}
         self._viewer_space_listeners: list[Callable[[str], None]] = []
         self._frame_cache: "OrderedDict[int, dict]" = OrderedDict()
         self._frame_cache_limit = 8
@@ -133,6 +157,9 @@ class ViewerController:
         self._convert_hook_enabled: bool = True
         self._viewer_slicepacks = 1
         self._viewer_frames = 1
+        # A truncated 2dseq (read with allow_partial): frames acquired (N) while _viewer_frames is the
+        # count the scan should have (M); None = no frame is missing.
+        self._frames_available: Optional[int] = None
         self._convert_layout_source = "Config"
         self._convert_layout_auto = True
         self._convert_layout_template = ""
@@ -301,6 +328,8 @@ class ViewerController:
         prev_slicepacks = self._viewer_slicepacks
         self._viewer_slicepacks = max(int(result.slicepacks or 1), 1)
         self._viewer_frames = max(int(result.frames or 1), 1)
+        avail = result.frames_available
+        self._frames_available = int(avail) if avail is not None and int(avail) < self._viewer_frames else None
         if self._viewer_frames <= 1:
             cycle_frames = self._resolve_cycle_frames()
             if (
@@ -330,7 +359,12 @@ class ViewerController:
             and len(data.shape) == 4
             and tuple(prev_shape[:3]) == tuple(data.shape[:3])
         )
-        if prev_empty or (prev_shape != data.shape and not same_grid):
+        full_load = bool(
+            str(result.job_id).startswith("viewer-full-")
+            and prev_shape is not None
+            and tuple(prev_shape[:3]) == tuple(data.shape[:3])
+        )  # the full volume of the shown grid: keep the crosshair
+        if prev_empty or (prev_shape != data.shape and not same_grid and not full_load):
             self._reset_viewer_indices_from_shape(center=True)
         else:
             self._update_viewer_indices_from_shape()
@@ -346,6 +380,8 @@ class ViewerController:
             self.state.viewer.frame_index,
         )
         frame_key = self._pending_frame_requests.pop(result.job_id, None)
+        if frame_key is not None and self._is_lost_frame(frame_key):
+            frame_key = None  # the worker answered with the last acquired frame: not the frame asked for
         if frame_key is not None and self._viewer_hook_enabled:
             # a start past the hook result's last frame was answered with the last frame
             frame_key = min(frame_key, max(self._viewer_frames - 1, 0))
@@ -356,6 +392,7 @@ class ViewerController:
                 "affine": self._viewer_raw_affine,
                 "shape": self._viewer_shape,
                 "frames": self._viewer_frames,
+                "frames_available": self._frames_available,
                 "slicepacks": self._viewer_slicepacks,
                 "res": self._viewer_res,
             }
@@ -372,7 +409,38 @@ class ViewerController:
         self._render_viewer_views()
         if self._view is not None:
             self._view.set_viewer_controls_enabled(True)
-            self._view.set_status("Volume loaded.")
+            self._view.set_status(self._incomplete_text() or "Volume loaded.")
+        if full_load:
+            self._label_full_requested = False
+            self._update_label_plot()  # the label plot was waiting for the full volume
+        if prev_empty or (prev_shape != data.shape and not same_grid):
+            self._emit_viewer_event("viewer_ready", scan_id=self.state.dataset.selected_scan_id,
+                                    reco_id=self.state.dataset.selected_reco_id, shape=tuple(data.shape))
+
+    def _incomplete_text(self) -> Optional[str]:
+        """``Scan incomplete: N of M frames`` for a truncated 2dseq, else None."""
+        if self._frames_available is None:
+            return None
+        return f"Scan incomplete: {self._frames_available} of {self._viewer_frames} frames"
+
+    def _is_lost_frame(self, frame: Optional[int] = None) -> bool:
+        """True when ``frame`` (default: the shown one) is past the frames the truncated scan has."""
+        if self._frames_available is None:
+            return False
+        idx = self.state.viewer.frame_index if frame is None else frame
+        return int(idx) >= int(self._frames_available)
+
+    def _show_lost_frame(self) -> None:
+        """A frame the scan never acquired: no image, no value (nothing is padded in)."""
+        view = self._view
+        if view is None:
+            return
+        idx = int(self.state.viewer.frame_index)
+        view.set_viewer_views({})
+        view.set_viewer_value_display("frame not acquired", plot_enabled=False)
+        view.set_viewer_status(
+            f"Frame {idx + 1}/{self._viewer_frames}: frame not acquired | {self._incomplete_text()}"
+        )
 
     @staticmethod
     def _frame_entry_nbytes(entry: dict) -> int:
@@ -526,7 +594,7 @@ class ViewerController:
 
     def _on_timecourse_result(self, result: TimecourseResult) -> None:
         """The worker's answer for one voxel. Older answers are dropped."""
-        if self._roi_job_id is not None and result.job_id == self._roi_job_id:
+        if result.job_id in self._roi_jobs:
             self._on_roi_result(result)
             return
         if result.job_id != self._timecourse_job_id:
@@ -543,7 +611,7 @@ class ViewerController:
                 self._view.set_status(f"Timecourse failed: {result.error or 'no data'}")
             return
         self._timecourse_series = (key, list(result.values))
-        self._timecourse_frames = int(result.frames or len(result.values))
+        self._timecourse_frames = int(result.frames_expected or result.frames or len(result.values))
         self._update_timecourse_plot()
 
     def _resolve_cycle_frames(self) -> int:
@@ -712,6 +780,32 @@ class ViewerController:
             api = self._layers_api = LayersAPI(self)
         return api
 
+    @property
+    def viewer_api(self):
+        """The public viewer API (version 1.0): layers, rois, view, events, overlays (main thread only)."""
+        api = getattr(self, "_viewer_api", None)
+        if api is None:
+            from .viewer_api import ViewerAPI
+
+            api = self._viewer_api = ViewerAPI(self)
+        return api
+
+    def _emit_viewer_event(self, name: str, **payload) -> None:
+        """Deliver an event to viewer_api subscribers (nothing when the API was never used)."""
+        api = getattr(self, "_viewer_api", None)
+        if api is not None:
+            api.events._emit(name, **payload)
+
+    @property
+    def overlays_api(self):
+        """Plane overlays of extensions (main thread only); also ``viewer_api.overlays``."""
+        api = getattr(self, "_overlays_api", None)
+        if api is None:
+            from .overlays_api import OverlaysAPI
+
+            api = self._overlays_api = OverlaysAPI(self)
+        return api
+
     # ---- layer core --------------------------------------------------------
 
     def _display_grid(self) -> Optional[Grid]:
@@ -861,6 +955,9 @@ class ViewerController:
             self._paint_stroke = None
         self._layer_label_colors.pop(layer_id, None)
         self._layer_custom_colors.pop(layer_id, None)
+        self._layer_label_names.pop(layer_id, None)
+        self._layer_extra_indices.pop(layer_id, None)
+        self._layer_active_index.pop(layer_id, None)
         for key in [k for k in self._layer_windows if k[0] == layer_id]:
             self._layer_windows.pop(key, None)
 
@@ -987,36 +1084,212 @@ class ViewerController:
             "can_undo": bool(editor is not None and editor.can_undo()),
             "can_save": target is not None,
             "can_new": self._layers.base is not None,
+            "active_index": self.active_label_index(target[0].id) if target else None,
             "dirty": bool(target and target[0].id in self._layer_dirty),
         }
 
-    _PAINT_VALUE = 1  # the label value the paint tool writes
+    # ---- label index table (S1-S7): data in the layer array, names and colours here ----
+
+    def _label_layer(self, layer_id: str) -> tuple[Layer, np.ndarray]:
+        if layer_id not in self._layers.ids():
+            raise ValueError(f"layer_id: got {layer_id!r}, expected one of {self._layers.ids()}")
+        layer = self._layers.get(layer_id)
+        data = self._layer_data.get(layer_id)
+        if layer.kind != "label" or data is None or data.dtype.kind not in "iu":
+            raise ValueError(f"layer_id: got {layer_id!r}, expected a label layer with an integer array")
+        return layer, data
+
+    def _present_counts(self, data: np.ndarray) -> dict[int, int]:
+        values, counts = np.unique(data, return_counts=True)
+        return {int(v): int(c) for v, c in zip(values, counts) if int(v) > 0}
+
+    def _index_color(self, layer_id: str, index: int) -> tuple[int, int, int]:
+        custom = self._layer_custom_colors.get(layer_id, {})
+        return custom[index] if index in custom else labeltable.palette_color(index)
+
+    def label_table(self, layer_id: str) -> dict[int, dict]:
+        """``{index: {name, rgb, voxels}}`` of a label layer: indices in the data plus added ones."""
+        _layer, data = self._label_layer(layer_id)
+        counts = self._present_counts(data)
+        indices = sorted(set(counts) | self._layer_extra_indices.get(layer_id, set()))
+        names = self._layer_label_names.get(layer_id, {})
+        hidden = self._hidden_indices(layer_id)
+        return {
+            i: {"name": names.get(i, ""), "rgb": self._index_color(layer_id, i), "voxels": counts.get(i, 0),
+                "visible": i not in hidden}
+            for i in indices
+        }
+
+    def _hidden_indices(self, layer_id: str) -> set[int]:
+        return {int(v) for v in (self._layers.get(layer_id).transparency or {}).get("values", [])}
+
+    def _require_index(self, layer_id: str, index) -> int:
+        index = labeltable.check_index(index)
+        table = self.label_table(layer_id)
+        if index not in table:
+            raise ValueError(f"index: got {index}, expected one of {sorted(table)}")
+        return index
+
+    def active_label_index(self, layer_id: str) -> int:
+        self._label_layer(layer_id)
+        return self._layer_active_index.get(layer_id, 1)
+
+    def set_active_label_index(self, layer_id: str, index: int) -> None:
+        self._layer_active_index[layer_id] = self._require_index(layer_id, index)
+
+    def add_label_index(self, layer_id: str) -> int:
+        """Add the next free index (becomes the active one); ValueError when the dtype has no room."""
+        _layer, data = self._label_layer(layer_id)
+        used = set(self.label_table(layer_id))
+        index = 1
+        while index in used:
+            index += 1
+        if index > np.iinfo(data.dtype).max:
+            raise ValueError(f"index: got {index}, expected <= {np.iinfo(data.dtype).max} for dtype {data.dtype}")
+        self._layer_extra_indices.setdefault(layer_id, set()).add(index)
+        self._layer_active_index[layer_id] = index
+        return index
+
+    def remove_label_index(self, layer_id: str, index: int, confirm: Optional[bool] = None) -> bool:
+        """Remove an index and clear its voxels to 0 (one undo step); only when confirmed.
+
+        ``confirm`` None asks with a dialog. Returns False, changing nothing, when not confirmed.
+        """
+        layer, data = self._label_layer(layer_id)
+        index = self._require_index(layer_id, index)
+        if not layer.editable:
+            raise ValueError(f"layer_id: got {layer_id!r}, expected an editable label layer to remove an index")
+        if confirm is None:
+            from tkinter import messagebox
+
+            name = self._layer_label_names.get(layer_id, {}).get(index, "")
+            confirm = messagebox.askyesno(
+                "Remove label index",
+                f"Remove index {index}{' (' + name + ')' if name else ''} and set its voxels to 0?",
+            )
+        if not confirm:
+            return False
+        if self._paint_stroke is not None:
+            self.on_viewer_paint_release()
+        cleared = self._paint_editor(layer_id, data).clear_value(index)
+        self._layer_extra_indices.get(layer_id, set()).discard(index)
+        self._layer_label_names.get(layer_id, {}).pop(index, None)
+        self._layer_custom_colors.get(layer_id, {}).pop(index, None)
+        hidden = self._hidden_indices(layer_id)
+        if index in hidden:
+            self.set_label_visible(layer_id, index, True, _check=False)
+        if self._layer_active_index.get(layer_id) == index:
+            rest = sorted(self.label_table(layer_id))
+            self._layer_active_index[layer_id] = rest[0] if rest else 1
+        if cleared:
+            self._layer_dirty.add(layer_id)
+        self._paint_refresh(layer_id)
+        self._schedule_label_plot()
+        return True
+
+    def set_label_name(self, layer_id: str, index: int, name: str) -> None:
+        index = self._require_index(layer_id, index)
+        clean = labeltable.check_name(name)
+        names = self._layer_label_names.setdefault(layer_id, {})
+        if clean:
+            names[index] = clean
+        else:
+            names.pop(index, None)
+        self._schedule_label_plot()
+
+    def set_label_color(self, layer_id: str, index: int, rgb) -> None:
+        index = self._require_index(layer_id, index)
+        color = labeltable.check_rgb(rgb)
+        self._layer_custom_colors.setdefault(layer_id, {})[index] = color
+        self._layer_label_colors.pop(layer_id, None)
+        self._render_viewer_views()
+        self._schedule_label_plot()
+
+    def set_label_visible(self, layer_id: str, index: int, visible: bool, _check: bool = True) -> None:
+        """Show or hide an index on the image; the voxels stay in the data."""
+        if _check:
+            index = self._require_index(layer_id, index)
+        layer = self._layers.get(layer_id)
+        rules = dict(layer.transparency or {})
+        hidden = {int(v) for v in rules.get("values", [])}
+        hidden.discard(index) if visible else hidden.add(index)
+        if hidden:
+            rules["values"] = sorted(hidden)
+        else:
+            rules.pop("values", None)
+        self._layers.update(layer_id, transparency=rules)
+        self._render_viewer_views()
+
+    def _write_label_sidecar(self, layer_id: str, nifti_path: Union[str, Path]) -> Path:
+        return labeltable.write_sidecar(nifti_path, self.label_table(layer_id))
+
+    def _apply_label_sidecar(self, layer_id: str, table: Optional[dict[int, dict]]) -> None:
+        """Names and colours read from a sidecar; None (no sidecar) keeps palette colours and empty names."""
+        if not table:
+            return
+        present = self._present_counts(self._layer_data[layer_id])
+        for index, entry in table.items():
+            if entry["name"]:
+                self._layer_label_names.setdefault(layer_id, {})[index] = entry["name"]
+            self._layer_custom_colors.setdefault(layer_id, {})[index] = entry["rgb"]
+            if index not in present:
+                self._layer_extra_indices.setdefault(layer_id, set()).add(index)
+        self._layer_label_colors.pop(layer_id, None)
+        self._render_viewer_views()
+
+    def viewer_label_rows(self) -> list[dict]:
+        """Rows of the Segment tool's index table for the paint target (empty without one)."""
+        target = self._paint_target()
+        if target is None:
+            return []
+        lid = target[0].id
+        active = self.active_label_index(lid)
+        return [
+            {"index": i, "rgb": e["rgb"], "name": e["name"], "voxels": e["voxels"],
+             "visible": e["visible"], "active": i == active}
+            for i, e in self.label_table(lid).items()
+        ]
+
+    def _target_id(self) -> str:
+        target = self._paint_target()
+        if target is None:
+            raise ValueError("layer: got no editable label layer selected, expected one")
+        return target[0].id
+
+    def on_viewer_label_select(self, index: int) -> None:
+        self.set_active_label_index(self._target_id(), index)
+
+    def on_viewer_label_add(self) -> int:
+        return self.add_label_index(self._target_id())
+
+    def on_viewer_label_remove(self, index: int) -> bool:
+        return self.remove_label_index(self._target_id(), index)
+
+    def on_viewer_label_rename(self, index: int, name: str) -> None:
+        self.set_label_name(self._target_id(), index, name)
+
+    def on_viewer_label_color(self, index: int, rgb) -> None:
+        self.set_label_color(self._target_id(), index, rgb)
+
+    def on_viewer_label_visible(self, index: int, visible: bool) -> None:
+        self.set_label_visible(self._target_id(), index, visible)
 
     def viewer_paint_color(self) -> Optional[tuple[int, int, int]]:
-        """The colour of the painted label value on the paint target; None without a target."""
+        """The colour of the active index on the paint target; None without a target."""
         target = self._paint_target()
         if target is None:
             return None
-        value = self._PAINT_VALUE
-        custom = self._layer_custom_colors.get(target[0].id, {})
-        if value in custom:
-            return custom[value]
-        return _LABEL_PALETTE[(value - 1) % len(_LABEL_PALETTE)]
+        return self._index_color(target[0].id, self.active_label_index(target[0].id))
 
     def on_viewer_paint_color(self, rgb: tuple[int, int, int]) -> bool:
-        """Set the colour of the painted label value on the paint target; False without a target."""
-        ok = isinstance(rgb, (tuple, list)) and len(rgb) == 3 and all(
-            isinstance(c, (int, np.integer)) and not isinstance(c, bool) and 0 <= int(c) <= 255 for c in rgb
-        )
-        if not ok:
-            raise ValueError(f"rgb: got {rgb!r}, expected three ints in 0..255")
+        """Set the colour of the active index on the paint target; False without a target."""
+        color = labeltable.check_rgb(rgb)
         target = self._paint_target()
         if target is None:
             return False
-        color = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
         lid = target[0].id
-        self._layer_custom_colors.setdefault(lid, {})[self._PAINT_VALUE] = color
-        self._layer_label_colors.setdefault(lid, {})[self._PAINT_VALUE] = color
+        self._layer_custom_colors.setdefault(lid, {})[self.active_label_index(lid)] = color
+        self._layer_label_colors.pop(lid, None)
         self._render_viewer_views()
         return True
 
@@ -1063,6 +1336,7 @@ class ViewerController:
             self.on_viewer_paint_release()
         editor = self._paint_editor(layer.id, data)
         editor.mode = mode
+        editor.label = self.active_label_index(layer.id)
         editor.set_brush(brush)
         pt = self._paint_point(layer, data, plane, row, col)
         if pt is None:
@@ -1105,6 +1379,7 @@ class ViewerController:
         if editor.end_stroke():
             self._layer_dirty.add(stroke["layer"])
         self._paint_refresh(stroke["layer"])
+        self._schedule_label_plot()
 
     def on_viewer_paint_cancel(self) -> None:
         """Esc: drop the stroke in progress, restoring what it changed."""
@@ -1126,6 +1401,7 @@ class ViewerController:
             return False
         self._layer_dirty.add(target[0].id)
         self._paint_refresh(target[0].id)
+        self._schedule_label_plot()
         return True
 
     def on_viewer_paint_new_layer(self) -> str:
@@ -1152,6 +1428,7 @@ class ViewerController:
             raise ValueError("layer: got no editable label layer selected, expected one")
         layer, data = target
         out = save_label_nifti(data, layer.affine, path)
+        self._write_label_sidecar(layer.id, out)
         self._layer_dirty.discard(layer.id)
         return out
 
@@ -1169,7 +1446,7 @@ class ViewerController:
         colors = self._layer_label_colors.get(layer.id)
         if colors is None:
             ids = [int(v) for v in np.unique(vol) if int(v) != 0]
-            colors = {v: _LABEL_PALETTE[(v - 1) % len(_LABEL_PALETTE)] for v in ids}
+            colors = {v: labeltable.palette_color(v) for v in ids}
             colors.update(self._layer_custom_colors.get(layer.id, {}))
             self._layer_label_colors[layer.id] = colors
         return colors
@@ -1242,6 +1519,9 @@ class ViewerController:
         if vol is None:
             self._view.set_viewer_views({})
             self._view.set_viewer_value_display("[ - ]", plot_enabled=False)
+            return
+        if self._is_lost_frame():
+            self._show_lost_frame()
             return
         logger.debug(
             "Render views: shape=%s frame=%s slicepack=%s",
@@ -1363,6 +1643,17 @@ class ViewerController:
             except Exception as exc:
                 logger.warning("Layer drawing failed: %s", exc, exc_info=True)
                 layer_views = None
+        # Extension overlays go above the layers; a failure here never hides the scan.
+        try:
+            ov_api = self.overlays_api
+            ov_grid = self._display_grid()
+            if ov_grid is not None:
+                ov_api.check_grid(ov_grid, (self.state.dataset.selected_scan_id, self.state.dataset.selected_reco_id))
+                ov_planes = ov_api.planes(ov_grid.shape)
+                if any(ov_planes.values()):
+                    layer_views = {p: list((layer_views or {}).get(p, [])) + ov_planes[p] for p in ov_planes}
+        except Exception as exc:
+            logger.warning("Overlay drawing failed: %s", exc, exc_info=True)
         self._view.set_viewer_views(
             views,
             indices=(xi, yi, zi),
@@ -1402,9 +1693,17 @@ class ViewerController:
             
             status = f"Space: {space_str} | Hook: {hook_str} | Zoom: {zoom_str} | RGB: {rgb_str} | Crosshair: {cross_str}"
             label = f"Slicepack {self.state.viewer.slicepack_index + 1}/{slicepacks}"
-            self._view.set_viewer_status(f"{status} | {label}")
+            incomplete = self._incomplete_text()
+            self._view.set_viewer_status(f"{status} | {label}" + (f" | {incomplete}" if incomplete else ""))
 
     def _clear_viewer_volume(self, *, status: Optional[str] = None) -> None:
+        if self._viewer_volume is not None:
+            self._emit_viewer_event("viewer_invalidated")  # first, while the old grid is still known
+        try:
+            self.overlays_api.reset_grid()
+        except Exception:
+            logger.warning("Overlay reset failed", exc_info=True)
+        self._frames_available = None
         self._viewer_volume = None
         self._viewer_raw_volume = None
         self._viewer_raw_affine = None
@@ -1484,9 +1783,9 @@ class ViewerController:
             flip_z=self.state.viewer.flip_z,
             **self._memory_request_fields(),
         )
-        self._worker.submit(req)
         if self._view is not None:
             self._view.set_status("Loading volume...")
+        self._worker.submit(req)
 
     def _timecourse_key(self, indices: tuple[int, int, int]) -> Optional[tuple]:
         """Everything that decides one timecourse answer, or None without a selection."""
@@ -1551,7 +1850,12 @@ class ViewerController:
         logger.debug("Timecourse request: scan=%s reco=%s index=%s", sid, rid, index)
         self._worker.submit(req)
 
-    # ----- temporary ROI (provisional Python API) -----
+    # ----- temporary ROIs (provisional Python API) -----
+
+    @property
+    def _roi(self) -> Optional[dict]:
+        """The active ROI (the last drawn or the one chosen in the ROI list), or None."""
+        return self._rois.get(self._active_roi_id) if self._active_roi_id is not None else None
 
     def set_roi(
         self,
@@ -1560,13 +1864,14 @@ class ViewerController:
         *,
         axis: int = 2,
         index: Optional[int] = None,
-    ) -> None:
-        """Set the one temporary ROI and ask for its mean timecourse (provisional API).
+    ) -> str:
+        """Add a temporary ROI, make it the active one and ask for its mean timecourse (provisional API).
 
         ``shape`` is "rect" (geometry ``(u0, u1, v0, v1)``, inclusive pixels) or "ellipse"
         (``(cu, cv, ru, rv)``); the pixels are those of the display slice ``index`` on ``axis``
         (0, 1, 2 of the RAS-reoriented grid), laid out as ``volume.take(index, axis)``. The slice
-        defaults to the shown one. Raises ValueError for bad input or without an image loaded.
+        defaults to the shown one. Every call adds a ROI (ids R1, R2, ...; see ``rois()``) and returns
+        its id. Raises ValueError for bad input or without an image loaded.
         """
         from brkraw_viewer.core.roi import roi_mask
 
@@ -1584,25 +1889,57 @@ class ViewerController:
             raise ValueError(f"index {idx} is outside the axis (0..{n_axis - 1})")
         plane = tuple(int(n) for a, n in enumerate(np.shape(vol)[:3]) if a != axis)
         mask = roi_mask(shape, plane, geometry)  # validates shape and geometry
-        self._drop_roi()
         setattr(st, names[axis], idx)
-        self._roi = {
+        number = 1  # the lowest free number: deleted ids are reused, an empty list restarts at R1
+        while f"R{number}" in self._rois:
+            number += 1
+        roi_id = f"R{number}"
+        roi = {
+            "id": roi_id,
             "shape": str(shape),
             "geometry": tuple(float(g) for g in geometry),
             "axis": axis,
             "index": idx,
             "mask": mask,
+            "n": int(mask.sum()),
+            "colour": ROI_PALETTE[(number - 1) % len(ROI_PALETTE)],
+            "series": None,  # {"key", "values", "sd", "n_mask", "n_per_frame"}
+            "pending": None,
+            "job_id": None,
+            "win": None,  # the ROI's plot window, if open
         }
-        self._request_roi()
-        self._publish_roi()
+        self._rois[roi_id] = roi
+        self._active_roi_id = roi_id
+        self._request_roi(roi)
+        self._publish_rois()
         self._render_viewer_views()
+        self._emit_viewer_event("roi_added", id=roi_id)
+        return roi_id
 
     def clear_roi(self) -> None:
-        """Remove the temporary ROI and show the voxel timecourse again."""
-        had = self._roi is not None
-        self._drop_roi()
-        if had:
-            self._render_viewer_views()
+        """Delete the active ROI (its outline and plot window; the last remaining ROI becomes active)."""
+        if self._active_roi_id is not None:
+            self._delete_roi(self._active_roi_id)
+
+    def rois(self) -> list[dict]:
+        """The ROIs in creation order (provisional API).
+
+        Each entry: ``id``, ``shape``, ``geometry``, ``axis``, ``index``, ``n_mask`` (voxels), ``colour``
+        and ``active`` (True for the one ``roi_timecourse``, ``clear_roi`` and Plot act on).
+        """
+        return [
+            {
+                "id": r["id"],
+                "shape": r["shape"],
+                "geometry": r["geometry"],
+                "axis": r["axis"],
+                "index": r["index"],
+                "n_mask": int(r["n"]),
+                "colour": r["colour"],
+                "active": r["id"] == self._active_roi_id,
+            }
+            for r in self._rois.values()
+        ]
 
     def roi_timecourse(
         self,
@@ -1611,7 +1948,7 @@ class ViewerController:
         wait: bool = False,
         timeout: Optional[float] = None,
     ) -> Optional[dict]:
-        """Mean timecourse of the drawn ROI, or of the labels of a label layer (provisional API).
+        """Mean timecourse of the active ROI, or of the labels of a label layer (provisional API).
 
         With ``layer`` (a label layer id) the result is ``{label: values}``: for every label
         value > 0 the mean per frame of the shown scan over that label's voxels, computed on the
@@ -1619,12 +1956,12 @@ class ViewerController:
         narrows it to one label value; a label without voxels is not reported. Raises
         ``ValueError`` without a loaded scan, for an unknown or non-label layer, or for ``label``
         without ``layer``, and ``RuntimeError`` off the main thread. Without ``layer`` the call is
-        the drawn ROI's, as below.
+        the active ROI's, as below.
 
-        The drawn ROI's mean per frame once the worker has answered, else None.
+        The active ROI's mean per frame once the worker has answered, else None.
 
         Keys: ``values`` (mean of the finite voxels per frame), ``n_mask`` (voxels in the mask),
-        ``n_per_frame``, ``shape``, ``axis``, ``index``. None without a ROI or while the answer
+        ``n_per_frame``, ``sd`` (SD of the finite voxels per frame), ``shape``, ``axis``, ``index``. None without a ROI or while the answer
         is pending or no longer current.
 
         With ``wait=True`` the call blocks until the answer for the current ROI is in and returns
@@ -1689,39 +2026,107 @@ class ViewerController:
             except Exception:
                 logger.debug("event pump failed", exc_info=True)
 
-    def _roi_answer(self) -> Optional[dict]:
-        roi, ans = self._roi, self._roi_series
-        if roi is None or ans is None or ans["key"] != self._roi_key():
+    def _roi_answer(self, roi: Optional[dict] = None) -> Optional[dict]:
+        roi = self._roi if roi is None else roi
+        if roi is None:
             return None
-        return {
+        ans = roi["series"]
+        if ans is None or ans["key"] != self._roi_key(roi):
+            return None
+        out = {
             "values": list(ans["values"]),
+            "sd": list(ans.get("sd") or []),
             "n_mask": int(ans["n_mask"]),
             "n_per_frame": list(ans["n_per_frame"]),
             "shape": roi["shape"],
             "axis": roi["axis"],
             "index": roi["index"],
         }
+        if ans.get("frames_expected") is not None:
+            out["frames_expected"] = int(ans["frames_expected"])  # truncated scan: values has fewer frames
+        return out
 
-    def _drop_roi(self) -> None:
-        self._roi = None
-        self._roi_job_id = None
-        self._roi_pending = None
-        self._roi_series = None
-        self._publish_roi()
+    def _drop_roi(self, reason: str = "scan, reco or grid changed") -> None:
+        """Remove every ROI with its outline and plot window (a programmatic close)."""
+        had = bool(self._rois)
+        gone = list(self._rois)
+        for roi in list(self._rois.values()):
+            self._close_roi_window(roi)
+        self._rois.clear()
+        self._roi_jobs.clear()
+        self._active_roi_id = None
+        self._publish_rois()
+        for roi_id in gone:
+            self._emit_viewer_event("roi_removed", id=roi_id)
+        if had and self._view is not None:
+            try:
+                self._view.set_status(f"All ROIs cleared: {reason}.")
+            except Exception:
+                logger.debug("ROI status update failed", exc_info=True)
 
-    def _publish_roi(self) -> None:
-        """Tell the view which ROI to draw (None clears the overlay)."""
-        roi, view = self._roi, self._view
-        fn = getattr(view, "set_viewer_roi", None)
-        if not callable(fn):
+    def _delete_roi(self, roi_id: str) -> None:
+        roi = self._rois.pop(roi_id, None)
+        if roi is None:
             return
-        try:
-            fn(None if roi is None else (roi["shape"], roi["geometry"], roi["axis"]))
-        except Exception:
-            logger.debug("ROI overlay update failed", exc_info=True)
+        if roi["job_id"] is not None:
+            self._roi_jobs.pop(roi["job_id"], None)
+        self._close_roi_window(roi)
+        if self._active_roi_id == roi_id:
+            self._active_roi_id = next(reversed(self._rois), None) if self._rois else None
+        self._publish_rois()
+        self._emit_viewer_event("roi_removed", id=roi_id)
 
-    def _roi_key(self) -> Optional[tuple]:
-        roi = self._roi
+    def _close_roi_window(self, roi: dict) -> None:
+        win, roi["win"] = roi.get("win"), None
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                logger.debug("ROI window close failed", exc_info=True)
+
+    def _publish_rois(self) -> None:
+        """Tell the view which ROIs to draw and list (an empty list clears both)."""
+        view = self._view
+        st = self.state.viewer
+        shown = (st.x_index, st.y_index, st.z_index)
+        outlines = [
+            (r["id"], r["shape"], r["geometry"], r["axis"], r["colour"], int(shown[r["axis"]]) == r["index"])
+            for r in self._rois.values()
+        ]
+        entries = [(r["id"], r["colour"], r["shape"], int(r["n"]), self._roi_current_mean(r)) for r in self._rois.values()]
+        for name, args in (
+            ("set_viewer_rois", (outlines,)),
+            ("set_viewer_roi_list", (entries, self._active_roi_id)),
+        ):
+            fn = getattr(view, name, None)
+            if not callable(fn):
+                continue
+            try:
+                fn(*args)
+            except Exception:
+                logger.debug("ROI overlay update failed", exc_info=True)
+
+    def _roi_current_mean(self, roi: dict) -> Optional[float]:
+        """Mean of the ROI in the shown frame (4D: from the worker's answer; 3D: from the data), or None."""
+        try:
+            if self._single_frame():
+                st = self.roi_statistics(roi["id"])
+                return None if st is None else st["mean"]
+            ans = roi["series"]
+            if ans is None or ans["key"] != self._roi_key(roi):
+                return None
+            vals = ans["values"]
+            f = int(self.state.viewer.frame_index)
+            if not 0 <= f < len(vals):
+                return None
+            v = float(vals[f])
+            return v if math.isfinite(v) else None
+        except Exception:
+            logger.debug("ROI mean failed", exc_info=True)
+            return None
+
+    def _roi_key(self, roi: Optional[dict] = None) -> Optional[tuple]:
+        roi = self._roi if roi is None else roi
         if roi is None:
             return None
         base = self._timecourse_key((-1, -1, -1))
@@ -1729,16 +2134,18 @@ class ViewerController:
             return None
         return base + ("roi", roi["shape"], roi["geometry"], roi["axis"], roi["index"])
 
-    def _request_roi(self) -> None:
-        roi = self._roi
-        key = self._roi_key()
-        if roi is None or key is None or key == self._roi_pending:
-            return
+    def _request_roi(self, roi: dict) -> None:
+        key = self._roi_key(roi)
+        if key is None or key == roi["pending"] or self._single_frame():
+            return  # single-frame data has no timecourse; its plot window shows statistics
         (path, sid, rid, slicepack, space, subject_type, subject_pose, fx, fy, fz, _i, extra, hook) = key[:13]
-        job_id = f"roitc-{dt.datetime.now().timestamp()}"
-        self._roi_job_id = job_id
-        self._roi_pending = key
-        self._roi_series = None
+        job_id = f"roitc-{roi['id']}-{dt.datetime.now().timestamp()}"
+        if roi["job_id"] is not None:
+            self._roi_jobs.pop(roi["job_id"], None)
+        roi["job_id"] = job_id
+        roi["pending"] = key
+        roi["series"] = None
+        self._roi_jobs[job_id] = roi["id"]
         self._worker.submit(
             TimecourseRequest(
                 job_id=job_id,
@@ -1760,68 +2167,527 @@ class ViewerController:
                 hook_args=dict(self._viewer_hook_args or {}) if hook else None,
             )
         )
-        logger.debug("ROI timecourse request: scan=%s reco=%s %s n=%s", sid, rid, roi["shape"], int(roi["mask"].sum()))
+        logger.debug("ROI timecourse request: scan=%s reco=%s %s %s n=%s", sid, rid, roi["id"], roi["shape"], roi["n"])
 
     def _on_roi_result(self, result: TimecourseResult) -> None:
-        key = self._roi_pending
-        self._roi_job_id = None
-        self._roi_pending = None
+        roi = self._rois.get(self._roi_jobs.pop(result.job_id, ""))
+        if roi is None:
+            return
+        key = roi["pending"]
+        roi["job_id"] = None
+        roi["pending"] = None
         if result.error or result.values is None:
-            self._roi_series = None
+            roi["series"] = None
             msg = f"ROI timecourse failed: {result.error or 'no data'}"
-            if self._timecourse_plot is not None:
-                self._timecourse_plot.set_message(msg)
+            if roi["win"] is not None:
+                roi["win"].set_message(msg)
             if self._view is not None:
                 self._view.set_status(msg)
             return
-        self._roi_series = {
+        roi["series"] = {
             "key": key,
             "values": list(result.values),
+            "sd": list(result.sd_per_frame or []),
             "n_mask": int(result.n_mask),
             "n_per_frame": list(result.n_per_frame or []),
+            "frames_expected": result.frames_expected,
         }
-        self._timecourse_frames = int(result.frames or len(result.values))
-        self._update_timecourse_plot()
+        self._timecourse_frames = int(result.frames_expected or result.frames or len(result.values))
+        self._update_roi_plot(roi)
+        self._publish_rois()  # the list shows the mean of the shown frame
+        self._emit_viewer_event("roi_changed", id=roi["id"])
 
     def _sync_roi(self) -> None:
-        """After a render: keep the ROI only while it still matches what is shown."""
-        roi = self._roi
-        if roi is None:
+        """After a render: keep the ROIs while they match the grid, request stale answers, redraw."""
+        if not self._rois:
             return
         vol = self._viewer_volume
-        axis = roi["axis"]
         if vol is None or np.ndim(vol) < 3:
-            self._drop_roi()
+            self._drop_roi("no image")
             return
-        plane = tuple(int(n) for a, n in enumerate(np.shape(vol)[:3]) if a != axis)
-        shown = int((self.state.viewer.x_index, self.state.viewer.y_index, self.state.viewer.z_index)[axis])
-        if plane != tuple(roi["mask"].shape) or shown != roi["index"]:
-            logger.info("ROI cleared: the shown slice or grid changed.")
-            self._drop_roi()
-            return
-        if self._roi_series is None or self._roi_series["key"] != self._roi_key():
-            self._request_roi()  # e.g. another index of an extra dimension
+        for roi in self._rois.values():
+            axis = roi["axis"]
+            plane = tuple(int(n) for a, n in enumerate(np.shape(vol)[:3]) if a != axis)
+            if plane != tuple(roi["mask"].shape):
+                logger.info("ROIs cleared: the grid changed.")
+                self._drop_roi("grid changed")
+                return
+        for roi in self._rois.values():
+            ans = roi["series"]
+            if ans is None or ans["key"] != self._roi_key(roi):
+                self._request_roi(roi)  # e.g. another index of an extra dimension
+            if roi["win"] is not None:
+                if self._single_frame():
+                    self._update_roi_plot(roi)  # the statistics follow the shown extra indices
+                else:
+                    roi["win"].set_vline(float(self.state.viewer.frame_index))
+        self._publish_rois()
 
-    def _update_roi_plot(self) -> None:
-        plot, roi = self._timecourse_plot, self._roi
-        if plot is None or roi is None:
+    # ----- ROI plot windows -----
+
+    def _single_frame(self) -> bool:
+        """True when the scan has one frame only (no timecourse to plot)."""
+        vol = self._viewer_volume
+        if vol is None:
+            return False
+        data_has_frames = np.ndim(vol) >= 4 and int(np.shape(vol)[3]) > 1
+        return not data_has_frames and int(self._viewer_frames) <= 1
+
+    @staticmethod
+    def _roi_title(roi: dict) -> str:
+        return f"{roi['id']} - {roi['shape']} - {'xyz'[roi['axis']]}={roi['index']} - {roi['n']} voxels"
+
+    def plot_roi(self, roi_id: Optional[str] = None) -> bool:
+        """Open (or raise) the plot window of a ROI, the active one by default (provisional API).
+
+        The window is a Toplevel transient to the main window, lifted and focused. 4D data show the ROI
+        mean timecourse; single-frame data show the statistics. Returns False when there is no ROI or
+        no window can be made (no display). Closing the window by the user deletes the ROI.
+        """
+        roi = self._rois.get(roi_id) if roi_id is not None else self._roi
+        if roi is None:
+            if self._view is not None:
+                self._view.set_status("No ROI to plot.")
+            return False
+        win = self._ensure_roi_window(roi)
+        if win is None:
+            return False
+        self._update_roi_plot(roi)
+        try:
+            win.raise_and_focus()
+        except Exception:
+            logger.debug("ROI window focus failed", exc_info=True)
+        return True
+
+    def roi_csv(self, roi_id: Optional[str] = None) -> Optional[str]:
+        """CSV text of a ROI timecourse (header lines, then frame, mean, sd, sem, n), or None without an answer."""
+        from brkraw_viewer.core.roi import roi_csv_text
+
+        roi = self._rois.get(roi_id) if roi_id is not None else self._roi
+        if roi is None:
+            return None
+        ans = self._roi_answer(roi)
+        if ans is None or len(ans["sd"]) != len(ans["values"]):
+            return None
+        ds = self.state.dataset
+        return roi_csv_text(
+            roi_id=roi["id"],
+            shape=roi["shape"],
+            axis="xyz"[roi["axis"]],
+            index=int(roi["index"]),
+            n_voxels=int(ans["n_mask"]),
+            scan=ds.selected_scan_id,
+            reco=ds.selected_reco_id,
+            mean=ans["values"],
+            sd=ans["sd"],
+            n=ans["n_per_frame"],
+            frames_expected=ans.get("frames_expected"),
+        )
+
+    def export_roi_csv(self, roi_id: Optional[str] = None, path: Optional[str] = None) -> bool:
+        """Write a ROI's CSV to ``path`` (asks with a save dialog when None). Returns True when written."""
+        roi = self._rois.get(roi_id) if roi_id is not None else self._roi
+        text = self.roi_csv(roi["id"] if roi else None)
+        if roi is None or text is None:
+            if self._view is not None:
+                self._view.set_status("No ROI timecourse to export.")
+            return False
+        if path is None:
+            try:
+                from tkinter import filedialog
+
+                parent = roi["win"].top if roi["win"] is not None else None
+                path = filedialog.asksaveasfilename(
+                    parent=parent,
+                    title="Export ROI timecourse",
+                    defaultextension=".csv",
+                    initialfile=f"{roi['id']}_timecourse.csv",
+                    filetypes=[("CSV", "*.csv")],
+                )
+            except Exception:
+                logger.debug("save dialog failed", exc_info=True)
+                path = None
+            if not path:
+                return False
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        except OSError as exc:
+            if self._view is not None:
+                self._view.set_status(f"ROI export failed: {exc}")
+            return False
+        if self._view is not None:
+            self._view.set_status(f"Exported {roi['id']} to {path}")
+        return True
+
+    def on_viewer_roi_plot(self) -> None:
+        self.plot_roi()
+
+    def on_viewer_roi_select(self, roi_id: str) -> None:
+        if roi_id in self._rois:
+            self._active_roi_id = roi_id
+            self._publish_rois()
+
+    def on_viewer_roi_delete(self, roi_id: str) -> None:
+        self._delete_roi(roi_id)
+
+    def on_viewer_roi_colour(self, roi_id: str, colour: str) -> None:
+        self.set_roi_colour(roi_id, colour)
+
+    def set_roi_colour(self, roi_id: str, colour: str) -> None:
+        """Give a ROI another colour (outline, list swatch and plot line at once); ``colour`` is ``#rrggbb``."""
+        roi = self._rois.get(roi_id)
+        if roi is None:
+            raise ValueError(f"No ROI {roi_id!r}.")
+        text = str(colour).strip().lower()
+        if not re.fullmatch(r"#[0-9a-f]{6}", text):
+            raise ValueError(f"colour: got {colour!r}, expected '#rrggbb'")
+        roi["colour"] = text
+        win = roi["win"]
+        if win is not None:
+            win.colour = text
+            self._update_roi_plot(roi)
+        self._publish_rois()
+        self._render_viewer_views()
+        self._emit_viewer_event("roi_changed", id=roi_id)
+
+    def _ensure_roi_window(self, roi: dict):
+        win = roi["win"]
+        if win is not None and win.exists():
+            return win
+        try:
+            from brkraw_viewer.ui.windows.roi_plot import RoiPlotWindow
+        except Exception:
+            return None
+        parent = self._view.winfo_toplevel() if self._view is not None else None
+        if parent is None:
+            return None
+        roi_id = roi["id"]
+        win = RoiPlotWindow(
+            cast(Any, parent),
+            title=self._roi_title(roi),
+            colour=roi["colour"],
+            on_close=lambda: self._delete_roi(roi_id),  # a user close deletes the ROI (D8)
+            on_click=self._on_timecourse_click,
+            on_export=lambda: self.export_roi_csv(roi_id),
+            on_capture=lambda plot: self._capture_plot(plot, f"roi-{roi_id}", "ROI Capture"),
+        )
+        roi["win"] = win
+        _center_window(win.top, parent)
+        return win
+
+    def _roi_frame_values(self, roi: dict) -> Optional[np.ndarray]:
+        """The ROI's voxel values of the frame main holds (single-frame data), or None."""
+        vol = self._viewer_volume
+        if vol is None or np.ndim(vol) < 3:
+            return None
+        data = np.asarray(vol)
+        st = self.state.viewer
+        slicer: list[slice | int] = [slice(None)] * 3
+        if data.ndim >= 4:
+            slicer.append(min(max(int(st.frame_index), 0), int(data.shape[3]) - 1))
+        extra = st.extra_indices or []
+        for i in range(4, data.ndim):
+            idx = extra[i - 4] if (i - 4) < len(extra) else 0
+            slicer.append(min(max(int(idx), 0), int(data.shape[i]) - 1))
+        sub = np.asarray(data[tuple(slicer)])
+        if sub.ndim != 3 or not 0 <= roi["index"] < sub.shape[roi["axis"]]:
+            return None
+        plane = np.take(sub, roi["index"], axis=roi["axis"])
+        if plane.shape != tuple(roi["mask"].shape):
+            return None
+        return plane[roi["mask"]]
+
+    def roi_statistics(self, roi_id: Optional[str] = None) -> Optional[dict]:
+        """n_voxels, n_finite, mean, sd, min, max of a ROI in the shown frame (single-frame data)."""
+        from brkraw_viewer.core.roi import frame_stats
+
+        roi = self._rois.get(roi_id) if roi_id is not None else self._roi
+        if roi is None:
+            return None
+        vals = self._roi_frame_values(roi)
+        return None if vals is None else frame_stats(vals)
+
+    def _update_roi_plot(self, roi: dict) -> None:
+        win = roi.get("win")
+        if win is None:
             return
-        ans = self._roi_series
-        if ans is None or ans["key"] != self._roi_key():
-            plot.set_message("Loading ROI timecourse...")
+        if self._viewer_volume is None:
+            win.set_message("No data")
             return
+        if self._single_frame():
+            st = self.roi_statistics(roi["id"])
+            if st is None:
+                win.set_message("No data")
+                return
+
+            def fmt(v):
+                return "-" if v is None else f"{v:.6g}"
+
+            win.set_stats(
+                "Single-frame data: statistics of the ROI voxels\n\n"
+                f"n voxels: {st['n_voxels']}\n"
+                f"n finite: {st['n_finite']}\n"
+                f"mean: {fmt(st['mean'])}\n"
+                f"SD: {fmt(st['sd'])}\n"
+                f"min: {fmt(st['min'])}\n"
+                f"max: {fmt(st['max'])}"
+            )
+            return
+        ans = roi["series"]
+        if ans is None or ans["key"] != self._roi_key(roi):
+            win.set_message("Loading ROI timecourse...")
+            return
+        from brkraw_viewer.core.roi import format_series_statistics, series_statistics
+
         y = np.asarray(ans["values"], dtype=float)
-        label = f"ROI mean ({roi['shape']}, {int(ans['n_mask'])} voxels)"
+        sd = np.asarray(ans.get("sd") or [], dtype=float)
+        from brkraw_viewer.core.roi import sem_band
+
+        band = sem_band(y, sd, ans['n_per_frame']) if len(ans['n_per_frame']) == y.size else None
         # Duck-typed meta (title/x_label/y_label, same fields as the UI PlotMeta)
         # so this controller path never imports Tk.
-        meta = SimpleNamespace(title=label, x_label="Frame", y_label="")
-        plot.set_lines(
+        meta = SimpleNamespace(title=self._roi_title(roi), x_label="Frame", y_label="")
+        expected = ans.get("frames_expected")
+        lost_args: dict = {}
+        if expected is not None and int(expected) > y.size:
+            # truncated scan: the x axis keeps every frame, the data stop at the last acquired one
+            lost_args = {"xlim": (0.0, float(int(expected) - 1)), "lost": (float(y.size), float(int(expected) - 1))}
+        win.set_lines(
             x=list(range(len(y))),
             ys=cast("Sequence[Sequence[float]]", [y]),
             meta=cast("Any", meta),
             y_fmt=lambda v: f"{v:.1E}",
+            band=cast("Any", band),
+            **lost_args,
         )
-        plot.set_vline(float(self.state.viewer.frame_index))
+        panel = getattr(win, "set_panel", None)
+        if callable(panel):
+            panel(
+                format_series_statistics(
+                    series_statistics(y, sd, ans["n_per_frame"], ans["n_mask"], frames_expected=expected)
+                )
+            )
+        win.set_vline(float(self.state.viewer.frame_index))
+
+    # ----- drawing-mode label plot (Section F) -----
+
+    _LABEL_DEBOUNCE_MS = 250
+
+    def on_viewer_tool_mode(self, mode: str) -> None:
+        """The ROI tool box changed mode. Turning painting on (Segment tool) closes every Selection plot window.
+
+        The close is programmatic: the ROIs and their outlines stay (only a user close deletes a ROI).
+        """
+        if mode == "drawing":
+            for roi in self._rois.values():
+                self._close_roi_window(roi)
+
+    def label_window(self):
+        """The open label plot window, or None (provisional API)."""
+        win = self._label_win
+        return win if win is not None and win.exists() else None
+
+    def plot_labels(self) -> bool:
+        """Open (or raise) the label plot window of the active label layer (provisional API).
+
+        One window, transient to the main window, lifted and focused. Returns False when there is no
+        editable label layer or no window can be made (no display).
+        """
+        if self._paint_target() is None:
+            if self._view is not None:
+                self._view.set_status("No editable label layer to plot.")
+            return False
+        win = self._ensure_label_window()
+        if win is None:
+            return False
+        self._update_label_plot()
+        try:
+            win.raise_and_focus()
+        except Exception:
+            logger.debug("label window focus failed", exc_info=True)
+        return True
+
+    def on_viewer_label_plot(self) -> None:
+        self.plot_labels()
+
+    def _ensure_label_window(self):
+        win = self.label_window()
+        if win is not None:
+            return win
+        try:
+            from brkraw_viewer.ui.windows.label_plot import LabelPlotWindow
+        except Exception:
+            return None
+        parent = self._view.winfo_toplevel() if self._view is not None else None
+        if parent is None:
+            return None
+        target = self._paint_target()
+        name = target[0].name if target is not None else "labels"
+        win = LabelPlotWindow(
+            cast(Any, parent),
+            title=f"Labels - {name}",
+            on_close=self._close_label_window,  # closing only closes: labels are never erased (F9)
+            on_export=self.export_labels_csv,
+            on_capture=lambda plot, tag: self._capture_plot(plot, tag, "Label Capture"),
+        )
+        self._label_win = win
+        _center_window(win.top, parent)
+        return win
+
+    def _close_label_window(self) -> None:
+        win, self._label_win = self._label_win, None
+        self._cancel_label_refresh()
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                logger.debug("label window close failed", exc_info=True)
+
+    def _cancel_label_refresh(self) -> None:
+        after_id, self._label_after_id = self._label_after_id, None
+        if after_id is not None and self._view is not None:
+            try:
+                self._view.after_cancel(after_id)
+            except Exception:
+                pass
+
+    def _schedule_label_plot(self) -> None:
+        """Refresh the open label window shortly after a stroke ended (debounced)."""
+        if self.label_window() is None:
+            return
+        self._cancel_label_refresh()
+        after = getattr(self._view, "after", None)
+        if after is None:
+            self._update_label_plot()
+            return
+        self._label_after_id = after(self._LABEL_DEBOUNCE_MS, self._flush_label_plot)
+
+    def _flush_label_plot(self) -> None:
+        self._label_after_id = None
+        self._update_label_plot()
+
+    def _label_source(self) -> tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[str]]:
+        """(data 3-D or 4-D, labels, message): the shown data and the active label layer's array."""
+        target = self._paint_target()
+        if target is None:
+            return None, None, "No editable label layer selected."
+        vol = self._viewer_volume
+        if vol is None:
+            return None, None, "No data"
+        data = np.asarray(vol)
+        extra = self.state.viewer.extra_indices or []
+        for i in range(data.ndim - 1, 3, -1):  # reduce extra dimensions to the shown indices
+            idx = extra[i - 4] if (i - 4) < len(extra) else 0
+            data = np.take(data, min(max(int(idx), 0), int(data.shape[i]) - 1), axis=i)
+        labels = target[1]
+        if data.ndim < 3 or labels.shape != data.shape[:3]:
+            return None, None, "The label layer grid differs from the data grid."
+        if data.ndim == 4 and data.shape[3] == 1:
+            data = data[..., 0]
+        if data.ndim == 3 and not self._single_frame():
+            return None, None, _LOADING_FULL
+        return data, labels, None
+
+    def _update_label_plot(self) -> None:
+        win = self.label_window()
+        if win is None:
+            return
+        from brkraw_viewer.core.labelstats import label_series
+        from brkraw_viewer.core.roi import frame_stats, series_statistics
+
+        data, labels, msg = self._label_source()
+        if data is None or labels is None:
+            self._label_series = {}
+            win.set_message(msg or "No data")
+            if msg == _LOADING_FULL and not self._label_full_requested:
+                self._label_full_requested = True  # one request; the result refreshes the window
+                self._request_full_viewer_volume()
+            return
+        single = data.ndim == 3
+        series = label_series(data, labels)
+        self._label_series = series
+        target = self._paint_target()
+        colours = self._label_colors(target[0], labels) if target is not None else {}
+        names = self._layer_label_names.get(target[0].id, {}) if target is not None else {}
+        entries = []
+        for value, s in series.items():
+            rgb = colours.get(value, labeltable.palette_color(value))
+            n_vox = int(s["n_voxels"][0])
+            if single:
+                stats = frame_stats(data[labels == value])
+                stats["tsnr"] = None
+            else:
+                stats = series_statistics(s["mean"], s["sd"], s["n"], n_vox)
+            entries.append(
+                {
+                    "value": value,
+                    "name": names.get(value, ""),
+                    "colour": "#%02x%02x%02x" % tuple(int(c) for c in rgb),
+                    "n_voxels": n_vox,
+                    "mean": s["mean"],
+                    "sd": s["sd"],
+                    "sem": s["sem"],
+                    "stats": stats,
+                }
+            )
+        x = list(range(int(data.shape[3]))) if not single else [0]
+        win.set_data(entries, x, single_frame=single)
+
+    def labels_csv(self) -> Optional[str]:
+        """CSV text of the visible labels of the open window (frame, then mean/sd/n per label), or None."""
+        from brkraw_viewer.core.labelstats import labels_csv_text
+
+        win = self.label_window()
+        if win is None or not self._label_series:
+            return None
+        values = [v for v in win.visible_values() if v in self._label_series]
+        if not values:
+            return None
+        target = self._paint_target()
+        return labels_csv_text(
+            layer=target[0].name if target is not None else "",
+            scan=self.state.dataset.selected_scan_id,
+            reco=self.state.dataset.selected_reco_id,
+            values=values,
+            series=self._label_series,
+            names=self._layer_label_names.get(target[0].id, {}) if target is not None else {},
+        )
+
+    def export_labels_csv(self, path: Optional[str] = None) -> bool:
+        """Write the visible labels' CSV to ``path`` (asks with a save dialog when None)."""
+        text = self.labels_csv()
+        if text is None:
+            if self._view is not None:
+                self._view.set_status("No label timecourse to export.")
+            return False
+        if path is None:
+            try:
+                from tkinter import filedialog
+
+                win = self.label_window()
+                path = filedialog.asksaveasfilename(
+                    parent=win.top if win is not None else None,
+                    title="Export label timecourses",
+                    defaultextension=".csv",
+                    initialfile="labels_timecourse.csv",
+                    filetypes=[("CSV", "*.csv")],
+                )
+            except Exception:
+                logger.debug("save dialog failed", exc_info=True)
+                path = None
+            if not path:
+                return False
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        except OSError as exc:
+            if self._view is not None:
+                self._view.set_status(f"Label export failed: {exc}")
+            return False
+        if self._view is not None:
+            self._view.set_status(f"Exported labels to {path}")
+        return True
 
     def _request_full_viewer_volume(self) -> None:
         if self.state.dataset.path is None:
@@ -1885,12 +2751,16 @@ class ViewerController:
             )
 
     def _clear_timecourse(self) -> None:
-        """Forget the last timecourse answer and any pending request (nothing on disk)."""
+        """Forget the last timecourse answer and any pending request (nothing on disk); drop the ROIs."""
+        self._reset_voxel_timecourse()
+        self._drop_roi()
+        self._close_label_window()
+
+    def _reset_voxel_timecourse(self) -> None:
         self._timecourse_job_id = None
         self._timecourse_pending = None
         self._timecourse_series = None
         self._timecourse_frames = 0
-        self._drop_roi()
 
     def _clear_frame_cache(self) -> None:
         self._frame_cache.clear()
@@ -1934,6 +2804,7 @@ class ViewerController:
         self._viewer_raw_affine = entry.get("affine")
         self._viewer_shape = entry.get("shape")
         self._viewer_frames = entry.get("frames", self._viewer_frames)
+        self._frames_available = entry.get("frames_available", self._frames_available)
         self._viewer_slicepacks = entry.get("slicepacks", self._viewer_slicepacks)
         self._viewer_res = entry.get("res", self._viewer_res)
         self._update_viewer_indices_from_shape()
@@ -2210,6 +3081,8 @@ class ViewerController:
         reco_entries = self.dataset.reco_entries(int(scan_id))
         if reco_entries:
             self.action_select_reco(reco_entries[0][0])
+        else:
+            self._emit_viewer_event("scan_changed", scan_id=int(scan_id), reco_id=None)
 
     def action_select_reco(self, reco_id: int) -> None:
         logger.debug("Select reco: %s", reco_id)
@@ -2228,6 +3101,7 @@ class ViewerController:
         self._update_subject_summary()
         self._refresh_convert_layout()
         self._request_viewer_volume()
+        self._emit_viewer_event("scan_changed", scan_id=self.state.dataset.selected_scan_id, reco_id=int(reco_id))
 
     # ----- MainWindow callback handlers -----
 
@@ -2421,6 +3295,7 @@ class ViewerController:
 
     def on_viewer_axis_change(self, axis: str, value: int) -> None:
         st = self.state.viewer
+        before = (st.x_index, st.y_index, st.z_index)
         if axis == "x":
             st.x_index = int(value)
         elif axis == "y":
@@ -2428,18 +3303,39 @@ class ViewerController:
         elif axis == "z":
             st.z_index = int(value)
         self._render_viewer_views()
+        self._emit_crosshair(before)
+
+    def _emit_crosshair(self, before: tuple) -> None:
+        st = self.state.viewer
+        now = (st.x_index, st.y_index, st.z_index)
+        if now != before:
+            self._emit_viewer_event("crosshair_changed", x=now[0], y=now[1], z=now[2])
 
     def on_viewer_frame_change(self, value: int) -> None:
+        before_frame = self.state.viewer.frame_index
         self.state.viewer.frame_index = int(value)
+        if self.state.viewer.frame_index != before_frame:
+            self._emit_viewer_event("frame_changed", frame=self.state.viewer.frame_index)
         if self._timecourse_plot is not None:
             try:
                 self._timecourse_plot.set_vline(float(self.state.viewer.frame_index))
             except Exception:
                 pass
+        for roi in self._rois.values():
+            if roi["win"] is not None and not self._single_frame():
+                try:
+                    roi["win"].set_vline(float(self.state.viewer.frame_index))
+                except Exception:
+                    pass
+        if self._rois:
+            self._publish_rois()  # the list shows the mean of the shown frame
         # The same for a converter hook: the worker holds every frame of its result and
         # main shows the frame it was sent.
         if self._viewer_hook_enabled and self.state.viewer.rgb_mode and self._viewer_frames == 3:
             self._render_viewer_views()  # colour: main has the 3 channels, no frame to ask for
+            return
+        if self._is_lost_frame():
+            self._show_lost_frame()  # nothing to read: the scan never acquired it
             return
         if self._apply_cached_frame(self.state.viewer.frame_index):
             return
@@ -2550,18 +3446,20 @@ class ViewerController:
 
     def on_viewer_jump(self, x: int, y: int, z: int) -> None:
         st = self.state.viewer
+        before = (st.x_index, st.y_index, st.z_index)
         st.x_index = int(x)
         st.y_index = int(y)
         st.z_index = int(z)
         self._render_viewer_views()
+        self._emit_crosshair(before)
 
     def on_viewer_roi_set(self, shape: str, geometry: Sequence[float], axis: int) -> None:
-        """A ROI drag ended on the Viewer tab: set it on the shown slice of ``axis``."""
+        """A ROI drag ended on the Viewer tab: add a ROI on the shown slice of ``axis``."""
         try:
             self.set_roi(shape, geometry, axis=int(axis))
         except ValueError as exc:
             logger.info("ROI not set: %s", exc)
-            self._publish_roi()
+            self._publish_rois()
 
     def on_viewer_roi_clear(self) -> None:
         self.clear_roi()
@@ -2704,7 +3602,7 @@ class ViewerController:
                 pass
             self._timecourse_window = None
             self._timecourse_plot = None
-            self._clear_timecourse()
+            self._reset_voxel_timecourse()  # the ROIs and their windows stay
 
         win.protocol("WM_DELETE_WINDOW", _on_close)
         return win
@@ -2758,16 +3656,49 @@ class ViewerController:
             if self._view is not None:
                 self._view.set_status("Timecourse capture failed.")
 
+    def _capture_plot(self, plot, tag: str, dialog_title: str) -> bool:
+        """Save a plot window's canvas (band, y range and statistics as shown) like the timecourse capture."""
+        if self.state.dataset.path is None:
+            if self._view is not None:
+                self._view.set_status("No dataset open.")
+            return False
+        sid = self.state.dataset.selected_scan_id
+        rid = self.state.dataset.selected_reco_id
+        if sid is None or rid is None:
+            if self._view is not None:
+                self._view.set_status("Select scan/reco first.")
+            return False
+        output_dir = self._convert_output_dir or Path.cwd()
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        prefix = self._capture_output_prefix(scan_id=int(sid), reco_id=int(rid))
+        x = int(self.state.viewer.x_index)
+        y = int(self.state.viewer.y_index)
+        z = int(self.state.viewer.z_index)
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "-", str(tag)).strip("-") or "plot"
+        path = _capture_output_path(output_dir, prefix, x=x, y=y, z=z, plane=safe)
+        try:
+            from tkinter import messagebox
+
+            ok = messagebox.askyesno(dialog_title, f"Save capture to:\n{path}")
+        except Exception:
+            ok = True
+        if not ok:
+            return False
+        if not plot.capture_to_file(str(path)):
+            if self._view is not None:
+                self._view.set_status(f"{dialog_title} failed.")
+            return False
+        return True
+
     def _update_timecourse_plot(self, *, indices: Optional[tuple[int, int, int]] = None) -> None:
         if self._timecourse_plot is None or self._timecourse_window is None:
             return
         vol = self._viewer_volume
         if vol is None:
             self._timecourse_plot.set_message("No data")
-            return
-        if self._roi is not None:
-            # the ROI path is Tk-free: it runs before the UI plotter import below
-            self._update_roi_plot()
             return
         try:
             from brkraw_viewer.ui.components.plotter import PlotMeta
@@ -2810,11 +3741,17 @@ class ViewerController:
             y = y.reshape(-1)
         x = list(range(len(y)))
         meta = PlotMeta(title="Voxel timecourse", x_label="Frame", y_label="") if PlotMeta else None
+        lost_args: dict = {}
+        total = int(self._viewer_frames)
+        if self._frames_available is not None and len(y) < total:
+            # truncated scan: the x axis keeps every frame, the data stop at the last acquired one
+            lost_args = {"xlim": (0.0, float(total - 1)), "lost": (float(len(y)), float(total - 1))}
         self._timecourse_plot.set_lines(
             x=x,
             ys=cast("Sequence[Sequence[float]]", [y]),
             meta=meta,
             y_fmt=lambda v: f"{v:.1E}",
+            **lost_args,
         )
         self._timecourse_plot.set_vline(float(self.state.viewer.frame_index))
 
@@ -3288,10 +4225,8 @@ class ViewerController:
             return np.asarray(raw)
 
 
-_LABEL_PALETTE: tuple[tuple[int, int, int], ...] = (
-    (230, 25, 75), (60, 180, 75), (255, 225, 25), (0, 130, 200), (245, 130, 48), (145, 30, 180),
-    (70, 240, 240), (240, 50, 230), (210, 245, 60), (250, 190, 212), (0, 128, 128), (170, 110, 40),
-)
+_LABEL_PALETTE = labeltable.PALETTE
+_LOADING_FULL = "Loading full volume..."
 
 
 def _lut(name: str) -> np.ndarray:

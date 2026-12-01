@@ -7,15 +7,17 @@ display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.md).
 - the box sits in the side panel between Orientation and Hook; the axis bar above the views has no
   ROI or Paint boxes;
 - the modes Crosshair (default), Selection and Drawing; the shape row shows only in Selection;
-- Selection sets a square and a circle ROI and returns to Crosshair, the ROI stays;
+- Selection is sticky: each drag adds a ROI (R1, R2, ...), the mode stays until another mode or Esc;
 - Drawing: the left button paints, the right button erases (voxel values asserted);
 - the colour button of the painted label: callback, new colour, Cancel, bad rgb;
-- leaving Drawing ends a stroke, leaving Selection clears a drag;
+- leaving Drawing ends a stroke, leaving Selection drops a drag (the ROIs stay);
 """
 
 from __future__ import annotations
 
-from tkinter import colorchooser, ttk
+from tkinter import ttk
+
+from brkraw_viewer.ui.components import colour_picker
 
 import numpy as np
 import pytest
@@ -40,7 +42,7 @@ def test_box_sits_between_orientation_and_hook(gui):
     gui.root.update()
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
     sections = tab.top.sections
-    assert list(sections) == ["Orientation", "ROI tool", "Hook", "Value", "Control", "Layers"]
+    assert list(sections) == ["Orientation", "ROI tool", "Segment tool", "Hook", "Control"]  # Layers is pinned below
     box = tab.top.tool_box
     assert box.master is sections["ROI tool"].body
     assert box.winfo_ismapped()
@@ -60,8 +62,8 @@ def test_axis_bar_has_no_roi_or_paint_boxes(gui):
 
 def test_three_modes_and_the_default(gui):
     box = gui.box
-    assert [str(box._mode_radios[m].cget("text")) for m in ("crosshair", "selection", "drawing")] == [
-        "Crosshair", "Selection", "Drawing"]
+    assert str(box.selection_check.cget("text")) == "Selection" and not box.selection_var.get()
+    assert not hasattr(box, "_mode_radios")
     assert box.mode == "crosshair" and box.shape == "square"
     assert gui.right._roi_tool_var.get() == "off" and gui.right._roi_drag.tool == "off"
     assert not gui.paint.active
@@ -72,48 +74,50 @@ def test_three_modes_and_the_default(gui):
     gui.release(row, col)
     assert gui.idx()[:2] == (col, row)  # Crosshair: a click moves the crosshair
 
-    box._mode_radios["selection"].invoke()
+    box.selection_check.invoke()
     gui.root.update()
     assert box.mode == "selection" and box.shape_row.winfo_ismapped()
     assert gui.right._roi_drag.tool == "square" and gui.right._roi_tool_var.get() == "square"
-    box._mode_radios["crosshair"].invoke()
+    box.selection_check.invoke()
     gui.root.update()
     assert not box.shape_row.winfo_ismapped() and gui.right._roi_drag.tool == "off"
 
 
 def test_drawing_radio_needs_an_editable_label_layer(gui):
-    assert str(gui.box._mode_radios["drawing"].cget("state")) == "disabled"
+    assert str(gui.box.segment.paint_check.cget("state")) == "disabled"
     _new_layer(gui)
-    assert str(gui.box._mode_radios["drawing"].cget("state")) == "normal"
+    assert str(gui.box.segment.paint_check.cget("state")) == "normal"
 
 
-def test_selection_sets_square_and_circle_roi_and_returns_to_crosshair(gui):
+def test_selection_is_sticky_and_each_drag_adds_a_roi(gui):
     ctrl, box = gui.ctrl, gui.box
     before = gui.idx()
     for shape, kind in (("square", "rect"), ("circle", "ellipse")):
-        box._mode_radios["selection"].invoke()
-        box._shape_radios[shape].invoke()
-        gui.root.update()
+        gui.roi(shape)  # Selection stays on between the two drags
         gui.stroke((5, 4), (12, 14))
         assert ctrl._roi is not None and ctrl._roi["shape"] == kind and ctrl._roi["axis"] == 2
+        assert ctrl._roi["id"] == f"R{len(ctrl.rois())}"
         ref = RoiDrag()
         ref.set_tool(shape)
         ref.press("xy", 5, 4)
         _axis, _shape, geometry = ref.release("xy", 12, 14)
         assert ctrl._roi["geometry"] == tuple(geometry)  # same path as the former tools
-        assert box.mode == "crosshair"  # one shot
-        assert gui.right._roi_drag.tool == "off"
+        assert box.mode == "selection"  # sticky
+        assert gui.right._roi_drag.tool == shape
         assert gui.views["xy"]._shape_data is not None  # the ROI stays shown
     assert gui.idx() == before  # selecting never moved the crosshair
-    gui.key("<Escape>")
-    assert ctrl._roi is None and gui.views["xy"]._shape_data is None
+    assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"]
+    assert len(gui.views["xy"].roi_outlines()) == 2
+    gui.key("<Escape>")  # Esc ends Selection; the ROIs stay
+    assert box.mode == "crosshair" and len(ctrl.rois()) == 2
+    assert len(gui.views["xy"].roi_outlines()) == 2
 
 
 def test_drawing_left_drag_paints_and_right_drag_erases(gui):
     ctrl = gui.ctrl
     lid, data = _new_layer(gui)
     gui.paint.brush_var.set(1)
-    gui.box._mode_radios["drawing"].invoke()
+    gui.box.segment.paint_check.invoke()
     gui.root.update()
     assert gui.box.mode == "drawing" and gui.paint.active
     assert gui.right._roi_drag.tool == "off"
@@ -140,7 +144,7 @@ def test_drawing_left_drag_paints_and_right_drag_erases(gui):
 def test_a_stroke_of_one_button_ignores_the_other_button(gui):
     lid, data = _new_layer(gui)
     gui.paint.brush_var.set(1)
-    gui.box._mode_radios["drawing"].invoke()
+    gui.box.segment.paint_check.invoke()
     z = gui.idx()[2]
     gui.btn = 1
     gui.press(5, 4)
@@ -166,11 +170,11 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
 
     seen = []
 
-    def fake(**kw):
+    def fake(*a, **kw):
         seen.append(kw)
-        return ((10, 200, 30), "#0ac81e")
+        return (10, 200, 30)
 
-    monkeypatch.setattr(colorchooser, "askcolor", fake)
+    monkeypatch.setattr(colour_picker, "ask_colour", fake)
     paint.color_button.invoke()
     gui.root.update()
     assert len(seen) == 1
@@ -179,7 +183,7 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
     assert str(paint.color_button.cget("bg")) == "#0ac81e"
 
     gui.paint.brush_var.set(1)  # the colour survives painting
-    gui.box._mode_radios["drawing"].invoke()
+    gui.box.segment.paint_check.invoke()
     gui.btn = 1
     gui.press(5, 4)
     gui.release(5, 4)
@@ -190,7 +194,7 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
     rgb = np.asarray(planes["xy"][0][0])
     assert tuple(int(round(float(c))) for c in rgb[5, 4][:3]) == (10, 200, 30)  # drawn in the chosen colour
 
-    monkeypatch.setattr(colorchooser, "askcolor", lambda **kw: (None, None))  # Cancel
+    monkeypatch.setattr(colour_picker, "ask_colour", lambda *a, **kw: None)  # Cancel
     paint.color_button.invoke()
     gui.root.update()
     assert ctrl.viewer_paint_color() == (10, 200, 30)
@@ -212,20 +216,78 @@ def test_leaving_drawing_ends_a_stroke_and_leaving_selection_clears_a_drag(gui):
     ctrl, box = gui.ctrl, gui.box
     _lid, data = _new_layer(gui)
     gui.paint.brush_var.set(1)
-    box._mode_radios["drawing"].invoke()
+    box.segment.paint_check.invoke()
     gui.btn = 1
     gui.press(10, 10)
     assert ctrl._paint_stroke is not None
-    box._mode_radios["crosshair"].invoke()
+    box.segment.paint_check.invoke()  # painting off
     gui.root.update()
     assert ctrl._paint_stroke is None and not gui.paint.active
     assert not data.any()  # switching tools drops the stroke in progress
 
-    box._mode_radios["selection"].invoke()
+    box.selection_check.invoke()
     gui.press(5, 4)
     gui.motion(9, 9)
     assert gui.right._roi_drag.dragging
-    box._mode_radios["drawing"].invoke()
+    box.segment.paint_check.invoke()
     gui.root.update()
     assert not gui.right._roi_drag.dragging and ctrl._roi is None
     assert gui.right._roi_drag.tool == "off" and box.mode == "drawing"
+
+
+def test_segment_tool_is_its_own_foldable_section(gui):
+    box = gui.box
+    sections = gui.win.tabs.get_tab("Viewer")._tab_instance.top.sections
+    assert "ROI tool" in sections and "Segment tool" in sections
+    seg = sections["Segment tool"]
+    assert box.segment.master is seg.body and not seg.expanded  # folded by default
+    seg.toggle()
+    assert seg.expanded
+    roi_widgets = {str(w) for w in _walk(box)}
+    assert str(box.segment) not in roi_widgets  # the paint widgets are not inside the ROI tool box
+    assert str(box.segment.paint_check.cget("text")).startswith("Paint")
+    assert str(box.segment.plot_button.cget("text")) == "Plot"
+    texts = {str(w.cget("text")) for w in _walk(box) if isinstance(w, ttk.Radiobutton)}
+    assert texts == {"Square", "Circle"}  # the shapes; Selection is a toggle and there is no Drawing mode here
+    assert isinstance(box.selection_check, ttk.Checkbutton)
+
+
+def test_painting_and_selection_are_mutually_exclusive(gui):
+    box = gui.box
+    _new_layer(gui)
+    box.selection_check.invoke()
+    gui.root.update()
+    assert box.mode == "selection" and not box.segment.painting
+    box.segment.paint_check.invoke()  # painting on leaves Selection; the ROI tool shows Crosshair
+    gui.root.update()
+    assert box.mode == "drawing" and box.mode_var.get() == "crosshair" and gui.paint.active
+    assert not box.shape_row.winfo_ismapped()
+    box.selection_check.invoke()  # Selection turns painting off
+    gui.root.update()
+    assert box.mode == "selection" and not box.segment.painting and not gui.paint.active
+
+
+def test_roi_list_is_always_shown_with_a_fixed_height(gui):
+    box = gui.box
+    gui.root.update()
+    assert box.roi_frame.winfo_ismapped() and box.empty_label.winfo_ismapped()
+    assert str(box.empty_label.cget("text")) and box.roi_rows() == []
+    height = box.roi_frame.winfo_height()
+    box.selection_check.invoke()
+    gui.root.update()
+    gui.stroke((5, 4), (12, 14))
+    gui.root.update()
+    assert len(box.roi_rows()) == 1 and not box.empty_label.winfo_ismapped()
+    assert box.roi_frame.winfo_height() == height
+
+
+def test_escape_and_toggle_off_return_to_navigation(gui):
+    box = gui.box
+    box.selection_check.invoke()
+    assert box.mode == "selection" and box.selection_var.get()
+    gui.right._on_roi_escape()
+    gui.root.update()
+    assert box.mode == "crosshair" and not box.selection_var.get()
+    box.selection_check.invoke()
+    box.selection_check.invoke()
+    assert box.mode == "crosshair" and gui.right._roi_drag.tool == "off"

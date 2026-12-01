@@ -9,8 +9,6 @@ dataset or display is a failure. Run through scratch/checks/gui-test.sh (Xvfb, B
 
 from __future__ import annotations
 
-import os
-import sys
 import threading
 import time
 import tkinter as tk
@@ -42,14 +40,9 @@ pytestmark = pytest.mark.realdata
 
 
 @pytest.fixture(scope="module")
-def real(tmp_path_factory):
+def real(tmp_path_factory, gui_gate_strict):
     study = _dataset_path()
     nrep = _repetitions(study)
-    if not (sys.platform.startswith("win") or sys.platform == "darwin"):
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            pytest.fail("No display available for Tk (run through scratch/checks/gui-test.sh).")
-    if os.environ.get("BRKRAW_VIEWER_SMOKE") != "1":
-        pytest.fail("Set BRKRAW_VIEWER_SMOKE=1 to enable GUI tests.")
     home = tmp_path_factory.mktemp("home")
     mp = pytest.MonkeyPatch()
     cfg = viewer_config.default_viewer_config()
@@ -201,7 +194,7 @@ def test_other_thread_uses_call_on_main(real):
     end = time.monotonic() + LOAD_LIMIT
     while th.is_alive() and time.monotonic() < end:
         g.root.update()
-        time.sleep(0.01)
+        th.join(0.01)  # bounded wait on the worker thread
     th.join(0.5)
     assert not th.is_alive()
     try:

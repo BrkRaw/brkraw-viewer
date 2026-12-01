@@ -146,13 +146,17 @@ def test_extent_ellipse_and_errors():
 
 class _Recorder:
     def __init__(self):
-        self.rois = []
+        self.outlines = []
+        self.lists = []
 
     def __getattr__(self, name):
         return lambda *a, **k: None
 
-    def set_viewer_roi(self, roi):
-        self.rois.append(roi)
+    def set_viewer_rois(self, rois):
+        self.outlines.append(list(rois))
+
+    def set_viewer_roi_list(self, entries, active):
+        self.lists.append((list(entries), active))
 
     def after(self, ms, func):
         func()
@@ -161,19 +165,29 @@ class _Recorder:
 def test_controller_publishes_set_and_clear(env):  # noqa: F811
     view = _Recorder()
     env._view = view
+    z = env.state.viewer.z_index
     env.on_viewer_roi_set("rect", (1, 3, 1, 2), 2)
-    assert view.rois[-1] == ("rect", (1.0, 3.0, 1.0, 2.0), 2)
+    (oid, shape, geom, axis, colour, visible) = view.outlines[-1][0]
+    assert (oid, shape, geom, axis, visible) == ("R1", "rect", (1.0, 3.0, 1.0, 2.0), 2, True)
+    entries, active = view.lists[-1]
+    assert active == "R1" and len(entries) == 1
+    assert entries[0][:4] == ("R1", colour, "rect", 6) and isinstance(entries[0][4], float)
     assert env.roi_timecourse()["n_mask"] == 6
     env.on_viewer_roi_clear()
-    assert view.rois[-1] is None and env.roi_timecourse() is None
+    assert view.outlines[-1] == [] and view.lists[-1] == ([], None) and env.roi_timecourse() is None
+    assert env.state.viewer.z_index == z
 
 
-def test_controller_drops_the_overlay_on_slice_change(env):  # noqa: F811
+def test_controller_hides_the_outline_off_slice_and_shows_it_again(env):  # noqa: F811
     view = _Recorder()
     env._view = view
+    z = env.state.viewer.z_index
     env.on_viewer_roi_set("rect", (1, 3, 1, 2), 2)
-    env.on_viewer_axis_change("z", env.state.viewer.z_index + 1)
-    assert view.rois[-1] is None
+    env.on_viewer_axis_change("z", z + 1)
+    assert len(view.outlines[-1]) == 1 and view.outlines[-1][0][5] is False  # kept, not drawn
+    assert [r["id"] for r in env.rois()] == ["R1"]
+    env.on_viewer_axis_change("z", z)
+    assert view.outlines[-1][0][5] is True
 
 
 def test_bad_drag_geometry_is_not_fatal(env):  # noqa: F811
