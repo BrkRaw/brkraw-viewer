@@ -66,6 +66,7 @@ def _listed(gui):
 
 
 def test_box_sits_below_control(gui):
+    gui.root.geometry("1400x1200")  # large enough that no section is scrolled under the pinned Layers frame
     gui.root.update()
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
     top = tab.top
