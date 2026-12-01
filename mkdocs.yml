@@ -18,6 +18,7 @@ extra_css:
 nav:
   - Home: index.md
   - Install on Windows: install-windows.md
+  - Install on macOS: install-macos.md
   - User Guide:
       - Viewer: user/viewer.md
       - Addon & Params: user/addon-params.md

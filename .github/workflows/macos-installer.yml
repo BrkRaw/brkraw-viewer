@@ -1,0 +1,193 @@
+name: macOS Installer
+
+on:
+  push:
+    branches:
+      - "feat/windows-installer**"
+      - "feat/macos-installer**"
+      - "import/**"
+    paths:
+      - "tools/macos-installer/**"
+      - ".github/workflows/macos-installer.yml"
+      - "src/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+    inputs:
+      viewer_version:
+        description: "brkraw-viewer version to install (empty: version in pyproject.toml)"
+        required: false
+        type: string
+      brkraw_version:
+        description: "brkraw version to install (empty: lower bound of the brkraw requirement)"
+        required: false
+        type: string
+      prerelease:
+        description: "Prerelease build (TestPyPI index flags)"
+        required: true
+        type: boolean
+        default: false
+      attach_tag:
+        description: "Release tag to attach the installer to (empty: artifact only)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve versions
+        id: ver
+        shell: python
+        env:
+          IN_VIEWER: ${{ inputs.viewer_version }}
+          IN_BRKRAW: ${{ inputs.brkraw_version }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          import os, re, tomllib
+          with open("pyproject.toml", "rb") as f:
+              proj = tomllib.load(f)["project"]
+          viewer = os.environ["IN_VIEWER"] or proj["version"]
+          brkraw = os.environ["IN_BRKRAW"]
+          if not brkraw:
+              for dep in proj["dependencies"]:
+                  m = re.match(r"brkraw\s*>=\s*([^,;\s]+)", dep)
+                  if m:
+                      brkraw = m.group(1)
+          assert brkraw, "cannot resolve brkraw version"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              app = viewer
+              if os.environ["EVENT"] == "push":
+                  app = "%s-dev.%s" % (viewer, os.environ["SHA"][:7])
+              out.write("viewer=%s\nbrkraw=%s\napp=%s\n" % (viewer, brkraw, app))
+      - name: Download pinned uv and verify sha256
+        shell: python
+        run: |
+          import hashlib, json, tarfile, urllib.request, shutil
+          from pathlib import Path
+          lock = json.loads(Path("tools/macos-installer/uv.lock.json").read_text())
+          names = {"aarch64-apple-darwin": "uv-arm64", "x86_64-apple-darwin": "uv-x86_64"}
+          for target, dest in names.items():
+              pin = lock["targets"][target]
+              data = urllib.request.urlopen(pin["url"]).read()
+              got = hashlib.sha256(data).hexdigest()
+              assert got == pin["sha256"], "uv sha256 mismatch for %s: %s" % (target, got)
+              tgz = Path("uv-%s.tar.gz" % target)
+              tgz.write_bytes(data)
+              ex = Path("uv-extract-" + target)
+              ex.mkdir(exist_ok=True)
+              with tarfile.open(tgz) as t:
+                  t.extractall(ex, filter="data")
+              exe = next(ex.rglob("uv"))
+              shutil.copy(exe, Path("tools/macos-installer") / dest)
+              print("ok", target, got)
+      - name: Build viewer wheel from source (push)
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          mkdir -p tools/macos-installer/wheels
+          python -m pip wheel . --no-deps -w tools/macos-installer/wheels
+          test "$(ls tools/macos-installer/wheels/brkraw_viewer-*-py3-none-any.whl | wc -l)" -eq 1
+      - name: Download and verify our wheels
+        shell: python
+        env:
+          EVENT: ${{ github.event_name }}
+          VIEWER: ${{ steps.ver.outputs.viewer }}
+          BRKRAW: ${{ steps.ver.outputs.brkraw }}
+        run: |
+          import hashlib, json, os, re, urllib.request
+          from pathlib import Path
+          out = Path("tools/macos-installer/wheels")
+          out.mkdir(parents=True, exist_ok=True)
+          def fetch(name, version):
+              pre = bool(re.search(r"(a|b|rc|dev)\d*$", version))
+              host = "https://test.pypi.org" if pre else "https://pypi.org"
+              meta = json.load(urllib.request.urlopen("%s/pypi/%s/%s/json" % (host, name, version)))
+              fname = "%s-%s-py3-none-any.whl" % (name.replace("-", "_"), version)
+              for f in meta["urls"]:
+                  if f["filename"] == fname:
+                      data = urllib.request.urlopen(f["url"]).read()
+                      got = hashlib.sha256(data).hexdigest()
+                      want = f["digests"]["sha256"]
+                      assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
+                      (out / fname).write_bytes(data)
+                      print("ok", fname, got)
+                      return
+              raise SystemExit("wheel %s not found on %s" % (fname, host))
+          fetch("brkraw", os.environ["BRKRAW"])
+          if os.environ["EVENT"] != "push":
+              fetch("brkraw_viewer", os.environ["VIEWER"])
+      - name: Build app and dmg
+        working-directory: tools/macos-installer
+        run: |
+          v="${{ steps.ver.outputs.viewer }}"
+          pre=false
+          if [ "${{ inputs.prerelease }}" = "true" ] || echo "$v" | grep -Eq '(a|b|rc|dev)[0-9]*$'; then pre=true; fi
+          bash build.sh "${{ steps.ver.outputs.app }}" "$v" "$pre"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrkRaw-macOS
+          path: tools/macos-installer/Output/BrkRaw-*-macos.dmg
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrkRaw-macOS
+          path: dist
+      - name: Install from dmg and check
+        run: |
+          fail() {
+            echo "::error::$1"
+            for n in install.log viewer.log; do
+              f="$HOME/Library/Logs/BrkRaw/$n"
+              if [ -f "$f" ]; then tail -n 30 "$f" | while IFS= read -r l; do echo "::error::$n: $l"; done
+              else echo "::error::$n: (not found)"; fi
+            done
+            exit 1
+          }
+          SUPPORT="$HOME/Library/Application Support/BrkRaw"
+          dmg="$(ls dist/BrkRaw-*-macos.dmg | head -n 1)"
+          mp="$RUNNER_TEMP/brkraw-dmg"
+          mkdir -p "$mp" "$HOME/Applications"
+          hdiutil attach "$dmg" -mountpoint "$mp" -nobrowse -quiet || fail "hdiutil attach failed"
+          cp -R "$mp/BrkRaw.app" "$HOME/Applications/" || fail "copy of BrkRaw.app failed"
+          hdiutil detach "$mp" -quiet || true
+          APP="$HOME/Applications/BrkRaw.app"
+          BRKRAW_NONINTERACTIVE=1 "$APP/Contents/MacOS/BrkRaw" --install-only || fail "--install-only failed"
+          [ ! -e "$SUPPORT/install.failed" ] || fail "install.failed marker present"
+          "$SUPPORT/bin/brkraw" --version || fail "brkraw --version failed"
+          "$SUPPORT/bin/brkraw" viewer --help || fail "brkraw viewer --help failed"
+          PY="$SUPPORT/tools/brkraw/bin/python"
+          [ -x "$PY" ] || fail "tool environment python missing: $PY"
+          "$PY" "$APP/Contents/Resources/launch-viewer.py" --check || fail "launch-viewer.py --check failed"
+          codesign --verify --deep --strict "$APP" || fail "codesign --verify failed"
+          id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
+          [ "$id" = "org.brkraw.viewer" ] || fail "unexpected CFBundleIdentifier: $id"
+          bash "$APP/Contents/Resources/uninstall.sh"
+          [ ! -e "$SUPPORT" ] || fail "$SUPPORT still exists after uninstall.sh"
+
+  release:
+    needs: [build, smoke]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.attach_tag != '' && github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrkRaw-macOS
+          path: dist
+      - name: Attach installer to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ inputs.attach_tag }}" dist/BrkRaw-*-macos.dmg --clobber --repo "${{ github.repository }}"
