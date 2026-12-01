@@ -40,6 +40,7 @@ Name: "addpath"; Description: "Add BrkRaw to PATH (current user)"; GroupDescript
 
 [Files]
 Source: "{#UvExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "wheels\*.whl"; DestDir: "{app}\wheels"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "launch-viewer.pyw"; DestDir: "{app}"; Flags: ignoreversion
@@ -71,6 +72,7 @@ begin
     begin
       if not WizardSilent then
         MsgBox('Installation failed. See the log: ' + ExpandConstant('{app}\install.log'), mbError, MB_OK);
+      SaveStringToFile(ExpandConstant('{app}\install.failed'), 'install.ps1 failed, exit code ' + IntToStr(ResultCode) + #13#10, False);
       Log('install.ps1 failed, exit code ' + IntToStr(ResultCode));
       Abort;
     end;

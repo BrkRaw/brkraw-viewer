@@ -67,6 +67,34 @@ jobs:
           Expand-Archive uv.zip -DestinationPath uv-extract
           $exe = Get-ChildItem uv-extract -Recurse -Filter uv.exe | Select-Object -First 1
           Copy-Item $exe.FullName tools/windows-installer/uv.exe
+      - name: Download and verify our wheels
+        shell: python
+        env:
+          VIEWER: ${{ steps.ver.outputs.viewer }}
+          BRKRAW: ${{ steps.ver.outputs.brkraw }}
+          FORCE_PRE: ${{ inputs.prerelease }}
+        run: |
+          import hashlib, json, os, re, urllib.request
+          from pathlib import Path
+          out = Path("tools/windows-installer/wheels")
+          out.mkdir(parents=True, exist_ok=True)
+          def fetch(name, version):
+              pre = bool(re.search(r"(a|b|rc|dev)\d*$", version))
+              host = "https://test.pypi.org" if pre else "https://pypi.org"
+              meta = json.load(urllib.request.urlopen("%s/pypi/%s/%s/json" % (host, name, version)))
+              fname = "%s-%s-py3-none-any.whl" % (name.replace("-", "_"), version)
+              for f in meta["urls"]:
+                  if f["filename"] == fname:
+                      data = urllib.request.urlopen(f["url"]).read()
+                      got = hashlib.sha256(data).hexdigest()
+                      want = f["digests"]["sha256"]
+                      assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
+                      (out / fname).write_bytes(data)
+                      print("ok", fname, got)
+                      return
+              raise SystemExit("wheel %s not found on %s" % (fname, host))
+          fetch("brkraw", os.environ["BRKRAW"])
+          fetch("brkraw_viewer", os.environ["VIEWER"])
       - name: Build installer
         shell: pwsh
         working-directory: tools/windows-installer
@@ -105,6 +133,9 @@ jobs:
           $exe = (Get-ChildItem dist -Filter BrkRaw-Setup-*.exe | Select-Object -First 1).FullName
           $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Fail "installer exit $($p.ExitCode)" }
+          $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
+          if (Test-Path (Join-Path $root "install.failed")) { Fail "install.failed marker present" }
+          if (-not (Test-Path (Join-Path $root "bin\brkraw.exe"))) { Fail "brkraw.exe missing after install" }
       - name: Check installed commands and shortcut
         shell: pwsh
         run: |
@@ -117,26 +148,30 @@ jobs:
             }
             exit 1
           }
-          $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
-          $bin = Join-Path $root "bin"
-          & "$bin\brkraw.exe" --version
-          if ($LASTEXITCODE -ne 0) { Fail "brkraw --version failed (exit $LASTEXITCODE)" }
-          & "$bin\brkraw.exe" viewer --help
-          if ($LASTEXITCODE -ne 0) { Fail "brkraw viewer --help failed (exit $LASTEXITCODE)" }
-          $lnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "BrkRaw Viewer.lnk"
-          if (-not (Test-Path $lnk)) { Fail "desktop shortcut missing: $lnk" }
-          $item = (New-Object -ComObject Shell.Application).Namespace((Split-Path $lnk)).ParseName((Split-Path $lnk -Leaf))
-          $target = $item.GetLink.Path
-          if (-not (Test-Path $target)) { Fail "shortcut target missing: $target" }
-          if ($target -notlike "*pythonw.exe") { Fail "unexpected shortcut target: $target" }
-          $pyw = Join-Path $root "launch-viewer.pyw"
-          if (-not (Test-Path $pyw)) { Fail "launch-viewer.pyw missing" }
-          $pyexe = Join-Path (Split-Path $target) "python.exe"
-          if (-not (Test-Path $pyexe)) { Fail "python.exe missing next to shortcut target: $pyexe" }
-          & $pyexe $pyw --check
-          if ($LASTEXITCODE -ne 0) { Fail "launch-viewer.pyw --check failed with python.exe (exit $LASTEXITCODE)" }
-          $q = Start-Process -FilePath $target -ArgumentList "`"$pyw`"","--check" -Wait -PassThru
-          if ($q.ExitCode -ne 0) { Fail "launch-viewer.pyw --check failed with pythonw.exe (exit $($q.ExitCode))" }
+          try {
+            $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
+            $bin = Join-Path $root "bin"
+            & "$bin\brkraw.exe" --version
+            if ($LASTEXITCODE -ne 0) { Fail "brkraw --version failed (exit $LASTEXITCODE)" }
+            & "$bin\brkraw.exe" viewer --help
+            if ($LASTEXITCODE -ne 0) { Fail "brkraw viewer --help failed (exit $LASTEXITCODE)" }
+            $lnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "BrkRaw Viewer.lnk"
+            if (-not (Test-Path $lnk)) { Fail "desktop shortcut missing: $lnk" }
+            $item = (New-Object -ComObject Shell.Application).Namespace((Split-Path $lnk)).ParseName((Split-Path $lnk -Leaf))
+            $target = $item.GetLink.Path
+            if (-not (Test-Path $target)) { Fail "shortcut target missing: $target" }
+            if ($target -notlike "*pythonw.exe") { Fail "unexpected shortcut target: $target" }
+            $pyw = Join-Path $root "launch-viewer.pyw"
+            if (-not (Test-Path $pyw)) { Fail "launch-viewer.pyw missing" }
+            $pyexe = Join-Path (Split-Path $target) "python.exe"
+            if (-not (Test-Path $pyexe)) { Fail "python.exe missing next to shortcut target: $pyexe" }
+            & $pyexe $pyw --check
+            if ($LASTEXITCODE -ne 0) { Fail "launch-viewer.pyw --check failed with python.exe (exit $LASTEXITCODE)" }
+            $q = Start-Process -FilePath $target -ArgumentList "`"$pyw`"","--check" -Wait -PassThru
+            if ($q.ExitCode -ne 0) { Fail "launch-viewer.pyw --check failed with pythonw.exe (exit $($q.ExitCode))" }
+          } catch {
+            Fail $_.Exception.Message
+          }
       - name: Uninstall and check removal
         shell: pwsh
         run: |

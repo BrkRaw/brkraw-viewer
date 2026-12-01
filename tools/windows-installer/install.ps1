@@ -28,12 +28,13 @@ try {
 
     Run-Step "python" @("python", "install", "3.12")
 
-    $toolArgs = @("tool", "install", "brkraw-viewer==$ViewerVersion", "--with", "brkraw==$BrkrawVersion", "--python", "3.12")
-    if ($Prerelease -eq "true") {
-        $toolArgs += @("--index-url", "https://test.pypi.org/simple/",
-                       "--extra-index-url", "https://pypi.org/simple/",
-                       "--index-strategy", "unsafe-best-match", "--prerelease", "allow")
-    }
+    $wheels = Join-Path $InstallDir "wheels"
+    $viewerWhl = Get-ChildItem $wheels -Filter "brkraw_viewer-*.whl" | Select-Object -First 1
+    $brkrawWhl = Get-ChildItem $wheels -Filter "brkraw-*.whl" | Select-Object -First 1
+    if (-not $viewerWhl) { throw "bundled brkraw_viewer wheel not found in $wheels" }
+    if (-not $brkrawWhl) { throw "bundled brkraw wheel not found in $wheels" }
+    # Dependencies come from the default index (PyPI) only.
+    $toolArgs = @("tool", "install", $viewerWhl.FullName, "--with", $brkrawWhl.FullName, "--python", "3.12")
     Run-Step "packages" $toolArgs
 
     $bin = Join-Path $InstallDir "bin"
