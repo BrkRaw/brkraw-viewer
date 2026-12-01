@@ -8,6 +8,8 @@ on:
     paths:
       - "tools/windows-installer/**"
       - ".github/workflows/windows-installer.yml"
+      - "src/**"
+      - "pyproject.toml"
   workflow_dispatch:
     inputs:
       viewer_version:
@@ -43,6 +45,8 @@ jobs:
         env:
           IN_VIEWER: ${{ inputs.viewer_version }}
           IN_BRKRAW: ${{ inputs.brkraw_version }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
         run: |
           import os, re, tomllib
           with open("pyproject.toml", "rb") as f:
@@ -56,7 +60,10 @@ jobs:
                       brkraw = m.group(1)
           assert brkraw, "cannot resolve brkraw version"
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write("viewer=%s\nbrkraw=%s\n" % (viewer, brkraw))
+              app = viewer
+              if os.environ["EVENT"] == "push":
+                  app = "%s-dev.%s" % (viewer, os.environ["SHA"][:7])
+              out.write("viewer=%s\nbrkraw=%s\napp=%s\n" % (viewer, brkraw, app))
       - name: Download pinned uv and verify sha256
         shell: pwsh
         run: |
@@ -67,9 +74,19 @@ jobs:
           Expand-Archive uv.zip -DestinationPath uv-extract
           $exe = Get-ChildItem uv-extract -Recurse -Filter uv.exe | Select-Object -First 1
           Copy-Item $exe.FullName tools/windows-installer/uv.exe
+      - name: Build viewer wheel from source (push)
+        if: ${{ github.event_name == 'push' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force tools/windows-installer/wheels | Out-Null
+          python -m pip wheel . --no-deps -w tools/windows-installer/wheels
+          if ($LASTEXITCODE -ne 0) { throw "wheel build failed" }
+          $w = @(Get-ChildItem tools/windows-installer/wheels -Filter "brkraw_viewer-*-py3-none-any.whl")
+          if ($w.Count -ne 1) { throw "expected one viewer wheel, found $($w.Count)" }
       - name: Download and verify our wheels
         shell: python
         env:
+          EVENT: ${{ github.event_name }}
           VIEWER: ${{ steps.ver.outputs.viewer }}
           BRKRAW: ${{ steps.ver.outputs.brkraw }}
           FORCE_PRE: ${{ inputs.prerelease }}
@@ -94,7 +111,8 @@ jobs:
                       return
               raise SystemExit("wheel %s not found on %s" % (fname, host))
           fetch("brkraw", os.environ["BRKRAW"])
-          fetch("brkraw_viewer", os.environ["VIEWER"])
+          if os.environ["EVENT"] != "push":
+              fetch("brkraw_viewer", os.environ["VIEWER"])
       - name: Build installer
         shell: pwsh
         working-directory: tools/windows-installer
@@ -102,7 +120,7 @@ jobs:
           $v = "${{ steps.ver.outputs.viewer }}"
           $pre = if ("${{ inputs.prerelease }}" -eq "true" -or $v -match '(a|b|rc|dev)\d*$') { "true" } else { "false" }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=${{ steps.ver.outputs.viewer }}" "/DViewerVersion=${{ steps.ver.outputs.viewer }}" "/DBrkrawVersion=${{ steps.ver.outputs.brkraw }}" "/DPrerelease=$pre" "/DUvExe=uv.exe" brkraw.iss
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.app }}" "/DViewerVersion=${{ steps.ver.outputs.viewer }}" "/DBrkrawVersion=${{ steps.ver.outputs.brkraw }}" "/DPrerelease=$pre" "/DUvExe=uv.exe" brkraw.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
       - uses: actions/upload-artifact@v4
         with:
