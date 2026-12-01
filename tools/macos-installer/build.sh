@@ -1,10 +1,12 @@
 #!/bin/bash
-# Builds BrkRaw.app and the .dmg on macOS. Usage: build.sh <app version> <viewer version> [prerelease]
-# Expects uv-arm64, uv-x86_64 and wheels/ in this directory (the workflow verifies and places them).
+# Builds BrkRaw.app and the .dmg on macOS. Usage: build.sh <app version> <viewer version> <prerelease> <arch: arm64|x86_64>
+# Expects uv-<arch> and wheels/ in this directory (the workflow verifies and places them).
 set -euo pipefail
 APPVER="${1:?app version}"
 VIEWERVER="${2:?viewer version}"
 PRE="${3:-false}"
+ARCH="${4:?arch (arm64|x86_64)}"
+case "$ARCH" in arm64|x86_64) ;; *) echo "unknown arch: $ARCH" >&2; exit 2 ;; esac
 cd "$(dirname "$0")"
 SRC_ROOT="$(cd ../.. && pwd)"
 APP="build/BrkRaw.app"
@@ -25,12 +27,12 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/BrkRaw.icns"
 sed "s/@VERSION@/$APPVER/g" Info.plist.in > "$APP/Contents/Info.plist"
 cp BrkRaw "$APP/Contents/MacOS/BrkRaw"
 cp install.sh uninstall.sh launch-viewer.py "$APP/Contents/Resources/"
-cp uv-arm64 uv-x86_64 "$APP/Contents/Resources/"
+cp "uv-$ARCH" "$APP/Contents/Resources/uv"
 cp wheels/*.whl "$APP/Contents/Resources/wheels/"
 printf '%s' "$APPVER" > "$APP/Contents/Resources/VERSION"
 printf '%s' "$VIEWERVER" > "$APP/Contents/Resources/VIEWER_VERSION"
 chmod +x "$APP/Contents/MacOS/BrkRaw" "$APP/Contents/Resources/install.sh" \
-  "$APP/Contents/Resources/uninstall.sh" "$APP/Contents/Resources/uv-arm64" "$APP/Contents/Resources/uv-x86_64"
+  "$APP/Contents/Resources/uninstall.sh" "$APP/Contents/Resources/uv"
 
 # Ad-hoc signature only (no notarization).
 codesign --force --deep -s - "$APP"
@@ -40,5 +42,5 @@ STAGE="build/dmg"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "BrkRaw" -srcfolder "$STAGE" -ov -format UDZO "Output/BrkRaw-${APPVER}-macos.dmg"
+hdiutil create -volname "BrkRaw" -srcfolder "$STAGE" -ov -format UDZO "Output/BrkRaw-${APPVER}-macos-${ARCH}.dmg"
 ls -l Output

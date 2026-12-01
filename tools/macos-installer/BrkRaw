@@ -9,10 +9,14 @@ SUPPORT="$HOME/Library/Application Support/BrkRaw"
 LOGS="$HOME/Library/Logs/BrkRaw"
 mkdir -p "$SUPPORT" "$LOGS"
 
-case "$(uname -m)" in
-  arm64) UV="$RES/uv-arm64" ;;
-  *) UV="$RES/uv-x86_64" ;;
-esac
+if [ -x "$RES/uv" ]; then
+  UV="$RES/uv"
+else
+  case "$(uname -m)" in
+    arm64) UV="$RES/uv-arm64" ;;
+    *) UV="$RES/uv-x86_64" ;;
+  esac
+fi
 
 export UV_TOOL_DIR="$SUPPORT/tools"
 export UV_TOOL_BIN_DIR="$SUPPORT/bin"

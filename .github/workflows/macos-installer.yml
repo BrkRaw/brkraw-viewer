@@ -37,7 +37,17 @@ permissions:
 jobs:
   build:
     if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: latest
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            os: 15-intel
+            target: x86_64-apple-darwin
+    runs-on: macos-${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -70,11 +80,14 @@ jobs:
               out.write("viewer=%s\nbrkraw=%s\napp=%s\n" % (viewer, brkraw, app))
       - name: Download pinned uv and verify sha256
         shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          import hashlib, json, tarfile, urllib.request, shutil
+          import hashlib, json, os, tarfile, urllib.request, shutil
           from pathlib import Path
           lock = json.loads(Path("tools/macos-installer/uv.lock.json").read_text())
-          names = {"aarch64-apple-darwin": "uv-arm64", "x86_64-apple-darwin": "uv-x86_64"}
+          names = {os.environ["TARGET"]: "uv-" + os.environ["ARCH"]}
           for target, dest in names.items():
               pin = lock["targets"][target]
               data = urllib.request.urlopen(pin["url"]).read()
@@ -130,21 +143,29 @@ jobs:
           v="${{ steps.ver.outputs.viewer }}"
           pre=false
           if [ "${{ inputs.prerelease }}" = "true" ] || echo "$v" | grep -Eq '(a|b|rc|dev)[0-9]*$'; then pre=true; fi
-          bash build.sh "${{ steps.ver.outputs.app }}" "$v" "$pre"
+          bash build.sh "${{ steps.ver.outputs.app }}" "$v" "$pre" "${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: BrkRaw-macOS
-          path: tools/macos-installer/Output/BrkRaw-*-macos.dmg
+          name: BrkRaw-macOS-${{ matrix.arch }}
+          path: tools/macos-installer/Output/BrkRaw-*-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 
   smoke:
     needs: build
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: BrkRaw-macOS
+          name: BrkRaw-macOS-${{ matrix.arch }}
           path: dist
       - name: Install from dmg and check
         run: |
@@ -157,14 +178,17 @@ jobs:
             done
             exit 1
           }
+          ARCH="${{ matrix.arch }}"
+          [ "$(uname -m)" = "$ARCH" ] || fail "runner uname -m is $(uname -m), expected $ARCH"
           SUPPORT="$HOME/Library/Application Support/BrkRaw"
-          dmg="$(ls dist/BrkRaw-*-macos.dmg | head -n 1)"
+          dmg="$(ls dist/BrkRaw-*-macos-$ARCH.dmg | head -n 1)"
           mp="$RUNNER_TEMP/brkraw-dmg"
           mkdir -p "$mp" "$HOME/Applications"
           hdiutil attach "$dmg" -mountpoint "$mp" -nobrowse -quiet || fail "hdiutil attach failed"
           cp -R "$mp/BrkRaw.app" "$HOME/Applications/" || fail "copy of BrkRaw.app failed"
           hdiutil detach "$mp" -quiet || true
           APP="$HOME/Applications/BrkRaw.app"
+          file "$APP/Contents/Resources/uv" | grep -q "$ARCH" || fail "bundled uv is not $ARCH: $(file "$APP/Contents/Resources/uv")"
           BRKRAW_NONINTERACTIVE=1 "$APP/Contents/MacOS/BrkRaw" --install-only || fail "--install-only failed"
           [ ! -e "$SUPPORT/install.failed" ] || fail "install.failed marker present"
           "$SUPPORT/bin/brkraw" --version || fail "brkraw --version failed"
@@ -180,14 +204,19 @@ jobs:
 
   release:
     needs: [build, smoke]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.attach_tag != '' && github.repository == 'BrkRaw/brkraw-viewer' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.attach_tag != '' && github.repository == 'BrkRaw/brkraw-viewer' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: BrkRaw-macOS
+          pattern: BrkRaw-macOS-*
           path: dist
+          merge-multiple: true
       - name: Attach installer to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ inputs.attach_tag }}" dist/BrkRaw-*-macos.dmg --clobber --repo "${{ github.repository }}"
+        run: |
+          shopt -s nullglob
+          files=(dist/BrkRaw-*-macos-*.dmg)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::no dmg artifacts to attach"; exit 1; }
+          gh release upload "${{ inputs.attach_tag }}" "${files[@]}" --clobber --repo "${{ github.repository }}"
