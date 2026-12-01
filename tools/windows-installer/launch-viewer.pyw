@@ -24,6 +24,16 @@ def _redirect_streams():
         sys.stderr = log
 
 
+def _set_app_id():
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BrkRaw.Viewer")
+    except BaseException as exc:
+        print("AppUserModelID not set: %r" % (exc,), file=sys.stderr)
+
+
 def _check():
     try:
         import brkraw_viewer  # noqa: F401
@@ -52,4 +62,5 @@ def _run():
 
 if __name__ == "__main__":
     _redirect_streams()
+    _set_app_id()
     sys.exit(_run())

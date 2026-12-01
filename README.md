@@ -94,6 +94,8 @@ implemented interface and entry point setup.
 
 ## Installation
 
+On Windows, use the installer wizard; see [Install on Windows](docs/install-windows.md).
+
 The viewer needs Python 3.9 or newer and `brkraw` 0.6.1rc2 or newer, below 0.7 (the
 `brkraw` 0.6 API; older `brkraw` releases are not supported by this version).
 For development and testing, install in editable mode:

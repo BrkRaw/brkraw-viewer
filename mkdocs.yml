@@ -17,6 +17,7 @@ extra_css:
   - stylesheets/logo.css
 nav:
   - Home: index.md
+  - Install on Windows: install-windows.md
   - User Guide:
       - Viewer: user/viewer.md
       - Addon & Params: user/addon-params.md
