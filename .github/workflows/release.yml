@@ -154,3 +154,13 @@ jobs:
             -f viewer_version="$tag" \
             -f prerelease="${{ steps.prerelease.outputs.value }}" \
             -f attach_tag="$tag"
+
+      - name: Trigger macOS installer workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.tag.outputs.value }}"
+          gh workflow run macos-installer.yml \
+            -f viewer_version="$tag" \
+            -f prerelease="${{ steps.prerelease.outputs.value }}" \
+            -f attach_tag="$tag"

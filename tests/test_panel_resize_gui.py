@@ -23,9 +23,9 @@ def _panel(gui):
 
 
 def _settle(gui, panel=None):
-    gui.root.update()
-    gui.root.update_idletasks()
-    gui.root.update()
+    for _ in range(4):
+        gui.root.update_idletasks()
+        gui.root.update()
 
 
 def _expand_all(gui, panel):
@@ -176,7 +176,7 @@ def test_segment_buttons_one_right_aligned_row_of_equal_width(gui):
     panel = _panel(gui)
     _expand_all(gui, panel)
     seg = panel.segment_box
-    buttons = [seg.paint.add_button, seg.paint.remove_button, seg.paint.rename_button, seg.plot_button, seg.paint._save]
+    buttons = [seg.paint.add_button, seg.paint.remove_button, seg.paint.rename_button, seg.plot_button, seg.paint._import, seg.paint._save]
     rows, ys = _row_of(buttons)
     assert len(rows) == 1 and len(ys) == 1
     assert len({b.winfo_width() for b in buttons}) == 1
@@ -218,10 +218,12 @@ def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
     assert int(entry.cget("width")) == 8
     assert int(entry.grid_info()["row"]) == int(scale.grid_info()["row"])
     assert abs(entry.winfo_rooty() + entry.winfo_height() // 2 - scale.winfo_rooty() - scale.winfo_height() // 2) <= 12
-    before = scale.winfo_width()
-    panel.set_panel_width(panel.winfo_width() + 100, save=False)
-    _settle(gui)
-    assert scale.winfo_width() >= before + 90
+    zoom_box = scale.master
+    assert int(zoom_box.grid_columnconfigure(1)["weight"]) == 1
+    sticky = str(scale.grid_info()["sticky"])
+    assert "e" in sticky and "w" in sticky
+    assert scale.winfo_x() + scale.winfo_width() >= zoom_box.winfo_width() - 2
+    assert scale.winfo_width() > entry.winfo_width()
     # Crosshair and RGB share one row
     assert panel._rgb_check.master.winfo_children()[0].winfo_rooty() == panel._rgb_check.winfo_rooty()
 
@@ -235,3 +237,66 @@ def test_sections_are_framed_cards(gui):
     sec.set_expanded(False)
     _settle(gui)
     assert sec.header.winfo_ismapped() and sec.header.winfo_rooty() >= sec.winfo_rooty()
+
+
+# ---- compact default width and icon buttons (WI-0246) ----
+
+
+def test_default_width_is_compact_and_not_driven_by_content(gui):
+    from brkraw_viewer.ui.tabs.viewer.layout import DEFAULT_PANEL_WIDTH, scaled
+
+    panel = _panel(gui)
+    _expand_all(gui, panel)
+    want = max(scaled(panel, DEFAULT_PANEL_WIDTH), MIN_PANEL_WIDTH)
+    assert panel.default_width() == want
+    if float(panel.tk.call("tk", "scaling")) <= 96.0 / 72.0 + 0.01:
+        assert panel.default_width() <= 360
+    assert panel.reset_panel_width() == panel.default_width()
+    _settle(gui)
+    assert panel.winfo_width() == want
+
+
+def test_each_section_requests_no_more_than_the_default_width(gui):
+    panel = _panel(gui)
+    _expand_all(gui, panel)
+    for name, sec in panel.sections.items():
+        assert sec.body.winfo_reqwidth() <= panel.default_width(), name
+    assert panel.layers_box.winfo_reqwidth() <= panel.default_width()
+
+
+def test_saved_width_is_honoured_and_an_overwide_one_is_replaced(gui, monkeypatch):
+    saved = []
+    monkeypatch.setattr(viewer_module, "save_viewer_config", lambda cfg, root=None: saved.append(cfg))
+    panel = _panel(gui)
+    panel.set_panel_width(420)
+    other = ViewerTopPanel(gui.root, callbacks=gui.ctrl)
+    other.place(x=0, y=0)
+    _settle(gui)
+    assert other.winfo_width() == 420
+    other._width = int(0.8 * gui.root.winfo_width()) + 100  # wider than 60 % of the window
+    other._saved_checked = False
+    other._check_saved_width()
+    assert other._width is None
+    other.destroy()
+
+
+def test_tool_buttons_are_icons_with_tooltips(gui):
+    panel = _panel(gui)
+    _expand_all(gui, panel)
+    seg, roi = panel.segment_box, panel.tool_box
+    names = {
+        "Add": seg.paint.add_button, "Remove": seg.paint.remove_button, "Rename": seg.paint.rename_button,
+        "Plot": seg.plot_button, "Import labels...": seg.paint._import, "Save label...": seg.paint._save,
+        "Undo": seg.paint._undo_btn, "Delete ROI": roi.delete_button, "ROI Plot": roi.plot_button,
+    }
+    for name, btn in names.items():
+        assert str(btn.cget("compound")) == "image", name
+        assert btn.cget("image"), name
+        assert str(btn.cget("text")), name
+        assert getattr(btn, "tooltip", None) is not None, name
+    row = [seg.paint.add_button, seg.paint.remove_button, seg.paint.rename_button, seg.plot_button,
+           seg.paint._import, seg.paint._save]
+    assert len({b.winfo_y() for b in row}) == 1
+    assert len({b.winfo_width() for b in row}) == 1
+    bar = seg.paint.bar
+    assert bar.winfo_width() - (row[-1].winfo_x() + row[-1].winfo_width()) <= 1

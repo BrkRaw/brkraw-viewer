@@ -1334,6 +1334,8 @@ class ViewerController(UnderlayMixin):
                 "can_down": (not is_base) and pos > 1,
                 "can_delete": not is_base,
                 "can_style": (not is_base) and lay.kind == "image",
+                "can_opacity": not is_base,
+                "alpha": float(lay.alpha),
                 "value": values.get(lay.id, ""),
             })
         if self._underlay_usable():
@@ -1353,6 +1355,8 @@ class ViewerController(UnderlayMixin):
                 "can_down": False,
                 "can_delete": False,
                 "can_style": False,
+                "can_opacity": False,
+                "alpha": float(self._ul_alpha),
                 "value": values.get(UNDERLAY_ROW_ID, ""),
             })
         return rows
@@ -1497,6 +1501,20 @@ class ViewerController(UnderlayMixin):
                 raise ValueError(f"window: got {window!r}, expected finite (min, max) with max > min")
             window = (lo, hi)
         self._layers.update(layer_id, cmap=cmap, window=window)
+        self._render_viewer_views()
+
+    def on_viewer_layer_alpha(self, layer_id: str, alpha: float) -> None:
+        """Set the opacity (0.0..1.0) of a non-base layer of any kind."""
+        index = self._layers.index(layer_id)
+        if index == 0:
+            raise ValueError(f"layer_id: got {layer_id!r}, expected a non-base layer")
+        try:
+            a = float(alpha)
+        except (TypeError, ValueError):
+            raise ValueError(f"alpha: got {alpha!r}, expected a number in 0.0..1.0") from None
+        if not (0.0 <= a <= 1.0):
+            raise ValueError(f"alpha: got {alpha!r}, expected a number in 0.0..1.0")
+        self._layers.update(layer_id, alpha=a)
         self._render_viewer_views()
 
     def _paint_target(self) -> Optional[tuple[Layer, np.ndarray]]:

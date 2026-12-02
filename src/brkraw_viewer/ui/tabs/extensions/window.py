@@ -90,9 +90,6 @@ class ExtensionsTab:
         combo.set("None")
         combo.bind("<<ComboboxSelected>>", self._on_extension_selected)
         self._extensions_combo = combo
-        ttk.Button(header, text="Plugins...", command=self._open_plugin_manager).grid(
-            row=0, column=2, sticky="e", padx=(8, 0)
-        )
 
         container = ttk.Frame(tab)
         container.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 6))
@@ -114,20 +111,6 @@ class ExtensionsTab:
         if ExtensionsTab._last_selected in available:
             combo.set(ExtensionsTab._last_selected)
             self._select_extension(ExtensionsTab._last_selected)
-
-    def _open_plugin_manager(self) -> None:
-        sel = getattr(self._cb, "on_select_tab", None)
-        if callable(sel):
-            sel("Plugins")
-            return
-        try:
-            nb = self.frame.master
-            for tab_id in nb.tabs():
-                if str(nb.tab(tab_id, "text")) == "Plugins":
-                    nb.select(tab_id)
-                    return
-        except Exception:
-            pass
 
     def _on_extension_selected(self, *_: object) -> None:
         if self._extensions_container is None or self._extensions_combo is None:

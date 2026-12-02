@@ -58,15 +58,6 @@ def test_plugins_tab_order_and_state(tk_roots):
     tk_roots.destroy(root)
 
 
-def test_extensions_button_selects_plugins(tk_roots):
-    root, win = _make(tk_roots)
-    ext = win.tabs.get_tab("Extensions")._tab_instance
-    ext._open_plugin_manager()
-    root.update_idletasks()
-    assert win.tabs.get_selected_title() == "Plugins"
-    tk_roots.destroy(root)
-
-
 def _install_flow(tk_roots, monkeypatch, action, loaded):
     import brkraw_viewer.ui.tabs.extensions.window as extwin
 
@@ -145,3 +136,48 @@ def test_is_extension_loaded():
     assert not svc.is_extension_loaded("my-ext", [dist("my-ext", "no_such_mod_xyz")])
     assert not svc.is_extension_loaded("other", [dist("my-ext", "os")])
     assert "os" in sys.modules
+
+
+def _niseg_panel(tk_roots, monkeypatch, installed):
+    entry = svc.CatalogEntry(name="niseg", pypi="niseg", kinds=["companion"], index="testpypi", prerelease=True)
+    monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: ([entry], "x"))
+    inst = [svc.InstalledPlugin("niseg", "0.1", ["companion"], [])] if installed else []
+    monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: inst)
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **k: True)
+    root, win = _make(tk_roots)
+    panel = win.tabs.get_tab("Plugins")._tab_instance.panel
+    ran = []
+
+    def runner(cmd, emit):
+        ran.append(list(cmd))
+        return 0
+
+    panel._runner = runner
+    panel.refresh()
+    return root, panel, ran
+
+
+def test_niseg_row_install_when_absent(tk_roots, monkeypatch):
+    root, panel, ran = _niseg_panel(tk_roots, monkeypatch, installed=False)
+    assert panel._avail.set("niseg", "status") == ""
+    assert panel._avail.set("niseg", "kinds") == "companion"
+    panel._avail.selection_set("niseg")
+    panel._install()
+    assert _pump(root, lambda: bool(ran))
+    assert "niseg" in ran[0] and "--prerelease" in ran[0] or "--pre" in ran[0]
+    assert "https://test.pypi.org/simple/" in ran[0]
+    tk_roots.destroy(root)
+
+
+def test_niseg_row_update_remove_when_present(tk_roots, monkeypatch):
+    root, panel, ran = _niseg_panel(tk_roots, monkeypatch, installed=True)
+    assert panel._avail.set("niseg", "status") == "installed 0.1"
+    panel._avail.selection_set("niseg")
+    panel._update()
+    assert _pump(root, lambda: len(ran) == 1)
+    assert "--upgrade" in ran[0] and ran[0][-1] == "niseg"
+    panel._inst.selection_set("niseg")
+    panel._remove()
+    assert _pump(root, lambda: len(ran) == 2)
+    assert "uninstall" in ran[1] and ran[1][-1] == "niseg"
+    tk_roots.destroy(root)

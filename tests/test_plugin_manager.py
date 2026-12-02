@@ -79,11 +79,11 @@ def _which_none(_n):
 
 def test_commands_uv_and_pip():
     assert p.build_command("install", "a", python="/py", which=_which_uv) == [
-        "uv", "pip", "install", "--python", "/py", "a"]
+        "/bin/uv", "pip", "install", "--python", "/py", "a"]
     assert p.build_command("install", "a", python="/py", which=_which_none) == [
         "/py", "-m", "pip", "install", "a"]
     assert p.build_command("remove", "a", python="/py", which=_which_uv) == [
-        "uv", "pip", "uninstall", "--python", "/py", "a"]
+        "/bin/uv", "pip", "uninstall", "--python", "/py", "a"]
     assert p.build_command("remove", "a", python="/py", which=_which_none) == [
         "/py", "-m", "pip", "uninstall", "-y", "a"]
 
@@ -144,3 +144,104 @@ def test_status_messages():
     assert p.status_message("update", "x", 0, []) == "Updated x."
     msg = p.status_message("install", "x", 2, [f"l{i}" for i in range(20)])
     assert "failed (exit 2)" in msg and "l19" in msg and "l5" not in msg
+
+
+def test_bundled_catalog_has_niseg():
+    try:
+        entries = {e.name: e for e in p.load_bundled_catalog()}
+    except (FileNotFoundError, ModuleNotFoundError):
+        pytest.skip("package data not installed")
+    e = entries["niseg"]
+    assert e.pypi == "niseg" and e.kinds == ["companion"] and e.brkraw == ">=0.6"
+    assert e.index == "pypi" and e.prerelease is False
+    assert list(entries).index("niseg") == list(entries).index("brkraw-fmri") + 1
+
+
+def test_discover_installed_catalog_package_without_entry_points():
+    cat = [p.CatalogEntry(name="niseg", pypi="niseg", kinds=["companion"])]
+    dists = [
+        _dist("niseg", "0.1", []),
+        _dist("unrelated", "1", []),
+        _dist("brkraw-fmri", "0.1", [("brkraw.cli", "fmri")]),
+    ]
+    inst = {x.name: x for x in p.discover_installed(dists, catalog=cat)}
+    assert set(inst) == {"niseg", "brkraw-fmri"}
+    assert inst["niseg"].kinds == ["companion"] and inst["niseg"].entry_points == []
+    assert inst["brkraw-fmri"].kinds == ["cli"]
+    assert p.entry_status(cat[0], list(inst.values())) == "installed 0.1"
+    assert [x.name for x in p.discover_installed([_dist("unrelated", "1", [])], catalog=cat)] == []
+
+
+def test_find_uv_env_used_in_command(monkeypatch):
+    monkeypatch.setenv("BRKRAW_UV", "/opt/x/uv")
+    monkeypatch.setattr(p.os.path, "isfile", lambda q: q == "/opt/x/uv")
+    assert p.build_command("install", "a", python="/py", which=_which_uv)[:2] == ["/opt/x/uv", "pip"]
+
+
+def test_find_uv_path_fallback(monkeypatch):
+    monkeypatch.delenv("BRKRAW_UV", raising=False)
+    assert p.find_uv(which=_which_uv, env={}, exists=lambda q: False) == "/bin/uv"
+
+
+def test_find_uv_windows_and_macos():
+    env = {"LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local"}
+    want = "C:\\Users\\u\\AppData\\Local\\BrkRaw\\uv.exe"
+    assert p.find_uv(which=_which_none, env=env, platform="win32", exists=lambda q: q == want,
+                     executable="C:\\x\\python.exe") == want
+    mac = "/Users/u/Library/Application Support/BrkRaw/uv"
+    assert p.find_uv(which=_which_none, env={}, platform="darwin", exists=lambda q: q == mac,
+                     executable="/usr/bin/python3", home="/Users/u") == mac
+    bundle = "/Applications/BrkRaw.app/Contents/Resources/uv"
+    assert p.find_uv(which=_which_none, env={}, platform="darwin", exists=lambda q: q == bundle,
+                     executable="/Applications/BrkRaw.app/Contents/MacOS/python", home="/Users/u") == bundle
+    assert p.find_uv(which=_which_none, env={}, platform="linux", exists=lambda q: False,
+                     executable="/usr/bin/python3") is None
+
+
+def test_no_uv_no_pip_message(monkeypatch):
+    monkeypatch.delenv("BRKRAW_UV", raising=False)
+    monkeypatch.setattr(p, "find_uv", lambda which=None, **k: None)
+    msg = p.pip_missing_message("/py", which=_which_none, probe=lambda c: 1)
+    assert "/py" in msg and "no pip" in msg and "uv pip install --python /py" in msg
+    assert p.pip_missing_message("/py", which=_which_none, probe=lambda c: 0) is None
+    assert p.pip_missing_message("/py", which=_which_none, probe=lambda c: 1, uv="/u") is None
+
+
+def test_extra_merge_replace_and_append():
+    base = p.parse_catalog(CAT)
+    extra = p.parse_extra_entries([
+        {"name": "X", "pypi": "x-other", "kinds": ["cli"]},
+        {"name": "new", "pypi": "git+https://github.com/org/pkg"},
+    ])
+    merged = p.merge_extra(base, extra)
+    assert [e.name for e in merged] == ["X", "y", "new"]
+    assert merged[0].user and merged[0].pypi == "x-other" and merged[0].index == "pypi"
+    assert merged[2].user and not merged[1].user
+
+
+def test_extra_invalid_skipped():
+    out = p.parse_extra_entries([{"nope": 1}, "str", {"name": "ok", "kinds": 5}, {"name": "good"}])
+    assert [e.name for e in out] == ["good"]
+    assert p.parse_extra_entries("bad") == []
+
+
+def test_load_catalog_with_extra():
+    entries, src = p.load_catalog(
+        "http://x", fetch=lambda u: json.dumps(CAT), extra=[{"name": "y", "pypi": "y2"}, {"name": "z"}]
+    )
+    assert src == "http://x"
+    assert [(e.name, e.pypi) for e in entries] == [("x", "x-pkg"), ("y", "y2"), ("z", "z")]
+
+
+def test_vcs_requirement_passthrough():
+    spec = "git+https://github.com/org/pkg"
+    cmd = p.build_command("install", spec, python="/py", which=_which_uv)
+    assert cmd[-1] == spec
+
+
+def test_local_file_catalog_url(tmp_path):
+    f = tmp_path / "cat.json"
+    f.write_text(json.dumps(CAT))
+    for url in (str(f), f.as_uri()):
+        entries, src = p.load_catalog(url)
+        assert src == url and [e.name for e in entries] == ["x", "y"]

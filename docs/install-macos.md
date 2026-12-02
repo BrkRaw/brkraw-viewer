@@ -68,6 +68,8 @@ export PATH="$HOME/Library/Application Support/BrkRaw/bin:$PATH"
 
 ## Adding plugins
 
+The simplest way is the **Plugins** tab of the viewer, which uses the uv bundled in the app (see [Plugin manager](user/plugins.md)). The manual steps below do the same from a terminal.
+
 The viewer and `brkraw` live in one `uv` tool environment, so a plugin must be installed into that same
 environment. The environment is in the folder `tools` under the support folder; `uv` is bundled in the app
 at `BrkRaw.app/Contents/Resources` (`uv-arm64` on Apple silicon, `uv-x86_64` on Intel). Point `uv` at the

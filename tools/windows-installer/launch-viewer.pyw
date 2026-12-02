@@ -24,6 +24,16 @@ def _redirect_streams():
         sys.stderr = log
 
 
+def _set_bundled_uv():
+    """Point BRKRAW_UV at the bundled uv.exe so the viewer Plugins tab finds it."""
+    if os.environ.get("BRKRAW_UV"):
+        return
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    path = os.path.join(base, "BrkRaw", "uv.exe")
+    if os.path.isfile(path):
+        os.environ["BRKRAW_UV"] = path
+
+
 def _set_app_id():
     if sys.platform != "win32":
         return
@@ -63,4 +73,5 @@ def _run():
 if __name__ == "__main__":
     _redirect_streams()
     _set_app_id()
+    _set_bundled_uv()
     sys.exit(_run())
