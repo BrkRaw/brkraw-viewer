@@ -129,9 +129,9 @@ class LayersBox(ttk.LabelFrame):
         self.down_button = self._icon_button(buttons, "down", "Down", lambda: self.move("down"))
         self.delete_button = self._icon_button(buttons, "minus", "Delete", self.delete)
         for idx, btn in enumerate((self.new_button, self.up_button, self.down_button, self.delete_button)):
-            btn.grid(row=0, column=idx + 1, padx=(0, 2))
+            btn.grid(row=0, column=idx + 1, padx=(0, 2), sticky="ns")
         self.underlay_button = ttk.Button(buttons, text=_UNDERLAY_TEXT, command=self.open_underlay_dialog)
-        self.underlay_button.grid(row=0, column=5, sticky="e", padx=(COL_GAP, 0))
+        self.underlay_button.grid(row=0, column=5, sticky="nse", padx=(COL_GAP, 0))
 
         # Colormap and range: built into ``style_parent`` (the side panel's Control section) when the
         # caller passes one, else into this box.
