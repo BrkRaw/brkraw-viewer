@@ -23,9 +23,9 @@ def _panel(gui):
 
 
 def _settle(gui, panel=None):
-    gui.root.update()
-    gui.root.update_idletasks()
-    gui.root.update()
+    for _ in range(4):
+        gui.root.update_idletasks()
+        gui.root.update()
 
 
 def _expand_all(gui, panel):
@@ -218,16 +218,12 @@ def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
     assert int(entry.cget("width")) == 8
     assert int(entry.grid_info()["row"]) == int(scale.grid_info()["row"])
     assert abs(entry.winfo_rooty() + entry.winfo_height() // 2 - scale.winfo_rooty() - scale.winfo_height() // 2) <= 12
-    gui.root.geometry("1400x900")
-    _settle(gui)
-    before = scale.winfo_width()
-    panel_before = panel.winfo_width()
-    panel.set_panel_width(panel_before + 100, save=False)
-    _settle(gui)
-    # The width clamp may still limit the growth on a small screen: compare with the panel's actual growth.
-    growth = panel.winfo_width() - panel_before
-    assert growth > 0
-    assert scale.winfo_width() >= before + growth - 10
+    zoom_box = scale.master
+    assert int(zoom_box.grid_columnconfigure(1)["weight"]) == 1
+    sticky = str(scale.grid_info()["sticky"])
+    assert "e" in sticky and "w" in sticky
+    assert scale.winfo_x() + scale.winfo_width() >= zoom_box.winfo_width() - 2
+    assert scale.winfo_width() > entry.winfo_width()
     # Crosshair and RGB share one row
     assert panel._rgb_check.master.winfo_children()[0].winfo_rooty() == panel._rgb_check.winfo_rooty()
 

@@ -18,8 +18,8 @@
       "brkraw": ">=0.6",
       "description": "Rodent brain-mask segmentation (CLI and models); used by the brkraw-fmri Brain mask.",
       "homepage": "https://github.com/BrkRaw/niseg",
-      "index": "testpypi",
-      "prerelease": true
+      "index": "pypi",
+      "prerelease": false
     },
     {
       "name": "brkraw-backup",

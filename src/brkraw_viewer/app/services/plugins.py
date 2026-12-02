@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -9,6 +10,8 @@ import subprocess
 import sys
 import threading
 import urllib.request
+from pathlib import Path
+from urllib.parse import unquote, urlparse
 from dataclasses import dataclass, field
 from importlib import metadata, resources
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -20,6 +23,8 @@ ENTRY_POINT_GROUPS = {
     "brkraw.converter_hook": "hook",
 }
 TESTPYPI_ARGS = ("--index-url", "https://pypi.org/simple/", "--extra-index-url", "https://test.pypi.org/simple/")
+
+log = logging.getLogger(__name__)
 
 Runner = Callable[[Sequence[str], Callable[[str], None]], int]
 
@@ -34,6 +39,7 @@ class CatalogEntry:
     homepage: str = ""
     index: str = "pypi"
     prerelease: bool = False
+    user: bool = False
 
 
 @dataclass
@@ -42,6 +48,27 @@ class InstalledPlugin:
     version: str
     kinds: List[str]
     entry_points: List[str]
+
+
+def _parse_entry(raw: Any, *, user: bool = False) -> Optional[CatalogEntry]:
+    if not isinstance(raw, dict) or not raw.get("name") or not isinstance(raw.get("name"), str):
+        return None
+    name = str(raw["name"])
+    kinds = raw.get("kinds") or []
+    if not isinstance(kinds, (list, tuple)):
+        return None
+    index = str(raw.get("index") or "pypi").lower()
+    return CatalogEntry(
+        name=name,
+        pypi=str(raw.get("pypi") or name),
+        kinds=[str(k) for k in kinds],
+        brkraw=str(raw.get("brkraw") or ""),
+        description=str(raw.get("description") or ""),
+        homepage=str(raw.get("homepage") or ""),
+        index=index if index in ("pypi", "testpypi") else "pypi",
+        prerelease=bool(raw.get("prerelease", False)),
+        user=user,
+    )
 
 
 def parse_catalog(data: Any) -> List[CatalogEntry]:
@@ -54,22 +81,42 @@ def parse_catalog(data: Any) -> List[CatalogEntry]:
         raise ValueError("catalog has no plugin list")
     out: List[CatalogEntry] = []
     for raw in items:
-        if not isinstance(raw, dict) or not raw.get("name"):
+        entry = _parse_entry(raw)
+        if entry is not None:
+            out.append(entry)
+    return out
+
+
+def parse_extra_entries(raw_entries: Any) -> List[CatalogEntry]:
+    """User entries from the config; invalid ones are skipped with a log line."""
+    if not isinstance(raw_entries, (list, tuple)):
+        if raw_entries:
+            log.warning("viewer.plugins.extra must be a list; ignored")
+        return []
+    out: List[CatalogEntry] = []
+    for raw in raw_entries:
+        try:
+            entry = _parse_entry(raw, user=True)
+        except Exception:
+            entry = None
+        if entry is None:
+            log.warning("skipping invalid viewer.plugins.extra entry: %r", raw)
             continue
-        name = str(raw["name"])
-        index = str(raw.get("index") or "pypi").lower()
-        out.append(
-            CatalogEntry(
-                name=name,
-                pypi=str(raw.get("pypi") or name),
-                kinds=[str(k) for k in (raw.get("kinds") or [])],
-                brkraw=str(raw.get("brkraw") or ""),
-                description=str(raw.get("description") or ""),
-                homepage=str(raw.get("homepage") or ""),
-                index=index if index in ("pypi", "testpypi") else "pypi",
-                prerelease=bool(raw.get("prerelease", False)),
-            )
-        )
+        out.append(entry)
+    return out
+
+
+def merge_extra(catalog: Sequence[CatalogEntry], extra: Sequence[CatalogEntry]) -> List[CatalogEntry]:
+    """Same normalized name replaces the catalog entry in place; others are appended."""
+    out = list(catalog)
+    for e in extra:
+        key = _norm(e.name)
+        for i, c in enumerate(out):
+            if _norm(c.name) == key:
+                out[i] = e
+                break
+        else:
+            out.append(e)
     return out
 
 
@@ -81,11 +128,33 @@ def load_bundled_catalog() -> List[CatalogEntry]:
 def load_catalog(
     url: Optional[str] = None,
     fetch: Optional[Callable[[str], str]] = None,
+    extra: Optional[Any] = None,
 ) -> Tuple[List[CatalogEntry], str]:
     """Return (entries, source); source is the url, or 'bundled' after a network or parse error."""
+    entries, source = _load_base_catalog(url, fetch)
+    if extra:
+        entries = merge_extra(entries, parse_extra_entries(extra))
+    return entries, source
+
+
+def _local_catalog_path(u: str) -> Optional[str]:
+    if u.lower().startswith("file:"):
+        parsed = urlparse(u)
+        return unquote(parsed.path) if not parsed.netloc else unquote(parsed.netloc + parsed.path)
+    if "://" not in u:
+        return os.path.expanduser(u)
+    return None
+
+
+def _load_base_catalog(
+    url: Optional[str], fetch: Optional[Callable[[str], str]]
+) -> Tuple[List[CatalogEntry], str]:
     url = url or DEFAULT_CATALOG_URL
 
     def _default_fetch(u: str) -> str:
+        local = _local_catalog_path(u)
+        if local is not None:
+            return Path(local).read_text(encoding="utf-8")
         with urllib.request.urlopen(u, timeout=8) as resp:  # noqa: S310
             return resp.read().decode("utf-8")
 
@@ -107,6 +176,17 @@ def configured_catalog_url() -> Optional[str]:
         return str(value) if value else None
     except Exception:
         return None
+
+
+def configured_extra_entries() -> List[Any]:
+    try:
+        from brkraw.core import config as config_core
+
+        data = config_core.load_config(root=None) or {}
+        value = ((data.get("viewer") or {}).get("plugins") or {}).get("extra")
+        return list(value) if isinstance(value, (list, tuple)) else []
+    except Exception:
+        return []
 
 
 def _norm(name: str) -> str:

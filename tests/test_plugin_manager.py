@@ -153,7 +153,7 @@ def test_bundled_catalog_has_niseg():
         pytest.skip("package data not installed")
     e = entries["niseg"]
     assert e.pypi == "niseg" and e.kinds == ["companion"] and e.brkraw == ">=0.6"
-    assert e.index == "testpypi" and e.prerelease
+    assert e.index == "pypi" and e.prerelease is False
     assert list(entries).index("niseg") == list(entries).index("brkraw-fmri") + 1
 
 
@@ -205,3 +205,43 @@ def test_no_uv_no_pip_message(monkeypatch):
     assert "/py" in msg and "no pip" in msg and "uv pip install --python /py" in msg
     assert p.pip_missing_message("/py", which=_which_none, probe=lambda c: 0) is None
     assert p.pip_missing_message("/py", which=_which_none, probe=lambda c: 1, uv="/u") is None
+
+
+def test_extra_merge_replace_and_append():
+    base = p.parse_catalog(CAT)
+    extra = p.parse_extra_entries([
+        {"name": "X", "pypi": "x-other", "kinds": ["cli"]},
+        {"name": "new", "pypi": "git+https://github.com/org/pkg"},
+    ])
+    merged = p.merge_extra(base, extra)
+    assert [e.name for e in merged] == ["X", "y", "new"]
+    assert merged[0].user and merged[0].pypi == "x-other" and merged[0].index == "pypi"
+    assert merged[2].user and not merged[1].user
+
+
+def test_extra_invalid_skipped():
+    out = p.parse_extra_entries([{"nope": 1}, "str", {"name": "ok", "kinds": 5}, {"name": "good"}])
+    assert [e.name for e in out] == ["good"]
+    assert p.parse_extra_entries("bad") == []
+
+
+def test_load_catalog_with_extra():
+    entries, src = p.load_catalog(
+        "http://x", fetch=lambda u: json.dumps(CAT), extra=[{"name": "y", "pypi": "y2"}, {"name": "z"}]
+    )
+    assert src == "http://x"
+    assert [(e.name, e.pypi) for e in entries] == [("x", "x-pkg"), ("y", "y2"), ("z", "z")]
+
+
+def test_vcs_requirement_passthrough():
+    spec = "git+https://github.com/org/pkg"
+    cmd = p.build_command("install", spec, python="/py", which=_which_uv)
+    assert cmd[-1] == spec
+
+
+def test_local_file_catalog_url(tmp_path):
+    f = tmp_path / "cat.json"
+    f.write_text(json.dumps(CAT))
+    for url in (str(f), f.as_uri()):
+        entries, src = p.load_catalog(url)
+        assert src == url and [e.name for e in entries] == ["x", "y"]

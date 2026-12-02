@@ -72,7 +72,7 @@ class PluginManagerPanel(ttk.Frame):
         self._status.grid(row=6, column=0, sticky="w", padx=6, pady=(0, 6))
 
     def refresh(self) -> None:
-        self._catalog, _src = svc.load_catalog(svc.configured_catalog_url())
+        self._catalog, _src = svc.load_catalog(svc.configured_catalog_url(), extra=svc.configured_extra_entries())
         self._installed = svc.discover_installed(catalog=self._catalog)
         self._inst.delete(*self._inst.get_children())
         for p in self._installed:
@@ -82,7 +82,7 @@ class PluginManagerPanel(ttk.Frame):
         for e in self._catalog:
             self._avail.insert("", "end", iid=e.name, text=e.name, values=(
                 e.pypi, ", ".join(e.kinds), e.brkraw,
-                e.index + (" (pre)" if e.prerelease else ""),
+                e.index + (" (pre)" if e.prerelease else "") + (" (config)" if e.user else ""),
                 svc.entry_status(e, self._installed), e.description))
 
     def _selected_entry(self) -> Optional[svc.CatalogEntry]:
