@@ -244,6 +244,106 @@ class ViewAPI:
         self._ctl.on_viewer_space_change(value)
 
 
+class PlotsAPI:
+    """Curves of extensions in the label plot window (one window per key)."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+        self._wins: Dict[str, Any] = {}
+        self._data: Dict[str, dict] = {}
+
+    @staticmethod
+    def _seq(name: str, v: Any, n: Optional[int] = None) -> List[float]:
+        try:
+            vals = [float(a) for a in v]
+        except (TypeError, ValueError):
+            raise ValueError(f"{name}: got {v!r}, expected a sequence of numbers") from None
+        if n is not None and len(vals) != n:
+            raise ValueError(f"{name}: got {len(vals)} values, expected {n} (the length of x)")
+        return vals
+
+    def show(
+        self,
+        title: str,
+        x: Sequence[float],
+        entries: Sequence[dict],
+        *,
+        x_label: str = "time (s)",
+        y_label: str = "signal",
+        window: str = "extension",
+    ) -> str:
+        """Show one curve per entry (``value``, ``name``, ``colour`` (r, g, b) or None, ``mean``,
+        ``sem`` or None; the band is mean -/+ sem). Re-showing a ``window`` key replaces its data.
+        Returns the window key. ValueError on bad input (x, mean and sem must have equal length)."""
+        _main_thread()
+        xs = self._seq("x", x)
+        rows = []
+        for k, e in enumerate(entries):
+            if not isinstance(e, dict) or "value" not in e or "mean" not in e:
+                raise ValueError(f"entries[{k}]: got {e!r}, expected a dict with value and mean")
+            value = _int(f"entries[{k}].value", e["value"])
+            mean = self._seq(f"entries[{k}].mean", e["mean"], len(xs))
+            sem = e.get("sem")
+            sem = self._seq(f"entries[{k}].sem", sem, len(xs)) if sem is not None else None
+            colour = e.get("colour")
+            if colour is None:
+                from .viewer import _LABEL_PALETTE
+                colour = _LABEL_PALETTE[k % len(_LABEL_PALETTE)]
+            try:
+                r, g, b = (int(c) for c in colour)
+                if not all(0 <= c <= 255 for c in (r, g, b)):
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ValueError(f"entries[{k}].colour: got {colour!r}, expected (r, g, b) 0-255 or None") from None
+            fin = [v for v in mean if math.isfinite(v)]
+            mu = sum(fin) / len(fin) if fin else None
+            sd = math.sqrt(sum((v - mu) ** 2 for v in fin) / (len(fin) - 1)) if len(fin) > 1 and mu is not None else None
+            rows.append({
+                "value": value, "name": str(e.get("name") or ""), "colour": "#%02x%02x%02x" % (r, g, b),
+                "n_voxels": None, "mean": mean, "sem": sem if sem is not None else [float("nan")] * len(xs),
+                "sd": sd, "stats": {"mean": mu, "sd": sd, "min": min(fin) if fin else None,
+                                    "max": max(fin) if fin else None, "tsnr": None},
+            })
+        key = str(window)
+        win = self._wins.get(key)
+        if win is None or not win.exists():
+            win = self._ctl._make_extension_plot_window(str(title), lambda k=key: self._csv(k), lambda k=key: self.close(k))
+            if win is None:
+                raise ValueError("window: no display available, cannot open a plot window")
+            self._wins[key] = win
+        win.top.title(str(title))
+        win.set_axes(str(title), str(x_label), str(y_label))
+        win.set_data(rows, xs, single_frame=len(xs) < 2)
+        self._data[key] = {"x": xs, "rows": rows}
+        return key
+
+    def close(self, key: str) -> None:
+        """Close the window of ``key`` (no-op when none is open)."""
+        _main_thread()
+        win = self._wins.pop(str(key), None)
+        self._data.pop(str(key), None)
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                logger.debug("extension plot close failed", exc_info=True)
+
+    def _csv(self, key: str) -> None:
+        d, win = self._data.get(key), self._wins.get(key)
+        if d is None or win is None:
+            return
+        from tkinter import filedialog
+        path = filedialog.asksaveasfilename(parent=win.top, defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        vis = set(win.visible_values())
+        rows = [r for r in d["rows"] if r["value"] in vis]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("x," + ",".join(f"{r['value']}_mean,{r['value']}_sem" for r in rows) + "\n")
+            for i, xv in enumerate(d["x"]):
+                fh.write(f"{xv:.9g}," + ",".join(f"{r['mean'][i]:.9g},{r['sem'][i]:.9g}" for r in rows) + "\n")
+
+
 class ViewerAPI:
     """The one entry point for viewer extensions (``app.viewer_api``)."""
 
@@ -254,6 +354,7 @@ class ViewerAPI:
         self.events = EventsAPI()
         self.rois = ROIsAPI(ctl)
         self.view = ViewAPI(ctl)
+        self.plots = PlotsAPI(ctl)
 
     def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
         """Show an array in the Viewer tab like a scan (temporary, read-only, never saved).
@@ -279,6 +380,24 @@ class ViewerAPI:
         """True while an external image is shown."""
         _main_thread()
         return self._ctl.external_mode
+
+    def get_series(self, *, timeout: Optional[float] = None) -> Tuple[Any, Any]:
+        """The whole series of the shown scan/reco as ``(array (x, y, z, t) float, affine 4x4)``.
+
+        Current slice pack and hook state, on the same display grid and orientation as
+        ``layers.get_image()``. A worker load of every frame is waited for on the main thread while the
+        Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the
+        result. In external image mode the held array is returned. A 3D scan gives ``t=1``. Raises
+        ValueError when no scan is shown (or the load fails), TimeoutError after ``timeout`` seconds.
+        """
+        _main_thread()
+        return self._ctl.get_series(timeout=timeout)
+
+    @property
+    def repetition_time(self) -> Optional[float]:
+        """TR of the shown scan in seconds (VisuAcqRepetitionTime), the ``tr`` of an external image, or None."""
+        _main_thread()
+        return self._ctl.repetition_time()
 
     def output_base(
         self,

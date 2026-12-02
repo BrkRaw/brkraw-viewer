@@ -1,3 +1,26 @@
+# Release v0.5.0b4
+
+Date: 2026-12-01
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.5.0b3
+
+Summary
+
+- Refresh also reloads the dataset in the background worker, so new scans load and a running scan shows its new frames.
+- New extension API `viewer_api.get_series()` and `viewer_api.repetition_time`.
+- New extension API `viewer_api.plots.show(...)` and `plots.close(...)`: extensions draw curves in the label plot window.
+
+New features
+
+- Extension API `viewer_api.get_series()` and `viewer_api.repetition_time` (WI-0148): the whole 4D series of the shown scan on the display grid, and its repetition time. See docs/dev/viewer-api.md.
+- Extension API `viewer_api.plots.show(title, x, entries, *, x_label, y_label, window)` and `plots.close(...)` (WI-0151): extensions draw curves (mean and SEM per label) in the label plot window. See docs/dev/viewer-api.md.
+
+Fixes
+
+- Refresh now also reloads the dataset in the background worker, so scans added after the dataset was opened load (they failed with 'Load failed') and a scan still being acquired shows its new frames (WI-0143).
+
 # Release v0.5.0b3
 
 Date: 2026-12-01
@@ -25,7 +48,6 @@ Fixes
 
 - Viewer outputs keep layout sub-folders like `brkraw convert`: a context map layout_template such as `sub-01/func/...` was flattened to `sub-01_func_...`. A layout name that is absolute or contains `..` is not used as folders but flattened into one file name, with a warning logged (WI-0129).
 - Loading a scan on Windows failed with WinError 2 because the shared memory block was closed before the main process mapped it; the worker now keeps the block until the main process releases it (WI-0113).
-- Refresh now also reloads the dataset in the background worker, so scans added after the dataset was opened load (they failed with 'Load failed') and a scan still being acquired shows its new frames.
 
 CI
 
