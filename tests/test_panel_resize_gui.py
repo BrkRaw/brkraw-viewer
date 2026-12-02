@@ -218,10 +218,16 @@ def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
     assert int(entry.cget("width")) == 8
     assert int(entry.grid_info()["row"]) == int(scale.grid_info()["row"])
     assert abs(entry.winfo_rooty() + entry.winfo_height() // 2 - scale.winfo_rooty() - scale.winfo_height() // 2) <= 12
-    before = scale.winfo_width()
-    panel.set_panel_width(panel.winfo_width() + 100, save=False)
+    gui.root.geometry("1400x900")
     _settle(gui)
-    assert scale.winfo_width() >= before + 90
+    before = scale.winfo_width()
+    panel_before = panel.winfo_width()
+    panel.set_panel_width(panel_before + 100, save=False)
+    _settle(gui)
+    # The width clamp may still limit the growth on a small screen: compare with the panel's actual growth.
+    growth = panel.winfo_width() - panel_before
+    assert growth > 0
+    assert scale.winfo_width() >= before + growth - 10
     # Crosshair and RGB share one row
     assert panel._rgb_check.master.winfo_children()[0].winfo_rooty() == panel._rgb_check.winfo_rooty()
 
