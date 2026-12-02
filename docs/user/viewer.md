@@ -47,8 +47,15 @@ The Viewer tab shows three orthogonal views of the volume: X-Z, X-Y and Z-Y.
 The views are scaled for display between the 1st and 99th percentile of the whole
 frame (from at most one million evenly spaced voxels), computed once when the frame is
 loaded. All three views and every slice of a frame use the same brightness range, so
-moving to another slice does not change how bright a value looks. There is no
-window/level control yet (see [Known limitations](#known-limitations)).
+moving to another slice does not change how bright a value looks. The Window controls
+(below) change this range.
+
+### Window controls
+
+- **Min / Max** entries and sliders set the displayed value range of the base image.
+- **Presets**: Auto (1-99 %), 0.5-99.5 %, and Full range. The **Auto** button returns to the default range.
+- **Mouse**: drag with the right button to change the window (x) and the level (y); double right-click resets.
+- The range is kept when you change slice or frame and is reset when you select another scan. PNG capture uses the current range.
 
 ## Controls
 
@@ -200,6 +207,5 @@ open. The `+` menu can also add a study folder or an archive file.
   A layer carries a single label value (painting always uses label id 1), there is no
   underlay colormap yet, and a fast diagonal drag on an oblique layer grid can leave gaps (no
   gap filling there).
-- Brightness is one range per frame as described under [Views](#views); there is no
-  window/level control yet.
+- Brightness is one range per frame unless you change it with the [Window controls](#window-controls).
 - Extensions add layers, ROIs and plots to the Viewer tab through `viewer_api`; see [the viewer API](../dev/viewer-api.md). They can still add a panel in the Extensions tab.

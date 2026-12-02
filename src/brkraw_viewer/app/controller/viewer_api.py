@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -23,6 +24,7 @@ API_VERSION = "1.0"
 EVENT_NAMES = (
     "crosshair_changed",
     "frame_changed",
+    "window_changed",
     "scan_changed",
     "roi_added",
     "roi_removed",
@@ -31,6 +33,8 @@ EVENT_NAMES = (
     "viewer_invalidated",
     "external_opened",
     "external_closed",
+    "derived_shown",
+    "derived_closed",
 )
 SPACES = ("raw", "scanner", "subject_ras")
 
@@ -182,6 +186,25 @@ class ViewAPI:
         if not 0 <= i < frames:
             raise ValueError(f"frame: got {i}, expected 0..{frames - 1}")
         self._ctl.on_viewer_frame_change(i)
+
+    @property
+    def window(self) -> Optional[Tuple[float, float]]:
+        """The (vmin, vmax) the base image is shown with; set (vmin, vmax), or None for Auto."""
+        _main_thread()
+        w = self._ctl.current_window()
+        return None if w is None else (float(w[0]), float(w[1]))
+
+    @window.setter
+    def window(self, value: Optional[Sequence[float]]) -> None:
+        _main_thread()
+        if value is None:
+            self._ctl.set_viewer_window(None)
+            return
+        try:
+            lo, hi = value
+        except (TypeError, ValueError):
+            raise ValueError(f"window: got {value!r}, expected None or (vmin, vmax)") from None
+        self._ctl.set_viewer_window((lo, hi))  # type: ignore[arg-type]
 
     @property
     def extra_indices(self) -> List[int]:
@@ -370,6 +393,69 @@ class ViewerAPI:
         _main_thread()
         self._ctl.open_external(data, affine, name=name, tr=tr)
 
+    def cache_dir(self, name: str) -> Path:
+        """Sub-folder ``name`` of the viewer cache folder (``viewer.cache.path``), created on demand.
+
+        ``name`` must match ``[A-Za-z0-9_-]+`` (else ValueError). The exit prompt that offers to
+        clear the cache folder covers it.
+        """
+        _main_thread()
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            raise ValueError(f"name: got {name!r}, expected letters, digits, '_' or '-' only")
+        from ..services import viewer_config
+
+        path = viewer_config.resolve_cache_dir() / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def scan_identity(self) -> Optional[dict]:
+        """Identity of the shown scan/reco, for cache keys (main thread).
+
+        Returns ``{"dataset_path": str, "scan_id": int, "reco_id": int, "visu_uid": str | None,
+        "study_uid": str | None}`` (``visu_uid`` is the reco's ``VisuUid``, ``study_uid`` its
+        ``VisuStudyUid``; None when the parameter is missing). None when no scan is shown. For an
+        external image: ``{"external": name, "path": its path if known}``.
+        """
+        _main_thread()
+        ctl = self._ctl
+        name = getattr(ctl, "_external_name", None)
+        if name is not None:
+            path = getattr(ctl, "_external_path", None)
+            return {"external": str(name), "path": str(path) if path else None}
+        ds = ctl.state.dataset
+        sid, rid = ds.selected_scan_id, ds.selected_reco_id
+        if ds.path is None or sid is None or rid is None:
+            return None
+
+        def _uid(params: Any, key: str) -> Optional[str]:
+            try:
+                val = params.get(key)
+            except Exception:
+                return None
+            if isinstance(val, (list, tuple)):
+                val = val[0] if val else None
+            if isinstance(val, bytes):
+                val = val.decode("utf-8", "replace")
+            if val is None:
+                return None
+            text = str(val).strip().strip("<>").strip()
+            return text or None
+
+        visu = study = None
+        try:
+            params = ctl.dataset.get_scan(int(sid)).avail[int(rid)].file_visu_pars
+            visu = _uid(params, "VisuUid")
+            study = _uid(params, "VisuStudyUid")
+        except Exception:
+            pass
+        return {
+            "dataset_path": str(ds.path),
+            "scan_id": int(sid),
+            "reco_id": int(rid),
+            "visu_uid": visu,
+            "study_uid": study,
+        }
+
     def close_external(self) -> None:
         """Leave external mode: clear the image, re-enable the tabs, fire ``external_closed``."""
         _main_thread()
@@ -381,13 +467,38 @@ class ViewerAPI:
         _main_thread()
         return self._ctl.external_mode
 
+    def show_derived(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
+        """Show an array in the Viewer tab instead of the scan image, keeping the dataset loaded.
+
+        ``data``: 3D or 4D (x, y, z[, t]) numeric array (same rules as ``open_external``), ``affine``:
+        finite 4x4, ``name``: label, ``tr``: optional seconds per frame. The dataset, the selected
+        scan/reco, the crosshair and the ROIs stay; the frame slider follows the derived image's t.
+        The status reads "<name> (derived)". Saving and Convert keep working on the scan. A second
+        call replaces the derived image. Selecting another scan, Refresh or opening a dataset closes
+        it. Fires ``derived_shown`` (payload ``name``). Bad input raises ValueError. Also works on
+        top of an external image.
+        """
+        _main_thread()
+        self._ctl.show_derived(data, affine, name=name, tr=tr)
+
+    def close_derived(self) -> None:
+        """Back to the scan image (same scan/reco, crosshair kept); fires ``derived_closed``."""
+        _main_thread()
+        self._ctl.close_derived()
+
+    @property
+    def derived_name(self) -> Optional[str]:
+        """Name of the shown derived image, or None."""
+        _main_thread()
+        return self._ctl.derived_name
+
     def get_series(self, *, timeout: Optional[float] = None) -> Tuple[Any, Any]:
         """The whole series of the shown scan/reco as ``(array (x, y, z, t) float, affine 4x4)``.
 
         Current slice pack and hook state, on the same display grid and orientation as
         ``layers.get_image()``. A worker load of every frame is waited for on the main thread while the
         Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the
-        result. In external image mode the held array is returned. A 3D scan gives ``t=1``. Raises
+        result. A derived image is not returned: it is always the scan's series. In external image mode the held array is returned. A 3D scan gives ``t=1``. Raises
         ValueError when no scan is shown (or the load fails), TimeoutError after ``timeout`` seconds.
         """
         _main_thread()

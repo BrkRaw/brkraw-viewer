@@ -386,6 +386,16 @@ class MainWindow(ttk.Frame):
         if target is not None and hasattr(target, "set_zoom_value"):
             target.set_zoom_value(value)
 
+    def set_viewer_window(self, vmin: float, vmax: float, lo: float, hi: float, *, auto: bool = True) -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        right = getattr(target, "right", None)
+        if right is not None and hasattr(right, "set_window"):
+            try:
+                right.set_window(vmin, vmax, lo, hi, auto=auto)
+            except Exception:
+                pass
+
     def set_viewer_controls_enabled(self, enabled: bool) -> None:
         tab = self.tabs.get_tab("Viewer")
         target = getattr(tab, "_tab_instance", None)

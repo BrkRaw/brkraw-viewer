@@ -41,6 +41,7 @@ class ViewerState:
     subject_pose: Optional[str] = None
     extra_indices: list[int] = field(default_factory=list)
     hook_locked: bool = False
+    window: Optional[tuple[float, float]] = None  # user (vmin, vmax) of the base image; None = Auto
 
 
 @dataclass

@@ -237,7 +237,8 @@ def test_view_setters_without_a_scan_raise(env, api):
 def test_event_names_are_the_specified_set():
     assert set(EVENT_NAMES) == {
         "crosshair_changed", "frame_changed", "scan_changed", "roi_added", "roi_removed",
-        "roi_changed", "viewer_ready", "viewer_invalidated", "external_opened", "external_closed",
+        "roi_changed", "viewer_ready", "viewer_invalidated", "external_opened", "external_closed", "derived_shown", "derived_closed",
+        "window_changed",
     }
 
 

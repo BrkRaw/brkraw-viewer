@@ -52,7 +52,13 @@ from brkraw_viewer.core.labelio import save_label_nifti
 from brkraw_viewer.core import labeltable
 from brkraw_viewer.core.painter import LabelEditor
 from brkraw_viewer.core.resample import Grid, grid_matrix, map_indices, sample_slice
-from brkraw_viewer.core.window import default_window
+from brkraw_viewer.core.window import (
+    WINDOW_PRESETS,
+    data_range,
+    default_window,
+    drag_window,
+    preset_window,
+)
 from brkraw.api.types import (
     SubjectType,
     SubjectPose,
@@ -77,6 +83,12 @@ ROI_PALETTE = (
 
 
 class ViewerController:
+    # class-level defaults so code paths work on instances built without __init__
+    _derived_name: Optional[str] = None
+    _derived_tr: Optional[float] = None
+    _derived_snap: Optional[dict] = None
+    _derived_seq: int = 0
+
     def __init__(self, *, dataset: Optional[DatasetController] = None) -> None:
         self.state = AppState()
         self.dataset = dataset or DatasetController()
@@ -108,6 +120,13 @@ class ViewerController:
         # computed from; reset when the volume object changes.
         self._viewer_windows: dict[tuple, tuple[float, float]] = {}
         self._viewer_windows_source: Optional[Callable[[], object]] = None
+        # window/level state: the frame shown, its auto window and data range, the window in use,
+        # and what (scan, reco, derived, external) the user window belongs to.
+        self._window_frame: Optional[np.ndarray] = None
+        self._window_auto: Optional[tuple[float, float]] = None
+        self._window_span: Optional[tuple[float, float]] = None
+        self._window_used: Optional[tuple[float, float]] = None
+        self._window_ident: Optional[tuple] = None
         # Layer list: index 0 is the shown scan on the display grid D;
         # other layers are drawn over it, resampled per shown slice. Arrays given in this
         # process (source "array") are held here; the Python handle adds them.
@@ -175,6 +194,10 @@ class ViewerController:
         self._convert_use_viewer_orientation: bool = True
         self._external_name: Optional[str] = None  # set while an extension's image is shown (external mode)
         self._external_tr: Optional[float] = None
+        self._derived_name: Optional[str] = None  # a derived image shown instead of the scan image
+        self._derived_tr: Optional[float] = None
+        self._derived_snap: Optional[dict] = None  # the scan view to come back to
+        self._derived_seq = 0
         # job id -> None (pending), ("ok", data, affine), ("err", message) or "abandoned" (timed out)
         self._series_jobs: dict = {}
 
@@ -369,6 +392,21 @@ class ViewerController:
 
     def get_series(self, *, timeout: Optional[float] = None) -> tuple:
         """Whole series of the shown scan on the display grid; see ``viewer_api.get_series``."""
+        if self._external_name is not None and self._derived_name is not None:
+            snap = self._derived_snap or {}
+            vol = snap.get("volume")
+            raw_aff = snap.get("affine")
+            if vol is None or raw_aff is None:
+                raise ValueError("series: got no external image, expected an open external image")
+            raw_shape = np.shape(snap.get("raw"))[:3] if snap.get("raw") is not None else np.shape(vol)[:3]
+            try:
+                aff = ras_display_affine(np.asarray(raw_aff, dtype=float), raw_shape)
+            except Exception:
+                aff = np.asarray(raw_aff, dtype=float)
+            out = np.array(vol, copy=True)
+            if out.ndim == 3:
+                out = out[..., np.newaxis]
+            return out, np.array(aff, copy=True)
         if self._external_name is not None:
             vol = self._viewer_volume
             grid = self._display_grid()
@@ -431,7 +469,9 @@ class ViewerController:
         return out, aff
 
     def repetition_time(self) -> Optional[float]:
-        """TR in seconds of the shown scan (VisuAcqRepetitionTime, ms), the external ``tr``, or None."""
+        """TR in seconds of the shown scan (VisuAcqRepetitionTime, ms), the derived or external ``tr``, or None."""
+        if self._derived_name is not None and self._derived_tr is not None:
+            return self._derived_tr
         if self._external_name is not None:
             return self._external_tr
         sid = self.state.dataset.selected_scan_id
@@ -472,6 +512,12 @@ class ViewerController:
             return
         if result.needs_confirm:
             self._on_large_load_notice(result)
+            return
+        if self._derived_name is not None:
+            # A derived image is shown: the scan result is not wanted (it is asked for again on close).
+            if result.shm_name is not None:
+                release_shared_array(result.shm_name)
+                self._send_release([result.shm_name])
             return
         if self._viewer_job_id and result.job_id != self._viewer_job_id:
             # Nobody will read this result: free its shared memory.
@@ -944,7 +990,99 @@ class ViewerController:
             window = default_window(frame3d)
             if self._viewer_windows_source is not None:
                 self._viewer_windows[key] = window
-        return window
+        ident = (
+            self.state.dataset.selected_scan_id,
+            self.state.dataset.selected_reco_id,
+            getattr(self, "_derived_name", None),
+            getattr(self, "_external_name", None),
+        )
+        if ident != self._window_ident:
+            self._window_ident = ident
+            if self.state.viewer.window is not None:
+                self.state.viewer.window = None  # another image: back to Auto
+        if self._window_frame is not frame3d:
+            self._window_span = data_range(frame3d)
+        self._window_frame = frame3d
+        self._window_auto = window
+        user = self.state.viewer.window
+        used = user if user is not None else window
+        if used != self._window_used:
+            self._window_used = used
+            self._push_window_to_view()
+        return used
+
+    def _push_window_to_view(self) -> None:
+        view = self._view
+        used = self._window_used
+        if view is None or used is None:
+            return
+        setter = getattr(view, "set_viewer_window", None)
+        if callable(setter):
+            span = self._window_span or used
+            setter(used[0], used[1], span[0], span[1], auto=self.state.viewer.window is None)
+
+    def _reset_window_state(self) -> None:
+        self.state.viewer.window = None
+        self._window_frame = None
+        self._window_auto = None
+        self._window_span = None
+        self._window_used = None
+
+    def current_window(self) -> Optional[tuple[float, float]]:
+        """The (vmin, vmax) the base image is shown with, None before an image is shown."""
+        return self._window_used
+
+    def set_viewer_window(self, window: Optional[tuple[float, float]]) -> None:
+        """Set the base-image window ``(vmin, vmax)``; None returns to Auto (1st-99th percentile)."""
+        if window is None:
+            self.state.viewer.window = None
+        else:
+            try:
+                lo, hi = float(window[0]), float(window[1])
+            except Exception:
+                raise ValueError(f"window: got {window!r}, expected None or (min, max) numbers") from None
+            if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+                raise ValueError(f"window: got {window!r}, expected finite (min, max) with max > min")
+            self.state.viewer.window = (lo, hi)
+        before = self._window_used
+        if self._window_frame is None:
+            return  # nothing shown yet; the state applies at the first render
+        self._render_viewer_views()
+        used = self._window_used
+        if used is not None and used != before:
+            self._emit_viewer_event("window_changed", vmin=used[0], vmax=used[1])
+        self._push_window_to_view()
+
+    def on_viewer_window_change(self, vmin: object, vmax: object) -> None:
+        """The min/max entries or sliders changed; an unusable pair is ignored."""
+        try:
+            lo, hi = float(vmin), float(vmax)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            self._push_window_to_view()
+            return
+        if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+            self._push_window_to_view()
+            return
+        self.set_viewer_window((lo, hi))
+
+    def on_viewer_window_preset(self, name: str) -> None:
+        """Apply a preset of WINDOW_PRESETS ("Auto (1-99 %)" is Auto mode)."""
+        if name not in WINDOW_PRESETS:
+            raise ValueError(f"preset: got {name!r}, expected one of {sorted(WINDOW_PRESETS)}")
+        if name == "Auto (1-99 %)" or self._window_frame is None:
+            self.set_viewer_window(None)
+            return
+        self.set_viewer_window(preset_window(self._window_frame, name))
+
+    def on_viewer_window_reset(self) -> None:
+        self.set_viewer_window(None)
+
+    def on_viewer_window_drag(self, base: tuple[float, float], dx: float, dy: float) -> None:
+        """Right-button drag of (dx, dy) pixels from the window ``base`` at the drag start (see drag_window)."""
+        if self._window_used is None:
+            return
+        span = self._window_span or self._window_used
+        self.set_viewer_window(drag_window(base, dx, dy, span))
 
     @property
     def layers_api(self):
@@ -1889,6 +2027,8 @@ class ViewerController:
         self._viewer_fov = None
         self._viewer_windows = {}
         self._viewer_windows_source = None
+        self._reset_window_state()
+        self._window_ident = None
         self._clear_frame_cache()
         if self._view is None:
             return
@@ -1899,6 +2039,8 @@ class ViewerController:
             self._view.set_viewer_status(status)
 
     def _request_viewer_volume(self) -> None:
+        if self._derived_name is not None:
+            return  # the derived image is held whole: no worker to ask
         if self.state.dataset.path is None:
             return
         sid = self.state.dataset.selected_scan_id
@@ -2309,12 +2451,18 @@ class ViewerController:
         base = self._timecourse_key((-1, -1, -1))
         if base is None:
             return None
-        return base + ("roi", roi["shape"], roi["geometry"], roi["axis"], roi["index"])
+        key = base + ("roi", roi["shape"], roi["geometry"], roi["axis"], roi["index"])
+        if self._derived_name is not None:
+            key = key + ("derived", self._derived_seq)
+        return key
 
     def _request_roi(self, roi: dict) -> None:
         key = self._roi_key(roi)
         if key is None or key == roi["pending"] or self._single_frame():
             return  # single-frame data has no timecourse; its plot window shows statistics
+        if self._derived_name is not None:
+            self._roi_series_local(roi, key)
+            return
         (path, sid, rid, slicepack, space, subject_type, subject_pose, fx, fy, fz, _i, extra, hook) = key[:13]
         job_id = f"roitc-{roi['id']}-{dt.datetime.now().timestamp()}"
         if roi["job_id"] is not None:
@@ -2345,6 +2493,40 @@ class ViewerController:
             )
         )
         logger.debug("ROI timecourse request: scan=%s reco=%s %s %s n=%s", sid, rid, roi["id"], roi["shape"], roi["n"])
+
+    def _roi_series_local(self, roi: dict, key: tuple) -> None:
+        """ROI mean/SD per frame of the held derived image (main thread, no worker)."""
+        vol = np.asarray(self._viewer_volume)
+        if vol.ndim != 4:
+            return
+        sub = np.take(vol, int(roi["index"]), axis=int(roi["axis"]))  # (u, v, t)
+        mask = roi["mask"]
+        if tuple(sub.shape[:2]) != tuple(mask.shape):
+            return
+        vals = np.asarray(sub[mask], dtype=float)  # (n voxels, t)
+        finite = np.isfinite(vals)
+        n = finite.sum(axis=0)
+        clean = np.where(finite, vals, 0.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = clean.sum(axis=0) / n
+            dev = np.where(finite, vals - mean, 0.0)
+            sd = np.sqrt((dev ** 2).sum(axis=0) / (n - 1))
+        sd = np.where(n == 1, 0.0, sd)
+        sd = np.where(n == 0, np.nan, sd)
+        roi["job_id"] = None
+        roi["pending"] = None
+        roi["series"] = {
+            "key": key,
+            "values": [float(v) for v in mean],
+            "sd": [float(v) for v in sd],
+            "n_mask": int(mask.sum()),
+            "n_per_frame": [int(v) for v in n],
+            "frames_expected": None,
+        }
+        self._timecourse_frames = int(vol.shape[3])
+        self._update_roi_plot(roi)
+        self._publish_rois()
+        self._emit_viewer_event("roi_changed", id=roi["id"])
 
     def _on_roi_result(self, result: TimecourseResult) -> None:
         roi = self._rois.get(self._roi_jobs.pop(result.job_id, ""))
@@ -2891,6 +3073,8 @@ class ViewerController:
         return True
 
     def _request_full_viewer_volume(self) -> None:
+        if self._derived_name is not None:
+            return
         if self.state.dataset.path is None:
             return
         sid = self.state.dataset.selected_scan_id
@@ -3244,8 +3428,8 @@ class ViewerController:
                 logger.debug("Layer removal failed", exc_info=True)
             self._drop_layer_data(lid)
 
-    def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
-        """Show ``data`` (3D or 4D) like a scan, read-only; see ``viewer_api.open_external``."""
+    def _check_array_input(self, data: Any, affine: Any, name: Any, tr: Any) -> tuple:
+        """Validate an extension image (3D or 4D numeric array, 4x4 affine, name, tr) -> (name, arr, aff, tr)."""
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"name: got {name!r}, expected a non-empty string")
         try:
@@ -3270,6 +3454,12 @@ class ViewerController:
             if isinstance(tr, bool) or not isinstance(tr, (int, float, np.integer, np.floating)) or not float(tr) > 0:
                 raise ValueError(f"tr: got {tr!r}, expected None or a positive number (seconds)")
             tr = float(tr)
+        return name, arr, aff, tr
+
+    def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
+        """Show ``data`` (3D or 4D) like a scan, read-only; see ``viewer_api.open_external``."""
+        name, arr, aff, tr = self._check_array_input(data, affine, name, tr)
+        self._end_derived(restore=False)
         if self._external_name is not None:
             self.close_external()
         elif self.state.dataset.is_open or self.state.dataset.path is not None:
@@ -3310,6 +3500,7 @@ class ViewerController:
         if self._external_name is None:
             return
         name = self._external_name
+        self._end_derived(restore=False)
         self._drop_roi("the external image was closed")
         self._clear_timecourse()
         self._clear_viewer_volume(status="No dataset open.")
@@ -3321,12 +3512,117 @@ class ViewerController:
         self._sync_view()
         self._emit_viewer_event("external_closed", name=name)
 
+    # ----- derived image (shown instead of the scan image; the dataset stays) -----
+
+    @property
+    def derived_name(self) -> Optional[str]:
+        return self._derived_name
+
+    def _snapshot_scan_view(self) -> dict:
+        st = self.state.viewer
+        return {
+            "volume": self._viewer_volume,
+            "raw": self._viewer_raw_volume,
+            "affine": self._viewer_raw_affine,
+            "shape": self._viewer_shape,
+            "frames": self._viewer_frames,
+            "slicepacks": self._viewer_slicepacks,
+            "frames_available": self._frames_available,
+            "res": self._viewer_res,
+            "cache": OrderedDict(self._frame_cache),
+            "indices": (st.x_index, st.y_index, st.z_index, st.frame_index, st.slicepack_index),
+            "extra": list(st.extra_indices or []),
+        }
+
+    def _grid_changed(self) -> None:
+        self._emit_viewer_event("viewer_invalidated")
+        try:
+            self.overlays_api.reset_grid()
+        except Exception:
+            logger.warning("Overlay reset failed", exc_info=True)
+        self._viewer_windows = {}
+        self._viewer_windows_source = None
+
+    def show_derived(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
+        """Show ``data`` (3D or 4D) instead of the scan image; see ``viewer_api.show_derived``."""
+        name, arr, aff, tr = self._check_array_input(data, affine, name, tr)
+        if self._derived_name is None:
+            if self._viewer_volume is None:
+                raise ValueError("show_derived: got no shown image, expected a shown scan or an external image")
+            self._derived_snap = self._snapshot_scan_view()
+        self._derived_seq += 1
+        self._clear_timecourse()
+        self._clear_frame_cache()
+        self._grid_changed()
+        self._derived_name = name
+        self._derived_tr = tr
+        st = self.state.viewer
+        self._viewer_raw_volume = arr
+        self._viewer_raw_affine = aff
+        shown = cast(np.ndarray, self._reorient_viewer_volume())
+        self._viewer_slicepacks = 1
+        self._viewer_frames = int(arr.shape[3]) if arr.ndim == 4 else 1
+        self._frames_available = None
+        self._viewer_volume = shown
+        self._viewer_shape = shown.shape
+        st.slicepack_index = 0
+        self._update_viewer_indices_from_shape()
+        self._render_viewer_views()
+        if self._view is not None:
+            self._view.set_viewer_controls_enabled(True)
+            self._view.set_status(f"{name} (derived)")
+        self._emit_viewer_event("viewer_ready", scan_id=self.state.dataset.selected_scan_id,
+                                reco_id=self.state.dataset.selected_reco_id, shape=tuple(shown.shape))
+        self._emit_viewer_event("derived_shown", name=name)
+
+    def _end_derived(self, *, restore: bool) -> Optional[str]:
+        """Forget the derived image; with ``restore`` put the scan view back. Returns its name."""
+        if self._derived_name is None:
+            return None
+        name = self._derived_name
+        snap = self._derived_snap or {}
+        self._derived_name = None
+        self._derived_tr = None
+        self._derived_snap = None
+        self._clear_timecourse()
+        self._clear_frame_cache()
+        if restore and snap.get("volume") is not None:
+            self._grid_changed()
+            st = self.state.viewer
+            self._viewer_volume = snap["volume"]
+            self._viewer_raw_volume = snap["raw"]
+            self._viewer_raw_affine = snap["affine"]
+            self._viewer_shape = snap["shape"]
+            self._viewer_frames = snap["frames"]
+            self._viewer_slicepacks = snap["slicepacks"]
+            self._frames_available = snap["frames_available"]
+            self._viewer_res = snap["res"]
+            self._frame_cache = snap["cache"]
+            st.x_index, st.y_index, st.z_index, st.frame_index, st.slicepack_index = snap["indices"]
+            st.extra_indices = list(snap["extra"])
+            self._update_viewer_indices_from_shape()
+            self._render_viewer_views()
+            if self._view is not None:
+                if self._external_name is not None:
+                    self._view.set_status(f"External image: {self._external_name} (read-only, not saved)")
+                else:
+                    self._view.set_status("Derived image closed.")
+        elif restore:
+            self._request_viewer_volume()
+        self._emit_viewer_event("derived_closed", name=name)
+        return name
+
+    def close_derived(self) -> None:
+        """Back to the scan image (no-op when no derived image is shown)."""
+        self._end_derived(restore=True)
+
     def action_open_dataset(self, path: Path) -> None:
         logger.debug("Open dataset: %s", path)
         old_path = self.state.dataset.path
         if old_path and str(old_path) != str(path):
             self._send_reload(old_path)
         self._send_reload(path)
+        self._end_derived(restore=False)
         if self._external_name is not None:
             self.close_external()
         summary = self.dataset.open_dataset(path)
@@ -3352,6 +3648,7 @@ class ViewerController:
             self._clear_viewer_volume(status="No image loaded.")
 
     def action_close_dataset(self) -> None:
+        self._end_derived(restore=False)
         self.dataset.close_dataset()
         self._convert_layout_cache_key = None
         self.state.dataset.path = None
@@ -3374,6 +3671,7 @@ class ViewerController:
 
     def action_select_scan(self, scan_id: int) -> None:
         logger.debug("Select scan: %s", scan_id)
+        self._end_derived(restore=False)
         self.state.dataset.selected_scan_id = int(scan_id)
         self.state.dataset.selected_reco_id = None
         self._memory_declined.clear()
@@ -3400,6 +3698,7 @@ class ViewerController:
 
     def action_select_reco(self, reco_id: int) -> None:
         logger.debug("Select reco: %s", reco_id)
+        self._end_derived(restore=False)
         self.state.dataset.selected_reco_id = int(reco_id)
         self._memory_declined.clear()
         self._reset_viewer_hook_state()
@@ -3440,6 +3739,7 @@ class ViewerController:
             self.action_open_dataset(path)
 
     def on_refresh(self) -> None:
+        self._end_derived(restore=False)
         current_tab = None
         if self._view is not None:
             try:
@@ -3646,7 +3946,7 @@ class ViewerController:
             self._publish_rois()  # the list shows the mean of the shown frame
         # The same for a converter hook: the worker holds every frame of its result and
         # main shows the frame it was sent.
-        if self._external_name is not None:
+        if self._external_name is not None or self._derived_name is not None:
             self._render_viewer_views()  # the whole 4D array is held: no worker to ask
             return
         if self._viewer_hook_enabled and self.state.viewer.rgb_mode and self._viewer_frames == 3:
@@ -3660,6 +3960,7 @@ class ViewerController:
         self._schedule_frame_request()
 
     def on_viewer_hook_toggle(self, enabled: bool, hook_name: Optional[str]) -> None:
+        self.close_derived()
         logger.debug("Viewer hook toggle: enabled=%s name=%s", enabled, hook_name)
         sid = self.state.dataset.selected_scan_id
         if sid is None:
@@ -3693,6 +3994,7 @@ class ViewerController:
         self._request_viewer_volume()
 
     def on_viewer_flip_change(self, axis: str, enabled: bool) -> None:
+        self.close_derived()
         logger.debug("Viewer flip change: %s=%s", axis, enabled)
         st = self.state.viewer
         axis_norm = (axis or "").lower()
@@ -3748,6 +4050,7 @@ class ViewerController:
         self._request_viewer_volume()
 
     def on_viewer_slicepack_change(self, value: int) -> None:
+        self.close_derived()
         self.state.viewer.slicepack_index = int(value)
         self._drop_roi()
         self._clear_frame_cache()
@@ -3871,6 +4174,7 @@ class ViewerController:
         self._update_timecourse_plot()
 
     def on_viewer_space_change(self, value: str) -> None:
+        self.close_derived()
         logger.debug("Viewer space change: %s", value)
         self.state.viewer.space = str(value)
         self._clear_frame_cache()
@@ -4074,12 +4378,14 @@ class ViewerController:
         self._timecourse_plot.set_vline(float(self.state.viewer.frame_index))
 
     def on_viewer_subject_reset(self) -> None:
+        self.close_derived()
         self._apply_subject_defaults_from_reco()
         if self._convert_use_viewer_orientation:
             self._sync_convert_orientation_from_viewer()
         self._request_viewer_volume()
 
     def on_viewer_subject_change(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
+        self.close_derived()
         self.state.viewer.subject_type = subject_type or None
         if pose_primary and pose_secondary:
             self.state.viewer.subject_pose = f"{pose_primary}_{pose_secondary}"
@@ -4091,6 +4397,7 @@ class ViewerController:
             self._request_viewer_volume()
 
     def on_viewer_hook_args_change(self, hook_args: Optional[dict]) -> None:
+        self.close_derived()
         logger.debug("Viewer hook args change: %s", bool(hook_args))
         self._drop_roi()
         self._viewer_hook_args = hook_args
@@ -4114,6 +4421,7 @@ class ViewerController:
             self._request_viewer_volume()
 
     def on_hook_options_apply(self, hook_name: str, hook_args: Optional[dict]) -> None:
+        self.close_derived()
         name = (hook_name or "").strip()
         if not name:
             return

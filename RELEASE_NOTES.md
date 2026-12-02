@@ -1,3 +1,30 @@
+# Release v0.5.0b5
+
+Date: 2026-12-01
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.5.0b4
+
+Summary
+
+- New brightness/contrast (window/level) control for the base image.
+- New extension API `viewer_api.show_derived(...)`, `close_derived()` and `derived_name`.
+- New extension API `viewer_api.cache_dir(name)`, `viewer_api.scan_identity()`, `view.window` and event `window_changed`.
+- The Layers list visibility checkbox now shows on Linux systems whose Tk font has no check-box glyph.
+
+New features
+
+- Brightness/contrast (window/level) for the base image (WI-0173): min/max entries and sliders, presets (Auto 1-99 %, 0.5-99.5 %, Full range) and an Auto button. Right-button drag changes the window (x) and level (y); a double right-click resets. The setting is kept across slices and frames and reset on another scan. PNG capture uses it. See docs/user/viewer.md.
+- Extension API `viewer_api.show_derived(data, affine, *, name, tr=None)`, `close_derived()` and `derived_name` (WI-0165): show an image computed from the scan without unloading the dataset. Events `derived_shown` and `derived_closed` (payload `name`). See docs/dev/viewer-api.md.
+- Extension API `viewer_api.cache_dir(name)` (WI-0171): a sub-folder of the viewer cache folder.
+- Extension API `viewer_api.scan_identity()` (WI-0175): dataset path, scan/reco, VisuUid and VisuStudyUid, for cache keys.
+- Extension API `view.window` property and event `window_changed` (WI-0173). See docs/dev/viewer-api.md.
+
+Fixes
+
+- The Layers list visibility checkbox is drawn as an image, so it shows on Linux systems whose Tk font has no check-box glyph (CentOS showed a code instead) (WI-0167).
+
 # Release v0.5.0b4
 
 Date: 2026-12-01

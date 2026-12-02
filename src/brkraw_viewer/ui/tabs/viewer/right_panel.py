@@ -5,6 +5,7 @@ from tkinter import ttk, messagebox
 from typing import Optional
 
 from brkraw_viewer.core.roi import RoiDrag, plane_axis
+from brkraw_viewer.core.window import WINDOW_PRESETS
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
 from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 
@@ -118,6 +119,8 @@ class ViewerRightPanel(ttk.Frame):
                 vp.bind_canvas(f"<ButtonPress-{n}>", lambda e, p=plane, n=n: self._on_tool_press(p, e, n))
                 vp.bind_canvas(f"<B{n}-Motion>", lambda e, p=plane, n=n: self._on_tool_move(p, e, n))
                 vp.bind_canvas(f"<ButtonRelease-{n}>", lambda e, p=plane, n=n: self._on_tool_release(p, e, n))
+            for n in erase_buttons:
+                vp.bind_canvas(f"<Double-ButtonPress-{n}>", lambda e, p=plane, n=n: self._on_window_reset(p, n))
             vp.bind_canvas("<Escape>", lambda _e: self._on_tool_escape())
             vp.bind_canvas("<Control-z>", lambda _e: self._paint.undo())
 
@@ -151,6 +154,8 @@ class ViewerRightPanel(ttk.Frame):
         )
         sp_row.pack(side=tk.LEFT)
 
+        self._build_window_controls(bottom_bar)
+
         self._slicepack_box = slicepack_box
         self._frame_box = frame_inner
         self._bottom_bar = bottom_bar
@@ -159,6 +164,101 @@ class ViewerRightPanel(ttk.Frame):
 
         self._last_indices: Optional[tuple[int, int, int]] = None
         self._suspend_callbacks = False
+
+    # ----- window / level of the base image -----
+
+    def _build_window_controls(self, bottom_bar: ttk.Frame) -> None:
+        self._win_min_var = tk.StringVar(master=self, value="")
+        self._win_max_var = tk.StringVar(master=self, value="")
+        self._win_preset_var = tk.StringVar(master=self, value=next(iter(WINDOW_PRESETS)))
+        self._win_drag: Optional[dict] = None
+        row = ttk.Frame(self)
+        row.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        ttk.Label(row, text="Window").pack(side=tk.LEFT, padx=(0, 4))
+        self._win_min_entry = ttk.Entry(row, textvariable=self._win_min_var, width=9)
+        self._win_min_entry.pack(side=tk.LEFT)
+        self._win_min_scale = tk.Scale(
+            row, from_=0.0, to=1.0, resolution=0.0, orient=tk.HORIZONTAL, showvalue=False, length=110,
+            command=lambda v: self._on_window_scale(),
+        )
+        self._win_min_scale.pack(side=tk.LEFT, padx=(2, 6))
+        self._win_max_entry = ttk.Entry(row, textvariable=self._win_max_var, width=9)
+        self._win_max_entry.pack(side=tk.LEFT)
+        self._win_max_scale = tk.Scale(
+            row, from_=0.0, to=1.0, resolution=0.0, orient=tk.HORIZONTAL, showvalue=False, length=110,
+            command=lambda v: self._on_window_scale(),
+        )
+        self._win_max_scale.pack(side=tk.LEFT, padx=(2, 6))
+        for entry in (self._win_min_entry, self._win_max_entry):
+            entry.bind("<Return>", lambda _e: self._on_window_entry())
+            entry.bind("<FocusOut>", lambda _e: self._on_window_entry())
+        combo = ttk.Combobox(
+            row, textvariable=self._win_preset_var, values=list(WINDOW_PRESETS), state="readonly", width=13
+        )
+        combo.pack(side=tk.LEFT, padx=(0, 4))
+        combo.bind("<<ComboboxSelected>>", lambda _e: self._on_window_preset())
+        ttk.Button(row, text="Auto", width=5, command=self._on_window_auto).pack(side=tk.LEFT)
+        self._win_span = (0.0, 1.0)
+
+    def set_window(self, vmin: float, vmax: float, lo: float, hi: float, *, auto: bool = True) -> None:
+        """Show the window in use (vmin, vmax) over the data range (lo, hi)."""
+        self._suspend_callbacks = True
+        try:
+            self._win_span = (float(lo), float(hi))
+            for scale in (self._win_min_scale, self._win_max_scale):
+                scale.configure(from_=float(lo), to=float(hi), resolution=(float(hi) - float(lo)) / 500.0)
+            self._win_min_scale.set(float(vmin))
+            self._win_max_scale.set(float(vmax))
+            self._win_min_var.set(f"{float(vmin):.6g}")
+            self._win_max_var.set(f"{float(vmax):.6g}")
+            if auto:
+                self._win_preset_var.set(next(iter(WINDOW_PRESETS)))
+        finally:
+            self._suspend_callbacks = False
+
+    def _send_window(self, vmin: object, vmax: object) -> None:
+        if self._suspend_callbacks:
+            return
+        handler = getattr(self._callbacks, "on_viewer_window_change", None)
+        if callable(handler):
+            handler(vmin, vmax)
+
+    def _on_window_entry(self) -> None:
+        self._send_window(self._win_min_var.get(), self._win_max_var.get())
+
+    def _on_window_scale(self) -> None:
+        self._send_window(self._win_min_scale.get(), self._win_max_scale.get())
+
+    def _on_window_preset(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_window_preset", None)
+        if callable(handler):
+            handler(self._win_preset_var.get())
+
+    def _on_window_auto(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_window_reset", None)
+        if callable(handler):
+            handler()
+
+    def _window_button(self, button: int) -> bool:
+        """A non-left press that drives the window (not the eraser of the drawing tool)."""
+        return button != 1 and self._tool_box.mode != "drawing"
+
+    def _on_window_reset(self, plane: str, button: int) -> None:
+        if self._window_button(button):
+            self._win_drag = None
+            self._on_window_auto()
+
+    def _window_press(self, event) -> None:
+        handler = getattr(self._callbacks, "current_window", None)
+        base = handler() if callable(handler) else None
+        self._win_drag = None if base is None else {"x": int(event.x), "y": int(event.y), "base": tuple(base)}
+
+    def _window_move(self, event) -> None:
+        drag = self._win_drag
+        handler = getattr(self._callbacks, "on_viewer_window_drag", None)
+        if drag is None or not callable(handler):
+            return
+        handler(drag["base"], int(event.x) - drag["x"], int(event.y) - drag["y"])
 
     def _create_slider_row(self, parent: tk.Misc, label: str, var: tk.IntVar, command, length: int = 140) -> tuple[ttk.Frame, tk.Scale]:
         row = ttk.Frame(parent)
@@ -262,6 +362,9 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_tool_press(self, plane: str, event, button: int = 1) -> None:
         mode = self._tool_box.mode
+        if self._window_button(button):
+            self._window_press(event)
+            return
         if mode == "selection":
             if button == 1:
                 self._on_roi_press(plane, event)
@@ -278,6 +381,9 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_tool_move(self, plane: str, event, button: int = 1) -> None:
         mode = self._tool_box.mode
+        if self._window_button(button):
+            self._window_move(event)
+            return
         if mode == "selection":
             if button == 1:
                 self._on_roi_move(plane, event)
@@ -290,6 +396,9 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_tool_release(self, plane: str, event, button: int = 1) -> None:
         mode = self._tool_box.mode
+        if self._window_button(button):
+            self._win_drag = None
+            return
         if mode == "selection":
             if button == 1:
                 self._on_roi_release(plane, event)
