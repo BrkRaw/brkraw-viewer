@@ -98,6 +98,7 @@ class PlotCanvas(ttk.Frame):
         self._bands: list[Tuple[Sequence[float], Sequence[float], str]] = []  # (low, high, colour)
         # frames never acquired: (first lost x, last lost x), shaded grey and labelled "data lost"
         self._lost: Optional[Tuple[float, float]] = None
+        self._markers: list = []  # (start, end|None, "#rrggbb", label|None)
         self._lost_tip_text = ""
         self._lost_tip = None
 
@@ -259,8 +260,10 @@ class PlotCanvas(ttk.Frame):
         y_fmt: Callable[[float], str] | None = None,
         bands: Optional[Sequence[Tuple[Sequence[float], Sequence[float], str]]] = None,
         lost: Optional[Tuple[float, float]] = None,
+        markers: Optional[Sequence[Tuple[float, Optional[float], str, Optional[str]]]] = None,
     ) -> None:
         self._mode = "lines"
+        self._markers = list(markers or [])
         self._lost = None if lost is None else (float(lost[0]), float(lost[1]))
         self._bands = [(lo, hi, col) for lo, hi, col in (bands or [])]
         self._x = x
@@ -572,6 +575,27 @@ class PlotCanvas(ttk.Frame):
             return x_max <= v <= x_min
 
         c = self._canvas
+        lo_x, hi_x = min(x_min, x_max), max(x_min, x_max)
+        legend: dict = {}
+        for m_start, m_end, m_col, m_label in self._markers:
+            if m_end is None:
+                if lo_x <= m_start <= hi_x:
+                    px = x_to_px(m_start)
+                    c.create_line(px, t, px, b, fill=m_col, dash=(4, 3), width=1, tags="marker")
+                else:
+                    continue
+            else:
+                a, z = max(m_start, lo_x), min(m_end, hi_x)
+                if z < a or m_end < lo_x or m_start > hi_x:
+                    continue
+                pa, pz = sorted((x_to_px(a), x_to_px(z)))
+                c.create_rectangle(pa, t, max(pz, pa + 1), b, fill=m_col, outline="", stipple="gray12", tags="marker")
+            if m_label:
+                legend.setdefault(m_label, m_col)
+        for row, (name, col) in enumerate(legend.items()):
+            ly = t + 10 + row * 14
+            c.create_rectangle(r - 90, ly - 4, r - 82, ly + 4, fill=col, outline="", tags="marker_legend")
+            c.create_text(r - 78, ly, text=name, fill=self.theme.text, anchor="w", tags="marker_legend")
         if self._lost is not None:
             first, last = self._lost
             left = max(l, x_to_px(max(first - 0.5, min(x_min, x_max))))

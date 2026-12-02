@@ -139,6 +139,18 @@ the kind (image, label or rgb).
 The list follows layers added or removed in the GUI, through the
 [Python layers API](../dev/hooks.md) (provisional) and on a scan reload.
 
+## Underlay
+
+The **Layers** box can show another scan of the dataset as the background (underlay), for example an anatomical scan below a functional one.
+
+- Choose any scan/reco of the open dataset as the underlay. Each image is drawn at its own resolution (nearest neighbour; optionally smoothed).
+- The shown scan is drawn over the underlay as a coloured overlay; set its colormap and opacity.
+- Values stay on the shown scan: the crosshair value, timecourse, ROI statistics and extension calls do not use the underlay.
+- A warning shows when the two images do not overlap.
+- Limits: painting and extension overlays are off while an underlay is shown, and a scan that is not 3D cannot be used as underlay.
+
+Extensions can set it through `viewer_api.set_underlay`; see [Viewer API](../dev/viewer-api.md).
+
 ## ROI timecourse
 
 The **Selection** mode of the ROI tool box draws a temporary region of interest on one view and

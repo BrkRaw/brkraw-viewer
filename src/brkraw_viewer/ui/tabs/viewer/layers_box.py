@@ -115,6 +115,36 @@ class LayersBox(ttk.LabelFrame):
         ttk.Label(self, textvariable=self.error_var, foreground="#b00020", wraplength=210).grid(
             row=3, column=0, sticky="w"
         )
+
+        # Underlay (display only): an image of another scan below the shown scan.
+        under = ttk.Frame(self)
+        under.grid(row=4, column=0, sticky="ew", pady=(ROW_GAP, 0))
+        under.columnconfigure(1, weight=1)
+        ttk.Label(under, text="Underlay").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.underlay_var = tk.StringVar(master=self, value="none")
+        self.underlay_combo = ttk.Combobox(under, textvariable=self.underlay_var, values=("none",), state="readonly", width=18)
+        self.underlay_combo.grid(row=0, column=1, sticky="ew")
+        self.underlay_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_underlay_select())
+        ttk.Label(under, text="Scan map").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=(3, 0))
+        self.underlay_cmap_var = tk.StringVar(master=self, value="gray")
+        self.underlay_cmap_combo = ttk.Combobox(
+            under, textvariable=self.underlay_cmap_var, values=CMAPS, state="readonly", width=6
+        )
+        self.underlay_cmap_combo.grid(row=1, column=1, sticky="w", pady=(3, 0))
+        self.underlay_cmap_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_underlay_style())
+        ttk.Label(under, text="Opacity").grid(row=2, column=0, sticky="w", padx=(0, 4), pady=(3, 0))
+        self.underlay_alpha_var = tk.DoubleVar(master=self, value=0.6)
+        self.underlay_alpha = ttk.Scale(
+            under, from_=0.0, to=1.0, orient=tk.HORIZONTAL, variable=self.underlay_alpha_var,
+            command=lambda _v: self._on_underlay_alpha(),
+        )
+        self.underlay_alpha.grid(row=2, column=1, sticky="ew", pady=(3, 0))
+        self.underlay_smooth_var = tk.BooleanVar(master=self, value=False)
+        self.underlay_smooth = ttk.Checkbutton(
+            under, text="Smooth overlay", variable=self.underlay_smooth_var, command=self._on_underlay_style
+        )
+        self.underlay_smooth.grid(row=3, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        self._underlay_synced: Optional[tuple] = None
         self.refresh()
 
     # ----- state -----
@@ -161,6 +191,42 @@ class LayersBox(ttk.LabelFrame):
             self._busy = False
         self._refresh_buttons()
         self._refresh_style()
+        self._refresh_underlay()
+
+    # ----- underlay -----
+
+    def _refresh_underlay(self) -> None:
+        getter = getattr(self._callbacks, "viewer_underlay_state", None)
+        state = getter() if callable(getter) else None
+        enabled = bool(state) and len(state.get("options", ())) > 1
+        self.underlay_combo.configure(state="readonly" if enabled else "disabled")
+        self.underlay_cmap_combo.configure(state="readonly" if enabled else "disabled")
+        self.underlay_alpha.configure(state="normal" if enabled else "disabled")
+        self.underlay_smooth.configure(state="normal" if enabled else "disabled")
+        if not state:
+            return
+        key = (tuple(state["options"]), state["selected"], state["cmap"], state["alpha"], state["smooth"])
+        if key == self._underlay_synced:
+            return
+        self._underlay_synced = key
+        self.underlay_combo.configure(values=tuple(state["options"]))
+        self.underlay_var.set(state["selected"])
+        self.underlay_cmap_var.set(state["cmap"])
+        self.underlay_alpha_var.set(float(state["alpha"]))
+        self.underlay_smooth_var.set(bool(state["smooth"]))
+
+    def _on_underlay_select(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_underlay_select", None)
+        if callable(handler):
+            handler(self.underlay_var.get())
+
+    def _on_underlay_alpha(self) -> None:
+        self._on_underlay_style()
+
+    def _on_underlay_style(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_underlay_style", None)
+        if callable(handler):
+            handler(self.underlay_cmap_var.get(), round(float(self.underlay_alpha_var.get()), 2), bool(self.underlay_smooth_var.get()))
 
     def _refresh_buttons(self) -> None:
         row = self._row(self._selected)

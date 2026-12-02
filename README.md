@@ -96,6 +96,7 @@ Hooks can also read and drive the Viewer tab through the extension API
 window, and an external image mode through `open_external`); see
 `docs/dev/viewer-api.md`. An example extension is `brkraw-fmri` (an fMRI tab
 with GLM, clusters and averages): `pip install "brkraw-fmri[viewer]"`.
+Plugins can also be installed from the viewer; see [Plugin manager](docs/user/plugins.md).
 
 ---
 

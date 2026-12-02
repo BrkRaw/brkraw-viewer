@@ -53,3 +53,57 @@ def test_plot_show_two_entries_in_a_window(gui):
     gui.root.update()
     assert not win.exists()
     assert key not in plots._wins
+
+
+# ---- event markers (notes/specs/viewer-plot-markers.md) ----
+
+def test_markers_validation(env):
+    plots = env.viewer_api.plots
+    for bad in (
+        [{"end": 1.0}],
+        [{"start": "a"}],
+        [{"start": 1.0, "end": 1.0}],
+        [{"start": 2.0, "end": 1.0}],
+        [{"start": float("nan")}],
+        [{"start": 1.0, "colour": (1, 2, 999)}],
+        [{"start": 1.0, "label": 3}],
+        [5],
+        "x",
+    ):
+        with pytest.raises(ValueError, match="markers"):
+            plots.show("t", X, [{"value": 1, "mean": X}], markers=bad)
+
+
+def test_markers_colour_per_label():
+    from brkraw_viewer.app.controller.viewer_api import PlotsAPI
+    m = PlotsAPI._markers([
+        {"start": 0.5, "label": "a"}, {"start": 1.5, "end": 2.0, "label": "b"},
+        {"start": 2.5, "label": "a"}, {"start": 1.0, "label": "c", "colour": (1, 2, 3)},
+    ])
+    assert m[0][2] == m[2][2] and m[0][2] != m[1][2]
+    assert m[3][2] == "#010203"
+    assert m[0][1] is None and m[1][1] == 2.0
+    assert PlotsAPI._markers(None) == []
+
+
+def test_markers_drawn_clipped_and_csv_unchanged(gui):
+    plots = gui.ctrl.viewer_api.plots
+    key = plots.show("t", X, _entries())
+    base = plots._data[key]
+    win = plots._wins[key]
+    gui.root.update()
+    assert not win.plots()[0]._canvas.find_withtag("marker")
+    plots.show("t", X, _entries(), markers=[
+        {"start": 1.0, "label": "line"},               # dashed line
+        {"start": 1.5, "end": 2.5, "label": "band"},   # band
+        {"start": 10.0, "label": "line"},              # outside: clipped
+        {"start": 5.0, "end": 6.0, "label": "band"},   # outside: clipped
+        {"start": 2.5, "end": 9.0, "label": "band"},   # partly outside: clipped to range
+    ])
+    gui.root.update()
+    c = win.plots()[0]._canvas
+    kinds = [c.type(i) for i in c.find_withtag("marker")]
+    assert kinds.count("line") == 1 and kinds.count("rectangle") == 2
+    assert len(c.find_withtag("marker_legend")) == 4  # swatch + text per label (two labels)
+    assert plots._data[key] == base  # CSV source unchanged
+    plots.close(key)

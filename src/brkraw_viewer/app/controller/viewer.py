@@ -22,6 +22,7 @@ from .helper import (
 )
 
 from .dataset import DatasetController
+from .underlay import UnderlayMixin
 from ..protocols import ViewerView, TaskPopup
 from ..state import AppState
 from ..services import memory_limit as _memory
@@ -82,7 +83,7 @@ ROI_PALETTE = (
 )
 
 
-class ViewerController:
+class ViewerController(UnderlayMixin):
     # class-level defaults so code paths work on instances built without __init__
     _derived_name: Optional[str] = None
     _derived_tr: Optional[float] = None
@@ -489,6 +490,9 @@ class ViewerController:
         return tr if math.isfinite(tr) and tr > 0 else None
 
     def _on_volume_result(self, result: LoadVolumeResult) -> None:
+        if str(result.job_id).startswith("underlay-"):
+            self._on_underlay_result(result)
+            return
         if result.job_id in self._series_jobs:
             self._on_series_result(result)
             return
@@ -1640,6 +1644,10 @@ class ViewerController:
 
     def on_viewer_paint_press(self, plane: str, row: float, col: float, mode: str, brush: int) -> bool:
         """Begin a stroke on the selected layer at a display pixel; False when no stroke starts."""
+        if self._ul_active():
+            if self._view is not None:
+                self._view.set_status("Painting is not available while an underlay is shown.")
+            return False
         target = self._paint_target()
         if target is None:
             return False
@@ -1766,7 +1774,9 @@ class ViewerController:
             self._layer_label_colors[layer.id] = colors
         return colors
 
-    def _layer_planes(self, grid: Grid, indices: tuple[int, int, int], base_frame: int) -> dict[str, list]:
+    def _layer_planes(
+        self, grid: Grid, indices: tuple[int, int, int], base_frame: int, *, force_nearest: bool = False
+    ) -> dict[str, list]:
         """Colour and alpha of every visible non-base layer on the three shown slices.
 
         Only the shown slices are sampled; the result lines up with the base views
@@ -1787,7 +1797,7 @@ class ViewerController:
                     for c in range(data.shape[3]):
                         ch = sample_slice(
                             data[:, :, :, c], matrix, grid.shape, axis, index,
-                            interpolation=layer.interpolation, fill=np.nan,
+                            interpolation="nearest" if force_nearest else layer.interpolation, fill=np.nan,
                         )
                         chans.append(ch.T if transpose else ch)
                     out[plane].append(rgb_rgba(np.stack(chans, axis=-1), alpha=layer.alpha))
@@ -1798,7 +1808,10 @@ class ViewerController:
                 vol3d = vol3d[..., 0]
             matrix = grid_matrix(grid, Grid(tuple(vol3d.shape[:3]), layer.affine, layer.space))
             for plane, axis, index, transpose in (("xy", 2, zi, True), ("xz", 1, yi, True), ("zy", 0, xi, False)):
-                values = sample_slice(vol3d, matrix, grid.shape, axis, index, interpolation=layer.interpolation)
+                values = sample_slice(
+                    vol3d, matrix, grid.shape, axis, index,
+                    interpolation="nearest" if force_nearest else layer.interpolation,
+                )
                 if transpose:
                     values = values.T
                 if layer.kind == "label":
@@ -1886,13 +1899,26 @@ class ViewerController:
         if rgb_on:
             frames = 1
         slicepacks = self._viewer_slicepacks
+        # With an underlay the views are planes of its render grid; xi, yi, zi stay the SHOWN scan's voxel.
+        ulc: Optional[dict] = None
+        if self._underlay_usable():
+            try:
+                ulc = self._underlay_render(data=data, rgb_on=rgb_on, window=window, indices=(xi, yi, zi))
+            except Exception as exc:
+                logger.warning("Underlay drawing failed: %s", exc, exc_info=True)
+                ulc = None
+        if ulc is None:
+            self._ul_grid = None
+            self._ul_cursor = None
+        view_shape = ulc["shape"] if ulc is not None else (x, y, z)
+        view_idx = ulc["cursor"] if ulc is not None else (xi, yi, zi)
         self._view.set_viewer_ranges(
-            x=x,
-            y=y,
-            z=z,
+            x=view_shape[0],
+            y=view_shape[1],
+            z=view_shape[2],
             frames=frames,
             slicepacks=slicepacks,
-            indices=(xi, yi, zi),
+            indices=view_idx,
             frame=self.state.viewer.frame_index,
             slicepack=self.state.viewer.slicepack_index,
             extra_dims=extra_dims,
@@ -1912,8 +1938,11 @@ class ViewerController:
             "xz": img_xz,
             "zy": img_zy,
         }
+        if ulc is not None:
+            views = ulc["views"]
+            x, y, z = ulc["shape"]
         # Voxel spacing in RAS order to keep viewport aspect aligned with affine.
-        res_x, res_y, res_z = self._viewer_res
+        res_x, res_y, res_z = ulc["res3"] if ulc is not None else self._viewer_res
         # NOTE: FOV is kept for reference only; render scale uses affine-based spacing.
         # Viewport expects (row_res, col_res) to match the 2D image layout.
         # img_xy shape: (y, x), img_xz: (z, x), img_zy: (y, z)
@@ -1927,6 +1956,9 @@ class ViewerController:
             "xz": (zi, xi),
             "zy": (yi, zi),
         }
+        if ulc is not None:
+            view_res = ulc["res"]
+            crosshair = ulc["crosshair"]
         # Blend fit->fill by zoom while damping overflow for highly anisotropic volumes.
         overflow_blend = 0.0
         if zoom > 1.0:
@@ -1954,14 +1986,22 @@ class ViewerController:
                 if grid is not None:
                     self._sync_base_layer(grid)
                     if len(self._layers) > 1:
-                        layer_views = self._layer_planes(grid, (xi, yi, zi), int(self.state.viewer.frame_index))
+                        if ulc is not None:
+                            layer_views = self._layer_planes(
+                                ulc["grid"], ulc["cursor"], int(self.state.viewer.frame_index),
+                                force_nearest=not self._ul_smooth,
+                            )
+                        else:
+                            layer_views = self._layer_planes(grid, (xi, yi, zi), int(self.state.viewer.frame_index))
             except Exception as exc:
                 logger.warning("Layer drawing failed: %s", exc, exc_info=True)
                 layer_views = None
+        if ulc is not None:  # the shown scan is the lowest layer over the underlay
+            layer_views = {p: [ulc["overlay"][p]] + list((layer_views or {}).get(p, [])) for p in ulc["overlay"]}
         # Extension overlays go above the layers; a failure here never hides the scan.
         try:
             ov_api = self.overlays_api
-            ov_grid = self._display_grid()
+            ov_grid = self._display_grid() if ulc is None else None  # extension overlays follow the scan's grid
             if ov_grid is not None:
                 ov_api.check_grid(ov_grid, (self.state.dataset.selected_scan_id, self.state.dataset.selected_reco_id))
                 ov_planes = ov_api.planes(ov_grid.shape)
@@ -1971,7 +2011,7 @@ class ViewerController:
             logger.warning("Overlay drawing failed: %s", exc, exc_info=True)
         self._view.set_viewer_views(
             views,
-            indices=(xi, yi, zi),
+            indices=view_idx,
             res=view_res,
             crosshair=crosshair,
             show_crosshair=self.state.viewer.show_crosshair,
@@ -1979,7 +2019,7 @@ class ViewerController:
             allow_overflow=overflow_blend > 0.0,
             overflow_blend=overflow_blend if overflow_blend > 0.0 else None,
             zoom_scale=zoom,
-            window=window,
+            window=ulc["window"] if ulc is not None else window,
             layers=layer_views,
         )
         value_text, plot_enabled = _resolve_value_display(
@@ -2009,6 +2049,10 @@ class ViewerController:
             status = f"Space: {space_str} | Hook: {hook_str} | Zoom: {zoom_str} | RGB: {rgb_str} | Crosshair: {cross_str}"
             label = f"Slicepack {self.state.viewer.slicepack_index + 1}/{slicepacks}"
             incomplete = self._incomplete_text()
+            if ulc is not None:
+                status += f" | Underlay: S{self._ul_choice[0]} R{self._ul_choice[1]}"
+                if self._ul_warning:
+                    status += f" | WARNING: {self._ul_warning}"
             self._view.set_viewer_status(f"{status} | {label}" + (f" | {incomplete}" if incomplete else ""))
 
     def _clear_viewer_volume(self, *, status: Optional[str] = None) -> None:
@@ -2019,6 +2063,8 @@ class ViewerController:
         except Exception:
             logger.warning("Overlay reset failed", exc_info=True)
         self._frames_available = None
+        self._ul_grid = None
+        self._ul_cursor = None
         self._viewer_volume = None
         self._viewer_raw_volume = None
         self._viewer_raw_affine = None
@@ -2039,6 +2085,7 @@ class ViewerController:
             self._view.set_viewer_status(status)
 
     def _request_viewer_volume(self) -> None:
+        self._refresh_underlay()
         if self._derived_name is not None:
             return  # the derived image is held whole: no worker to ask
         if self.state.dataset.path is None:
@@ -2209,6 +2256,20 @@ class ViewerController:
         plane = tuple(int(n) for a, n in enumerate(np.shape(vol)[:3]) if a != axis)
         mask = roi_mask(shape, plane, geometry)  # validates shape and geometry
         setattr(st, names[axis], idx)
+        return self._add_roi(shape, geometry, axis, idx, mask)
+
+    def _add_roi(
+        self,
+        shape: str,
+        geometry: Sequence[float],
+        axis: int,
+        idx: int,
+        mask: np.ndarray,
+        *,
+        view: Optional[tuple] = None,
+    ) -> str:
+        """Register a ROI whose ``mask`` is on slice ``idx`` of ``axis`` of the shown scan (``view``: where it was
+        drawn when that was an underlay's render grid)."""
         number = 1  # the lowest free number: deleted ids are reused, an empty list restarts at R1
         while f"R{number}" in self._rois:
             number += 1
@@ -2226,6 +2287,7 @@ class ViewerController:
             "pending": None,
             "job_id": None,
             "win": None,  # the ROI's plot window, if open
+            "view": view,  # (shape, geometry, axis, index, render shape, render affine) when drawn on an underlay
         }
         self._rois[roi_id] = roi
         self._active_roi_id = roi_id
@@ -2408,10 +2470,17 @@ class ViewerController:
         view = self._view
         st = self.state.viewer
         shown = (st.x_index, st.y_index, st.z_index)
-        outlines = [
-            (r["id"], r["shape"], r["geometry"], r["axis"], r["colour"], int(shown[r["axis"]]) == r["index"])
-            for r in self._rois.values()
-        ]
+        if self._ul_active():  # outlines are drawn in the underlay's render pixels
+            outlines = []
+            for r in self._rois.values():
+                o = self._underlay_outline(r)
+                if o is not None:
+                    outlines.append((r["id"], o[0], o[1], o[2], r["colour"], int(shown[r["axis"]]) == r["index"]))
+        else:
+            outlines = [
+                (r["id"], r["shape"], r["geometry"], r["axis"], r["colour"], int(shown[r["axis"]]) == r["index"])
+                for r in self._rois.values()
+            ]
         entries = [(r["id"], r["colour"], r["shape"], int(r["n"]), self._roi_current_mean(r)) for r in self._rois.values()]
         for name, args in (
             ("set_viewer_rois", (outlines,)),
@@ -3625,6 +3694,7 @@ class ViewerController:
         self._end_derived(restore=False)
         if self._external_name is not None:
             self.close_external()
+        self._reset_underlay()
         summary = self.dataset.open_dataset(path)
         self._forget_memory_choices()
         self._reset_viewer_hook_state()
@@ -3649,6 +3719,7 @@ class ViewerController:
 
     def action_close_dataset(self) -> None:
         self._end_derived(restore=False)
+        self._reset_underlay()
         self.dataset.close_dataset()
         self._convert_layout_cache_key = None
         self.state.dataset.path = None
@@ -3911,7 +3982,9 @@ class ViewerController:
     def on_viewer_axis_change(self, axis: str, value: int) -> None:
         st = self.state.viewer
         before = (st.x_index, st.y_index, st.z_index)
-        if axis == "x":
+        if axis in ("x", "y", "z") and self._ul_active():
+            self._ul_axis(axis, value)
+        elif axis == "x":
             st.x_index = int(value)
         elif axis == "y":
             st.y_index = int(value)
@@ -4068,18 +4141,26 @@ class ViewerController:
     def on_viewer_jump(self, x: int, y: int, z: int) -> None:
         st = self.state.viewer
         before = (st.x_index, st.y_index, st.z_index)
-        st.x_index = int(x)
-        st.y_index = int(y)
-        st.z_index = int(z)
+        if self._ul_active():
+            self._ul_jump(int(x), int(y), int(z))  # render pixels of the underlay
+        else:
+            st.x_index = int(x)
+            st.y_index = int(y)
+            st.z_index = int(z)
         self._render_viewer_views()
         self._emit_crosshair(before)
 
     def on_viewer_roi_set(self, shape: str, geometry: Sequence[float], axis: int) -> None:
         """A ROI drag ended on the Viewer tab: add a ROI on the shown slice of ``axis``."""
         try:
-            self.set_roi(shape, geometry, axis=int(axis))
+            if self._ul_active():
+                self._set_roi_from_view(shape, geometry, int(axis))
+            else:
+                self.set_roi(shape, geometry, axis=int(axis))
         except ValueError as exc:
             logger.info("ROI not set: %s", exc)
+            if self._view is not None:
+                self._view.set_status(f"ROI not set: {exc}")
             self._publish_rois()
 
     def on_viewer_roi_clear(self) -> None:
@@ -4132,7 +4213,12 @@ class ViewerController:
             new_zoom = current * factor
         except Exception:
             new_zoom = 1.0
-        if plane and rc is not None:
+        if plane and rc is not None and self._ul_active():
+            try:
+                self._ul_plane_point(plane, int(rc[0]), int(rc[1]))
+            except Exception:
+                pass
+        elif plane and rc is not None:
             row, col = rc
             try:
                 # Move crosshair to the hovered voxel in the active plane.
