@@ -202,4 +202,4 @@ open. The `+` menu can also add a study folder or an archive file.
   gap filling there).
 - Brightness is one range per frame as described under [Views](#views); there is no
   window/level control yet.
-- Extensions cannot draw on the Viewer tab; they add a panel in the Extensions tab.
+- Extensions add layers, ROIs and plots to the Viewer tab through `viewer_api`; see [the viewer API](../dev/viewer-api.md). They can still add a panel in the Extensions tab.

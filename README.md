@@ -90,14 +90,32 @@ compatible with BrkRaw rules, specs, and converter hooks. The current host
 calls `build_tab` when a panel is selected; see `docs/dev/hooks.md` for the
 implemented interface and entry point setup.
 
+Hooks can also read and drive the Viewer tab through the extension API
+`viewer_api` (layers, ROIs, view, events, overlays, output helpers,
+`get_series` and `repetition_time`, `plots.show` for curves in the label plot
+window, and an external image mode through `open_external`); see
+`docs/dev/viewer-api.md`. An example extension is `brkraw-fmri` (an fMRI tab
+with GLM, clusters and averages): `pip install "brkraw-fmri[viewer]"`.
+
 ---
 
 ## Installation
 
 On Windows, use the installer wizard; see [Install on Windows](docs/install-windows.md).
+On macOS, use the `.dmg` installer (Apple silicon and Intel; the app is not
+notarized, so macOS asks you to confirm the first open); see
+[Install on macOS](docs/install-macos.md).
 
-The viewer needs Python 3.9 or newer and `brkraw` 0.6.1rc2 or newer, below 0.7 (the
+The viewer needs Python 3.9 or newer and `brkraw` 0.6.1rc3 or newer, below 0.7 (the
 `brkraw` 0.6 API; older `brkraw` releases are not supported by this version).
+
+To install a beta (a pre-release) from TestPyPI with pip or uv, let the
+dependencies come from PyPI:
+
+    pip install --pre brkraw-viewer \
+        --index-url https://test.pypi.org/simple/ \
+        --extra-index-url https://pypi.org/simple/
+
 For development and testing, install in editable mode:
 
     pip install -e .
@@ -161,6 +179,19 @@ archives using `Load` (folder or archive file).
   map or config template), a layout key browser, optional JSON/YAML metadata
   sidecar, converter hook options, and an option to reuse the Viewer
   orientation. Work runs in a separate worker process.
+- ROI tool: draw temporary ROIs on a view (square or circle), keep several at
+  once in an ROI list, and read statistics for the frame series (mean, SD,
+  min, max and tSNR) in a plot window with a mean +/- 1 SEM band and CSV
+  export. Label layers get a per-label timecourse plot.
+- Layers box and label painting: add, select and delete layers (image, rgb and
+  label layers), paint a label layer with a brush (undo, erase) and save it as
+  NIfTI.
+- Refresh: re-reads the settings and reopens the dataset, so scans added
+  later load.
+- Outputs: files written from the viewer keep layout sub-folders, as in
+  `brkraw convert`.
+- External image mode: an extension can show a 3D or 4D array (for example a
+  NIfTI) in the Viewer tab (see `docs/dev/viewer-api.md`).
 - Registry window: add the current session, a folder or an archive; remove
   entries; open an entry.
 - Extensions tab: pick a viewer hook found through `brkraw.viewer.hook`.
@@ -171,16 +202,17 @@ archives using `Load` (folder or archive file).
 
 ## Known limitations
 
-- The Viewer tab shows a single image volume. The layer core (grids, resampling,
-  layer composition, ROI statistics) is in `brkraw_viewer.core`, but the tab has no
-  controls for extra layers or ROIs yet; label editing is planned.
+- The Viewer tab shows one image volume at a time; extra layers are
+  overlays (label and rgb layers). A label layer carries a single label value
+  (painting always uses label id 1), and there is no underlay colormap yet.
 - Brightness is one range per frame (1st to 99th percentile of the whole frame), the
   same on every slice; there is no window/level control yet.
 - When a whole scan has been read, the worker process keeps that one copy so frames
   and timecourses are fast, and frees it when another scan is selected. It keeps the
   loader of every dataset opened earlier until the viewer is closed.
-- Viewer hooks add a panel in the Extensions tab; there is no supported way for a
-  hook to draw on the Viewer tab (see `docs/dev/hooks.md`).
+- Extensions add a panel in the Extensions tab and use `viewer_api` to work
+  with the Viewer tab; `viewer_api` is version 1.0 and may still change (see
+  `docs/dev/viewer-api.md`).
 
 ---
 

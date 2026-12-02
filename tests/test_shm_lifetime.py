@@ -107,6 +107,7 @@ def test_send_release_is_silent_on_posix(monkeypatch):
 def test_stale_result_sends_release(monkeypatch):
     monkeypatch.setattr(shm, "_IS_WINDOWS", True)
     ctrl, sent = _controller()
+    ctrl._series_jobs = {}
     ctrl._popups = {}
     ctrl._view = None
     ctrl._viewer_job_id = "current"
