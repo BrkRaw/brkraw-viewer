@@ -244,7 +244,7 @@ def test_colormap_and_range_apply_to_an_image_layer(gui):
     _select(gui, img)
     assert _state(box.cmap_combo) == "readonly" and _state(box.apply_button) == "normal"
     assert _state(box.min_entry) == "normal" and _state(box.max_entry) == "normal"
-    assert tuple(box.cmap_combo.cget("values")) == ("gray", "hot", "red", "green", "blue")
+    assert tuple(box.cmap_combo.cget("values")) == ("gray", "hot", "jet", "red", "green", "blue")
     assert box.cmap_var.get() == "gray" and box.min_var.get() == box.max_var.get() == ""
 
     box.cmap_var.set("hot")
@@ -301,8 +301,8 @@ def test_invalid_ranges_change_nothing_and_show_an_error(gui):
     box.apply_button.invoke()
     gui.root.update()
     assert box.error_var.get() == "" and ctrl._layers.get(img).window == (1.0, 2.0)
-    with pytest.raises(ValueError, match="cmap: got 'jet', expected one of"):
-        ctrl.on_viewer_layer_style(img, "jet", None)
+    with pytest.raises(ValueError, match="cmap: got 'nope', expected one of"):
+        ctrl.on_viewer_layer_style(img, "nope", None)
     with pytest.raises(ValueError, match="window: got .* expected finite"):
         ctrl.on_viewer_layer_style(img, "gray", (2, 1))
     lab = _add_label(gui)

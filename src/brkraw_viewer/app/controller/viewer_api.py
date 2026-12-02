@@ -35,6 +35,7 @@ EVENT_NAMES = (
     "external_closed",
     "derived_shown",
     "derived_closed",
+    "underlay_changed",
 )
 SPACES = ("raw", "scanner", "subject_ras")
 
@@ -170,7 +171,7 @@ class ViewAPI:
             if not 0 <= i < n:
                 raise ValueError(f"{name}: got {i}, expected 0..{n - 1}")
             vals.append(i)
-        self._ctl.on_viewer_jump(*vals)
+        self._ctl.set_crosshair_data(*vals)
 
     @property
     def frame(self) -> int:
@@ -285,6 +286,50 @@ class PlotsAPI:
             raise ValueError(f"{name}: got {len(vals)} values, expected {n} (the length of x)")
         return vals
 
+    @staticmethod
+    def _markers(markers: Optional[Sequence[dict]]) -> List[tuple]:
+        """Validate ``markers`` into (start, end|None, "#rrggbb", label|None) tuples."""
+        if markers is None:
+            return []
+        if isinstance(markers, (str, bytes, dict)):
+            raise ValueError(f"markers: got {markers!r}, expected a list of dicts")
+        from .viewer import _LABEL_PALETTE
+        out: List[tuple] = []
+        by_label: Dict[Optional[str], tuple] = {}
+        for k, m in enumerate(markers):
+            if not isinstance(m, dict) or "start" not in m:
+                raise ValueError(f"markers[{k}]: got {m!r}, expected a dict with start")
+            try:
+                start = float(m["start"])
+                end = None if m.get("end") is None else float(m["end"])
+            except (TypeError, ValueError):
+                raise ValueError(f"markers[{k}]: start/end must be numbers, got {m!r}") from None
+            if not math.isfinite(start) or (end is not None and not math.isfinite(end)):
+                raise ValueError(f"markers[{k}]: start/end must be finite, got {m!r}")
+            if end is not None and end <= start:
+                raise ValueError(f"markers[{k}].end: got {end}, expected None or > start ({start})")
+            label = m.get("label")
+            if label is not None and not isinstance(label, str):
+                raise ValueError(f"markers[{k}].label: got {label!r}, expected str or None")
+            colour = m.get("colour")
+            if colour is not None:
+                try:
+                    r, g, b = (int(c) for c in colour)
+                    if not all(0 <= c <= 255 for c in (r, g, b)):
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise ValueError(f"markers[{k}].colour: got {colour!r}, expected (r, g, b) 0-255 or None") from None
+                hexc = "#%02x%02x%02x" % (r, g, b)
+            elif label in by_label:
+                hexc = by_label[label][0]
+            else:
+                pr, pg, pb = _LABEL_PALETTE[len(by_label) % len(_LABEL_PALETTE)]
+                hexc = "#%02x%02x%02x" % (int(pr), int(pg), int(pb))
+            if label not in by_label or colour is not None:
+                by_label.setdefault(label, (hexc,))
+            out.append((start, end, hexc, label))
+        return out
+
     def show(
         self,
         title: str,
@@ -294,12 +339,18 @@ class PlotsAPI:
         x_label: str = "time (s)",
         y_label: str = "signal",
         window: str = "extension",
+        markers: Optional[Sequence[dict]] = None,
     ) -> str:
         """Show one curve per entry (``value``, ``name``, ``colour`` (r, g, b) or None, ``mean``,
         ``sem`` or None; the band is mean -/+ sem). Re-showing a ``window`` key replaces its data.
-        Returns the window key. ValueError on bad input (x, mean and sem must have equal length)."""
+        Returns the window key. ValueError on bad input (x, mean and sem must have equal length).
+
+        ``markers``: list of dicts ``start`` (x units), ``end`` (None: dashed vertical line at start;
+        > start: light background band), ``label``, ``colour`` (r, g, b) or None (one colour per label,
+        default palette by label order). Display only: the exported CSV is unchanged."""
         _main_thread()
         xs = self._seq("x", x)
+        marks = self._markers(markers)
         rows = []
         for k, e in enumerate(entries):
             if not isinstance(e, dict) or "value" not in e or "mean" not in e:
@@ -336,6 +387,8 @@ class PlotsAPI:
             self._wins[key] = win
         win.top.title(str(title))
         win.set_axes(str(title), str(x_label), str(y_label))
+        if hasattr(win, "set_markers"):
+            win.set_markers(marks)
         win.set_data(rows, xs, single_frame=len(xs) < 2)
         self._data[key] = {"x": xs, "rows": rows}
         return key
@@ -392,6 +445,37 @@ class ViewerAPI:
         """
         _main_thread()
         self._ctl.open_external(data, affine, name=name, tr=tr)
+
+    @property
+    def underlay(self) -> Optional[dict]:
+        """The chosen underlay ``{"scan_id", "reco_id"}`` (display only), or None."""
+        _main_thread()
+        return self._ctl.underlay_choice
+
+    def set_underlay(self, scan_id: int, reco_id: int = 1) -> None:
+        """Show scan ``scan_id`` / reco ``reco_id`` of the open dataset below the shown scan (display only).
+
+        The shown scan keeps its own grid and stays the source of every value, timecourse and ROI
+        statistic; fMRI results and layers are kept. Fires ``underlay_changed`` (``scan_id``, ``reco_id``).
+        ValueError for a scan or reco not in the open dataset.
+        """
+        _main_thread()
+        self._ctl.set_underlay(_int("scan_id", scan_id), _int("reco_id", reco_id))
+
+    def get_underlay(self) -> Optional[Tuple[Any, Any]]:
+        """``(data, affine)`` of the current underlay, or None when no underlay is set (or it is still loading).
+
+        ``data`` is the 3D (x, y, z) float image as displayed, at its native resolution (never resampled to the
+        shown scan); ``affine`` is the 4x4 voxel-to-world affine used to place it on screen, in the same space as
+        the shown scan's affine. Both are copies: changing them does not change what is drawn.
+        """
+        _main_thread()
+        return self._ctl.underlay_data()
+
+    def clear_underlay(self) -> None:
+        """Remove the underlay (fires ``underlay_changed`` with ``scan_id`` and ``reco_id`` None when one was set)."""
+        _main_thread()
+        self._ctl.clear_underlay()
 
     def cache_dir(self, name: str) -> Path:
         """Sub-folder ``name`` of the viewer cache folder (``viewer.cache.path``), created on demand.

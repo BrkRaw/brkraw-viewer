@@ -69,6 +69,7 @@ callback is logged (logger `brkraw_viewer.viewer_api`) and never stops the viewe
 | `roi_added`, `roi_removed`, `roi_changed` | `id` |
 | `viewer_ready` | `scan_id` and further keyword arguments; accept `**kwargs` |
 | `window_changed` | `vmin, vmax` (the base image brightness range changed) |
+| `underlay_changed` | `scan_id, reco_id` (both None when the underlay is cleared) |
 | `derived_shown` | `name` (a derived image is shown) |
 | `derived_closed` | none (the scan image is back) |
 | `external_opened` | `name` (an external image is shown) |
@@ -196,3 +197,34 @@ class MyExtension:
 ```
 
 The ROI `geometry` layout depends on `shape`; see `ViewerController.set_roi` for the accepted shapes.
+
+## Underlay
+
+Display only: another scan of the open dataset is drawn below the shown scan. The shown scan stays the source of every value, timecourse and ROI statistic. Main thread only.
+
+- `viewer_api.underlay`: `{"scan_id", "reco_id"}` of the chosen underlay, or None.
+- `viewer_api.set_underlay(scan_id, reco_id=1)`: shows that scan/reco as the underlay. Raises `ValueError` for a scan or reco not in the open dataset; a non-3D scan fails to load as underlay.
+- `viewer_api.clear_underlay()`: removes it.
+- `viewer_api.get_underlay()`: returns `(data, affine)`, copies of the current underlay at its native resolution in the display (RAS) orientation; the affine is the one used to draw the underlay. Returns None when no underlay is set or it is still loading. Main thread only.
+
+```python
+under = viewer_api.get_underlay()
+if under is not None:
+    u_data, u_affine = under
+    # voxel of the underlay for a world point: inv(u_affine) @ [x, y, z, 1]
+    # combine with the affine of the shown scan to resample between the two grids
+```
+- Event `underlay_changed` (`scan_id`, `reco_id`; both None when cleared).
+
+While an underlay is shown, painting and extension overlays are off.
+
+## Markers in `plots.show`
+
+`plots.show(..., markers=None)` accepts a list of dicts: `start` (x units, required), `end` (None draws a dashed vertical line at `start`; a number greater than `start` draws a light band), `label` (str or None) and `colour` ((r, g, b) 0-255 or None; default one colour per label). A legend lists the labels. Display only: the CSV export is unchanged. Bad input raises `ValueError`.
+
+```python
+viewer_api.plots.show("Task", x, entries, markers=[
+    {"start": 10.0, "end": 20.0, "label": "stim"},
+    {"start": 40.0, "label": "cue"},
+])
+```
