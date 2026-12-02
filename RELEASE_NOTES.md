@@ -1,3 +1,49 @@
+# Release v0.5.0b7
+
+Date: 2026-12-02
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.5.0b6
+
+Summary
+
+- New `viewer_api.get_underlay()`: extensions can read the underlay data and affine.
+- New "jet" colour map for layers.
+
+New features
+
+- `viewer_api.get_underlay()` (WI-0198): returns `(data, affine)` copies of the current underlay at its native resolution in the display (RAS) orientation, the affine being the one used to draw it; None when no underlay is set or it is still loading. Main thread only. See docs/dev/viewer-api.md.
+- "jet" colour map (WI-0200): layer colour maps are now gray, hot, jet, red, green, blue, also in the Layers box and the underlay overlay colour map list. See docs/user/viewer.md.
+
+Fixes
+
+- plots.show markers (WI-0203): markers are now drawn when a plot is shown again (the redraw is scheduled with after_idle). The GUI tests now expect the jet colour map.
+
+# Release v0.5.0b6
+
+Date: 2026-12-02
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.5.0b5
+
+Summary
+
+- New underlay: show any scan/reco of the dataset as the background of the shown scan.
+- New Plugin manager in the Extensions tab: install, update and remove viewer plugins.
+- New `viewer_api.plots.show(markers=...)`: onset lines and duration bands in extension plots.
+
+New features
+
+- Underlay from another scan (WI-0181), in the Layers box: any scan/reco of the dataset is drawn as the background, each image at its own resolution (nearest neighbour; optional smoothing), and the shown scan is drawn over it as a coloured overlay (colormap, opacity). Data (crosshair value, timecourse, ROI statistics, extension calls) stays on the shown scan. A warning shows when the images do not overlap. Limits: painting and extension overlays are off while an underlay is shown; a scan that is not 3D fails to load as underlay. API: `viewer_api.underlay`, `set_underlay`, `clear_underlay` and event `underlay_changed`. See docs/user/viewer.md and docs/dev/viewer-api.md.
+- Plugin manager (WI-0182, WI-0184, WI-0185), in the Extensions tab ("Plugins..."): lists installed plugins and a catalog (brkraw-fmri, brkraw-backup, brkraw-dti, brkraw-mrs, brkraw-bids). Install, update, remove, or install by name, through uv or pip into the running environment; the command is shown before it runs. Restart the viewer to load a new extension. See docs/user/plugins.md.
+- `viewer_api.plots.show(markers=...)` (WI-0189): onset lines and duration bands with a legend in extension plots. See docs/dev/viewer-api.md.
+
+Fixes
+
+- None.
+
 # Release v0.5.0b5
 
 Date: 2026-12-01

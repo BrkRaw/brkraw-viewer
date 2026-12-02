@@ -46,6 +46,7 @@ class LabelPlotWindow:
         self._x_label = "Frame"
         self._y_label = ""
         self._hidden: set[int] = set()
+        self._markers: list = []
         self._check_vars: dict[int, tk.BooleanVar] = {}
         self.top = tk.Toplevel(parent)
         self.top.title(title)
@@ -130,6 +131,10 @@ class LabelPlotWindow:
     def set_axes(self, title: str, x_label: str, y_label: str) -> None:
         """Plot title and axis labels (defaults: the label plot's)."""
         self._title, self._x_label, self._y_label = str(title), str(x_label), str(y_label)
+
+    def set_markers(self, markers: Sequence[tuple]) -> None:
+        """Event markers (start, end|None, "#rrggbb", label|None); display only, drawn at the next render."""
+        self._markers = list(markers)
 
     def set_message(self, text: str) -> None:
         self._entries, self._message = [], text
@@ -233,6 +238,7 @@ class LabelPlotWindow:
                 y_fmt=lambda v: f"{v:.1E}",
                 ylim=self.yrange.ylim,
                 bands=[self._band(e) for e in visible],
+                markers=self._markers,
             )
             self._plots = [canvas]
             return
@@ -247,6 +253,7 @@ class LabelPlotWindow:
                 y_fmt=lambda v: f"{v:.1E}",
                 ylim=self.yrange.ylim,
                 bands=[self._band(e)],
+                markers=self._markers,
             )
             self._plots.append(canvas)
 

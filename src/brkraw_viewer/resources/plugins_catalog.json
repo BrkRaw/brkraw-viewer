@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "name": "brkraw-fmri",
+      "pypi": "brkraw-fmri",
+      "kinds": ["viewer-extension", "cli"],
+      "brkraw": ">=0.6",
+      "description": "fMRI tools for BrkRaw: viewer tab and command line.",
+      "homepage": "https://github.com/BrkRaw/brkraw-fmri",
+      "index": "testpypi",
+      "prerelease": true
+    },
+    {
+      "name": "brkraw-backup",
+      "pypi": "brkraw-backup",
+      "kinds": ["cli"],
+      "brkraw": ">=0.6",
+      "description": "Backup helpers for Bruker study folders.",
+      "homepage": "https://github.com/BrkRaw/brkraw-backup",
+      "index": "pypi",
+      "prerelease": false
+    },
+    {
+      "name": "brkraw-dti",
+      "pypi": "brkraw-dti",
+      "kinds": ["hook", "viewer-extension"],
+      "brkraw": ">=0.6",
+      "description": "DTI converter hook and viewer extension (check availability).",
+      "homepage": "https://github.com/BrkRaw/brkraw-dti",
+      "index": "pypi",
+      "prerelease": false
+    },
+    {
+      "name": "brkraw-mrs",
+      "pypi": "brkraw-mrs",
+      "kinds": ["hook"],
+      "brkraw": ">=0.6",
+      "description": "MRS support (check availability).",
+      "homepage": "https://github.com/BrkRaw/brkraw-mrs",
+      "index": "pypi",
+      "prerelease": false
+    },
+    {
+      "name": "brkraw-bids",
+      "pypi": "brkraw-bids",
+      "kinds": ["cli", "hook"],
+      "brkraw": ">=0.6",
+      "description": "BIDS export (check availability).",
+      "homepage": "https://github.com/BrkRaw/brkraw-bids",
+      "index": "pypi",
+      "prerelease": false
+    }
+  ]
+}
