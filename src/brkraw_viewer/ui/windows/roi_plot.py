@@ -30,6 +30,8 @@ class RoiPlotWindow:
         self.colour = colour
         self._on_close = on_close
         self.top = tk.Toplevel(parent)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(self.top)
         self.top.title(title)
         self.top.geometry("520x380")
         try:

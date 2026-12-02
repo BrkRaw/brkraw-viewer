@@ -175,8 +175,9 @@ def _fit_check(panel, root):
         for child in sec.body.winfo_children():
             assert child.winfo_reqwidth() <= sec_w, (name, child, child.winfo_reqwidth(), sec_w)
     assert panel.layers_frame.winfo_reqwidth() <= panel.winfo_width()
-    assert not panel._scroll.winfo_ismapped() or panel._inner.winfo_reqwidth() <= panel._canvas.winfo_width()
-    assert panel._inner.winfo_reqwidth() <= panel._canvas.winfo_width()
+    # the width belongs to the user: a section wider than the panel is clipped with a horizontal scrollbar
+    assert panel._inner.winfo_reqwidth() <= panel._canvas.winfo_width() or panel._hscroll.winfo_ismapped()
+    assert panel._inner.winfo_width() >= panel._inner.winfo_reqwidth()
 
 
 def test_section_order_and_layers_pinned(gui):

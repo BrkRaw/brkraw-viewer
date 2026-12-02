@@ -5,10 +5,10 @@ from tkinter import ttk
 from typing import Callable, Optional
 
 
-class CollapsibleSection(ttk.Frame):
+class CollapsibleSection(ttk.LabelFrame):
     """A header line (toggle glyph plus title) that shows or hides a body frame on click.
 
-    Hiding uses ``grid_remove``: the body and everything in it keep their state, variables and callbacks.
+    A framed card (same border as the Layers box). Hiding uses ``grid_remove``: the body and everything in it keep their state, variables and callbacks.
     Put the content into ``body``.
     """
 
@@ -23,7 +23,7 @@ class CollapsibleSection(ttk.Frame):
         expanded: bool = True,
         on_toggle: Optional[Callable[[bool], None]] = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, text="", padding=2)  # a bordered card: header and body inside
         self._title = str(title)
         self._expanded = bool(expanded)
         self._on_toggle = on_toggle

@@ -4,14 +4,14 @@ Viewer extensions (brkraw-fmri, brkraw-backup, brkraw-dti, brkraw-mrs, brkraw-bi
 
 ## Open it
 
-Extensions tab, then **Plugins...**. The window lists the installed plugins and a catalog of known ones.
+The **Plugins** tab of the main window lists the installed plugins and a catalog of known ones. The **Plugins...** button in the Extensions tab switches to this tab.
 
 ## Actions
 
 - Install a catalog plugin, update an installed one, or remove it.
 - Install by name: type a package name (for example `brkraw-dti`) to install a plugin that is not in the catalog.
 - The installer is uv when available, otherwise pip, and it acts on the running environment. The exact command is shown before it runs.
-- Restart the viewer after an install so the new extension loads.
+- After an install, the extension list in the Extensions tab refreshes by itself, so a newly installed extension can be chosen at once. Updating or removing an extension that is already loaded needs a restart of the viewer; the tab says so.
 
 ## Catalog
 
@@ -27,8 +27,9 @@ See [Config](config.md) for the config file.
 
 ## Pre-releases (TestPyPI)
 
-Catalog entries marked as pre-releases are installed from TestPyPI (`https://test.pypi.org/simple/`) with PyPI as the extra index, so dependencies still resolve.
+Catalog entries marked as pre-releases are installed with PyPI (`https://pypi.org/simple/`) as the main index and TestPyPI (`https://test.pypi.org/simple/`) as the extra index. PyPI is searched first, so a package that exists on PyPI is never replaced by a TestPyPI copy, and a pre-release only on TestPyPI is still found.
 
 ## If something fails
 
 The installer output is shown in the window. Fix the cause (network, permissions on the environment) and run the action again.
+

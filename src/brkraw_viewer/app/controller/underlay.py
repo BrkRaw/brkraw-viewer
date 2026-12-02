@@ -33,6 +33,7 @@ from ..workers.shm import release_shared_array
 logger = logging.getLogger(__name__)
 
 UNDERLAY_NONE = "none"
+UNDERLAY_ROW_ID = "__underlay__"  # id of the underlay row in the Layers list
 #: (plane name, axis, True when the sampled slice is transposed for display)
 _PLANES = (("xy", 2, True), ("xz", 1, True), ("zy", 0, False))
 
@@ -47,6 +48,7 @@ class UnderlayMixin:
     _ul_cmap: str = "gray"  # colormap of the shown scan drawn over the underlay
     _ul_alpha: float = 0.6
     _ul_smooth: bool = False
+    _ul_visible: bool = True  # the underlay row's check box
     _ul_window: Optional[tuple] = None  # the underlay's own window; None = Auto
     _ul_grid: Optional[Grid] = None  # render grid of the last draw
     _ul_n: tuple = (1, 1, 1)
@@ -117,6 +119,7 @@ class UnderlayMixin:
 
     def _reset_underlay(self, *, render: bool = False) -> None:
         had = self._ul_choice is not None
+        self._ul_visible = True
         self._ul_choice = None
         self._underlay = None
         self._ul_job = None
@@ -371,6 +374,8 @@ class UnderlayMixin:
         for name, axis, transpose in _PLANES:
             index = cur[axis]
             base = _ul.underlay_plane(udata, n, axis, index)
+            if not self._ul_visible:
+                base = np.zeros_like(base, dtype=float)
             views[name] = base.T if transpose else base
             if rgb_on:
                 chans = []

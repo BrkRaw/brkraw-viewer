@@ -35,5 +35,6 @@ class StatusBar(ttk.Frame):
                 self,
                 image=self._worker_icon,
                 command=on_open_worker_log,
+                tooltip="Log",
             )
             btn.grid(row=0, column=1, sticky="nsew", padx=(4, 10), pady=2)

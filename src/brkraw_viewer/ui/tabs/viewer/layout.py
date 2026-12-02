@@ -8,3 +8,37 @@ COL_GAP = 4  # horizontal gap between a label and its field, or between buttons
 SECTION_GAP = 4  # vertical gap between sections
 BUTTON_WIDTH = 6  # width (characters) of buttons that sit in one row
 LAYER_BUTTON_WIDTH = 15  # the Layers box buttons (the longest label is "New label layer")
+MIN_PANEL_WIDTH = 260  # smallest width the user can drag the side panel to (pixels)
+MIN_TOOLS_HEIGHT = 60  # smallest height of the scrolling tools area above the Layers box (pixels)
+LABEL_CHARS = 8  # the shared label column is as wide as this many digits of the default font
+
+
+def label_minsize(widget) -> int:
+    """Pixel width of the label column every section of the side panel uses (one shared width)."""
+    try:
+        from tkinter import font as tkfont
+
+        return int(tkfont.nametofont("TkDefaultFont", root=widget).measure("0" * LABEL_CHARS))
+    except Exception:
+        return 64
+
+
+def two_columns(frame) -> None:
+    """The panel grid: a label column of one shared width, and a content column that stretches."""
+    frame.columnconfigure(0, weight=0, minsize=label_minsize(frame))
+    frame.columnconfigure(1, weight=1)
+
+
+def button_row(parent, buttons, *, gap: int = COL_GAP) -> None:
+    """Put ``buttons`` into one row of ``parent``: equal width by construction, right-aligned.
+
+    Every button gets the same character width (the longest label); the columns have weight 0 and
+    one uniform group, and an empty weight-1 column at the left takes the slack.
+    """
+    group = f"btnrow{id(parent)}"
+    chars = max([len(str(b.cget("text"))) for b in buttons] + [1]) + 2
+    parent.columnconfigure(0, weight=1)
+    for idx, button in enumerate(buttons, start=1):
+        button.configure(width=chars)
+        button.grid(row=0, column=idx, sticky="", padx=(gap if idx > 1 else 0, 0))
+        parent.columnconfigure(idx, weight=0, uniform=group)

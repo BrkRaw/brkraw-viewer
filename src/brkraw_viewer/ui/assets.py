@@ -76,3 +76,30 @@ def _build_icon(name: str, size: Tuple[int, int] | None, invert: bool, root: tk.
             lanczos = getattr(Image, "LANCZOS", 1)
         img = img.resize(size, lanczos)
     return cast(tk.PhotoImage, ImageTk.PhotoImage(img, master=root))
+
+
+_WINDOW_ICON_REFS: dict[int, Any] = {}
+
+
+def apply_window_icon(win: Any) -> None:
+    """Set the BrkRaw icon on a Toplevel (errors are ignored)."""
+    import sys
+
+    assets = Path(__file__).resolve().parents[1] / "assets"
+    png = assets / "icon.png"
+    ico = assets / "icon.ico"
+    try:
+        if png.exists():
+            key = id(win.tk)
+            img = _WINDOW_ICON_REFS.get(key)
+            if img is None:
+                img = tk.PhotoImage(master=win, file=str(png))
+                _WINDOW_ICON_REFS[key] = img
+            win.iconphoto(False, img)
+    except Exception:
+        pass
+    try:
+        if sys.platform == "win32" and ico.exists():
+            win.iconbitmap(str(ico))
+    except Exception:
+        pass

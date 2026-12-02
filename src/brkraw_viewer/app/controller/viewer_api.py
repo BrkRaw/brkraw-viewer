@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import sys
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -431,6 +432,32 @@ class ViewerAPI:
         self.rois = ROIsAPI(ctl)
         self.view = ViewAPI(ctl)
         self.plots = PlotsAPI(ctl)
+
+    def log(self, text: str, level: str = "INFO", source: Optional[str] = None) -> None:
+        """Write ``text`` to the viewer's Log window (safe from any thread).
+
+        The line is queued and shown on the Tk thread as ``HH:MM:SS [LEVEL] source: text`` (local time).
+        ``level`` is a name such as INFO, WARNING or ERROR; ``source`` defaults to the calling extension's
+        name (the top-level package of the caller). Lines written while the window is closed are kept
+        (at most 5000, oldest dropped) and shown when it opens.
+        """
+        if not isinstance(text, str):
+            raise ValueError(f"text: got {text!r}, expected a string")
+        if not isinstance(level, str) or not level.strip():
+            raise ValueError(f"level: got {level!r}, expected a level name such as 'INFO'")
+        if source is None:
+            source = "extension"
+            try:
+                name = str(sys._getframe(1).f_globals.get("__name__") or "")
+                source = name.split(".")[0] or source
+            except Exception:
+                pass
+        self._ctl.log_hub.add(level.strip().upper(), str(source), text)
+
+    def open_log(self) -> None:
+        """Open the Log window, or lift it when it is open (one instance). Main thread only."""
+        _main_thread()
+        self._ctl.open_log_window()
 
     def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
         """Show an array in the Viewer tab like a scan (temporary, read-only, never saved).

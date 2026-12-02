@@ -91,25 +91,56 @@ jobs:
           BRKRAW: ${{ steps.ver.outputs.brkraw }}
           FORCE_PRE: ${{ inputs.prerelease }}
         run: |
-          import hashlib, json, os, re, urllib.request
+          import hashlib, json, os, re, urllib.error, urllib.request
           from pathlib import Path
           out = Path("tools/windows-installer/wheels")
           out.mkdir(parents=True, exist_ok=True)
+          import time
+          def get_json(url, deadline):
+              last = None
+              while True:
+                  try:
+                      return json.load(urllib.request.urlopen(url))
+                  except urllib.error.HTTPError as e:
+                      last = "HTTP %s" % e.code
+                      if e.code != 404:
+                          raise
+                  except urllib.error.URLError as e:
+                      last = str(e)
+                  if time.time() > deadline:
+                      raise SystemExit("gave up after 20 minutes waiting for %s (%s)" % (url, last))
+                  print("attempt: %s not available yet (%s), retry in 30 s" % (url, last))
+                  time.sleep(30)
           def fetch(name, version):
               pre = bool(re.search(r"(a|b|rc|dev)\d*$", version))
               host = "https://test.pypi.org" if pre else "https://pypi.org"
-              meta = json.load(urllib.request.urlopen("%s/pypi/%s/%s/json" % (host, name, version)))
+              url = "%s/pypi/%s/%s/json" % (host, name, version)
               fname = "%s-%s-py3-none-any.whl" % (name.replace("-", "_"), version)
-              for f in meta["urls"]:
-                  if f["filename"] == fname:
+              deadline = time.time() + 20 * 60
+              while True:
+                  meta = get_json(url, deadline)
+                  hits = [f for f in meta["urls"] if f["filename"] == fname]
+                  if hits:
+                      break
+                  if time.time() > deadline:
+                      raise SystemExit("gave up after 20 minutes: wheel %s not found at %s" % (fname, url))
+                  print("attempt: wheel %s not listed at %s yet, retry in 30 s" % (fname, url))
+                  time.sleep(30)
+              f = hits[0]
+              while True:
+                  try:
                       data = urllib.request.urlopen(f["url"]).read()
-                      got = hashlib.sha256(data).hexdigest()
-                      want = f["digests"]["sha256"]
-                      assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
-                      (out / fname).write_bytes(data)
-                      print("ok", fname, got)
-                      return
-              raise SystemExit("wheel %s not found on %s" % (fname, host))
+                      break
+                  except urllib.error.URLError as e:
+                      if time.time() > deadline:
+                          raise SystemExit("gave up after 20 minutes downloading %s (%s)" % (f["url"], e))
+                      print("attempt: download of %s failed (%s), retry in 30 s" % (f["url"], e))
+                      time.sleep(30)
+              got = hashlib.sha256(data).hexdigest()
+              want = f["digests"]["sha256"]
+              assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
+              (out / fname).write_bytes(data)
+              print("ok", fname, got)
           fetch("brkraw", os.environ["BRKRAW"])
           if os.environ["EVENT"] != "push":
               fetch("brkraw_viewer", os.environ["VIEWER"])

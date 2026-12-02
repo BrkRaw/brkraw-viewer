@@ -18,7 +18,7 @@ ENTRY_POINT_GROUPS = {
     "brkraw.cli": "cli",
     "brkraw.converter_hook": "hook",
 }
-TESTPYPI_ARGS = ("--index-url", "https://test.pypi.org/simple/", "--extra-index-url", "https://pypi.org/simple/")
+TESTPYPI_ARGS = ("--index-url", "https://pypi.org/simple/", "--extra-index-url", "https://test.pypi.org/simple/")
 
 Runner = Callable[[Sequence[str], Callable[[str], None]], int]
 
@@ -205,10 +205,33 @@ def status_message(
         tail = "\n".join(list(output)[-8:])
         return f"{action.capitalize()} of {name} failed (exit {returncode}).\n{tail}".rstrip()
     done = {"install": "Installed", "update": "Updated", "remove": "Removed"}[action]
-    msg = f"{done} {name}."
-    if viewer_extension and action != "remove":
-        msg += f" Restart the viewer to load {name}."
-    return msg
+    return f"{done} {name}."
+
+
+RESTART_NOTE = "Restart the viewer to use the updated or removed extension."
+
+
+def _norm(name: str) -> str:
+    return name.replace("_", "-").replace(".", "-").lower()
+
+
+def is_extension_loaded(spec: str, dists: Optional[Iterable[Any]] = None) -> bool:
+    """True when a viewer-extension module of distribution ``spec`` is already imported here."""
+    want = _norm(spec)
+    for dist in (metadata.distributions() if dists is None else dists):
+        try:
+            name = str(dist.metadata["Name"] or "")
+        except Exception:
+            continue
+        if _norm(name) != want:
+            continue
+        for ep in dist.entry_points or []:
+            if ep.group != "brkraw.viewer.hook":
+                continue
+            module = str(getattr(ep, "value", "") or "").split(":")[0].strip()
+            if module and module in sys.modules:
+                return True
+    return False
 
 
 def run_in_thread(

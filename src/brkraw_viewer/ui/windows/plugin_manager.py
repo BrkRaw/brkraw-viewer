@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib
+import queue
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 from typing import Callable, List, Optional
@@ -7,19 +9,40 @@ from typing import Callable, List, Optional
 from brkraw_viewer.app.services import plugins as svc
 
 
-class PluginManagerWindow:
-    def __init__(self, parent: tk.Misc, runner: svc.Runner = svc.subprocess_runner) -> None:
+class PluginManagerPanel(ttk.Frame):
+    """Plugin manager body: installed plugins, catalog, install/update/remove, output log."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        runner: svc.Runner = svc.subprocess_runner,
+        on_changed: Optional[Callable[[str, str], None]] = None,
+        lazy: bool = False,
+    ) -> None:
+        super().__init__(parent)
         self._runner = runner
-        self.win = tk.Toplevel(parent)
-        self.win.title("Plugin manager")
-        self.win.geometry("820x560")
+        self._on_changed = on_changed
+        self.win = self
+        self._q: "queue.Queue[Callable[[], None]]" = queue.Queue()
+        self._polling = False
         self._catalog: List[svc.CatalogEntry] = []
         self._installed: List[svc.InstalledPlugin] = []
         self._build()
-        self.refresh()
+        if lazy:
+            # Defer the catalog fetch (network) until the panel is first shown.
+            self._loaded = False
+            self.bind("<Map>", self._first_map, add=True)
+        else:
+            self._loaded = True
+            self.refresh()
+
+    def _first_map(self, _event: object = None) -> None:
+        if not self._loaded:
+            self._loaded = True
+            self.refresh()
 
     def _build(self) -> None:
-        w = self.win
+        w = self
         w.columnconfigure(0, weight=1)
         w.rowconfigure(1, weight=1)
         w.rowconfigure(3, weight=1)
@@ -95,6 +118,7 @@ class PluginManagerWindow:
 
     def _run(self, action: str, spec: str, index: str, pre: bool, ext: bool) -> None:
         cmd = svc.build_command(action, spec, index=index, prerelease=pre)
+        loaded = action != "install" and svc.is_extension_loaded(spec)
 
         def confirm(text: str) -> bool:
             return messagebox.askokcancel("Run command", text, parent=self.win)
@@ -104,15 +128,36 @@ class PluginManagerWindow:
 
         def on_done(code: int, lines: List[str]) -> None:
             msg = svc.status_message(action, spec, code, lines, viewer_extension=ext)
-            self._after(lambda: self._finish(msg))
+            if code == 0 and loaded:
+                msg += "\n" + svc.RESTART_NOTE
+            self._after(lambda: self._finish(msg, action, code))
 
+        self._start_poll()
         svc.run_action(cmd, confirm, on_line, on_done, self._runner)
 
     def _after(self, fn: Callable[[], None]) -> None:
+        """Called from the worker thread: queue fn; the Tk thread drains the queue."""
+        self._q.put(fn)
+
+    def _start_poll(self) -> None:
+        if not self._polling:
+            self._polling = True
+            self._poll()
+
+    def _poll(self) -> None:
         try:
-            self.win.after(0, fn)
-        except Exception:
+            while True:
+                fn = self._q.get_nowait()
+                try:
+                    fn()
+                except Exception:
+                    pass
+        except queue.Empty:
             pass
+        try:
+            self.after(30, self._poll)
+        except Exception:
+            self._polling = False
 
     def _append(self, line: str) -> None:
         self._log.configure(state="normal")
@@ -120,9 +165,37 @@ class PluginManagerWindow:
         self._log.see("end")
         self._log.configure(state="disabled")
 
-    def _finish(self, msg: str) -> None:
+    def _finish(self, msg: str, action: str = "", code: int = 1) -> None:
         first = msg.splitlines()[0] if msg else ""
-        self._status.configure(text=first)
-        if "failed" in first:
+        self._status.configure(text=msg.replace("\n", " ") if code == 0 else first)
+        if code == 0:
+            self._append(msg.replace("\n", " "))
+        else:
             messagebox.showerror("Plugin manager", msg, parent=self.win)
         self.refresh()
+        if code == 0:
+            try:
+                importlib.invalidate_caches()
+            except Exception:
+                pass
+            if self._on_changed is not None:
+                try:
+                    self._on_changed(action, msg)
+                except Exception:
+                    pass
+
+
+class PluginManagerWindow:
+    """Thin Toplevel wrapper around the panel."""
+
+    def __init__(self, parent: tk.Misc, runner: svc.Runner = svc.subprocess_runner,
+                 on_changed: Optional[Callable[[str, str], None]] = None) -> None:
+        self.win = tk.Toplevel(parent)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(self.win)
+        self.win.title("Plugin manager")
+        self.win.geometry("820x560")
+        self.win.columnconfigure(0, weight=1)
+        self.win.rowconfigure(0, weight=1)
+        self.panel = PluginManagerPanel(self.win, runner=runner, on_changed=on_changed)
+        self.panel.grid(row=0, column=0, sticky="nsew")

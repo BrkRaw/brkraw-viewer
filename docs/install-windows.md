@@ -58,8 +58,13 @@ sees the change. Without this option the viewer still works from the shortcut.
 ## Updating
 
 Download the newer `BrkRaw-Setup-<version>.exe` and run it. It installs into the same folder and
-replaces the installed versions of `brkraw-viewer` and `brkraw`. If an update fails, uninstall and run the
-new installer again.
+replaces the installed versions of `brkraw-viewer` and `brkraw`. The installer reinstalls the tool environment
+with `uv tool install ... --force`, so running it over an existing installation (the same or a newer version)
+works without uninstalling first. If an update still fails, uninstall and run the new installer again.
+
+The installers are built by the release workflow, which waits (up to 20 minutes, retrying every 30 seconds)
+until the matching `brkraw` and `brkraw-viewer` wheels are listed on the package index before it bundles them.
+This only affects when a release's installer appears on the releases page; it changes nothing on your machine.
 
 ## Uninstalling
 

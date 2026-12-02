@@ -1,7 +1,7 @@
 """The "Layers" box of the Viewer tab's top row.
 
 Lists the layers in draw order (top row is drawn last, the base layer is the last row) with a
-visibility toggle, and holds the buttons New label layer, Up, Down and Delete. Selecting an editable
+visibility toggle, and holds one row of icon buttons (New label layer, Up, Down, Delete) and the Underlay button. Selecting an editable
 label layer makes it the paint target; for a non-base image layer the box also sets the colormap and
 the display range. The widgets are thin: every change goes through the controller callbacks, and the
 list is rebuilt from ``viewer_layer_rows`` whenever the controller renders (so layers added or removed
@@ -14,10 +14,37 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, LAYER_BUTTON_WIDTH, ROW_GAP
+from brkraw_viewer.ui.components.tooltip import Tooltip
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP
 
 CMAPS = ("gray", "hot", "jet", "red", "green", "blue")
 _BOX = 13
+_CHECK_COL = 26  # image 13 px + padding, with the item indent set to 0 (Windows counts it into #0)
+_UNDERLAY_TEXT = "Underlay..."
+_UNDERLAY_MAX = 16
+
+
+def _make_icon(master: tk.Misc, kind: str, color: str) -> tk.PhotoImage:
+    """Draw a 13x13 plus, up arrow, down arrow or minus with pixel puts (no font glyphs)."""
+    n = _BOX
+    img = tk.PhotoImage(master=master, width=n, height=n)
+    mid = n // 2
+
+    def put(x0: int, y0: int, x1: int, y1: int) -> None:
+        img.put(color, to=(x0, y0, x1, y1))
+
+    if kind in ("plus", "minus"):
+        put(1, mid - 1, n - 1, mid + 2)
+        if kind == "plus":
+            put(mid - 1, 1, mid + 2, n - 1)
+    else:
+        for i in range(6):
+            width = 2 * i + 1
+            y = (2 + i) if kind == "up" else (n - 3 - i)
+            put(mid - i, y, mid + i + 1, y + 1)
+        stem_y = (8, n - 1) if kind == "up" else (1, 5)
+        put(mid - 1, stem_y[0] if kind == "up" else stem_y[0], mid + 2, stem_y[1])
+    return img
 
 
 def _make_box_image(master: tk.Misc, checked: bool) -> tk.PhotoImage:
@@ -45,7 +72,10 @@ def _fmt(value: float) -> str:
 
 
 class LayersBox(ttk.LabelFrame):
-    def __init__(self, parent: tk.Misc, *, callbacks, on_changed: Optional[Callable[[], None]] = None) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, callbacks, on_changed: Optional[Callable[[], None]] = None,
+        style_parent: Optional[tk.Misc] = None,
+    ) -> None:
         super().__init__(parent, text="Layers", padding=FRAME_PAD)
         self._callbacks = callbacks
         self._on_changed = on_changed
@@ -54,13 +84,18 @@ class LayersBox(ttk.LabelFrame):
         self._synced: Optional[tuple] = None
         self._busy = False
         self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)  # a taller Layers box gives the list the extra height
 
         list_frame = ttk.Frame(self)
-        list_frame.grid(row=0, column=0, sticky="ew")
+        list_frame.grid(row=0, column=0, sticky="nsew")
         list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        tree_style = ttk.Style(self)
+        tree_style.configure("Layers.Treeview", indent=0, padding=0)
         self.tree = ttk.Treeview(
             list_frame,
-            columns=("name", "kind"),
+            style="Layers.Treeview",
+            columns=("name", "kind", "value"),
             show="tree headings",
             selectmode="browse",
             height=4,
@@ -70,10 +105,12 @@ class LayersBox(ttk.LabelFrame):
         self.tree.heading("#0", text="")
         self.tree.heading("name", text="Name")
         self.tree.heading("kind", text="Kind")
-        self.tree.column("#0", width=28, minwidth=28, stretch=False, anchor="center")
+        self.tree.column("#0", width=_CHECK_COL, minwidth=_CHECK_COL, stretch=False, anchor="center")
         self.tree.column("name", width=90, minwidth=60, stretch=True)
         self.tree.column("kind", width=44, minwidth=40, stretch=False)
-        self.tree.grid(row=0, column=0, sticky="ew")
+        self.tree.heading("value", text="Value")
+        self.tree.column("value", width=64, minwidth=40, stretch=False, anchor="e")
+        self.tree.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scroll.set)
@@ -81,18 +118,29 @@ class LayersBox(ttk.LabelFrame):
         self.tree.bind("<Button-1>", self._on_click, add="+")
 
         buttons = ttk.Frame(self)
-        buttons.grid(row=1, column=0, sticky="w", pady=(ROW_GAP, 0))
-        # a 2x2 grid of buttons that share one width
-        self.new_button = ttk.Button(buttons, text="New label layer", width=LAYER_BUTTON_WIDTH, command=self.new_layer)
-        self.up_button = ttk.Button(buttons, text="Up", width=LAYER_BUTTON_WIDTH, command=lambda: self.move("up"))
-        self.down_button = ttk.Button(buttons, text="Down", width=LAYER_BUTTON_WIDTH, command=lambda: self.move("down"))
-        self.delete_button = ttk.Button(buttons, text="Delete", width=LAYER_BUTTON_WIDTH, command=self.delete)
+        buttons.grid(row=1, column=0, sticky="ew", pady=(ROW_GAP, 0))
+        buttons.columnconfigure(0, weight=1)  # the one button row is right-aligned
+        self._icons = {
+            name: (_make_icon(self, name, "#222222"), _make_icon(self, name, "#a0a0a0"))
+            for name in ("plus", "up", "down", "minus")
+        }
+        self.new_button = self._icon_button(buttons, "plus", "New label layer", self.new_layer)
+        self.up_button = self._icon_button(buttons, "up", "Up", lambda: self.move("up"))
+        self.down_button = self._icon_button(buttons, "down", "Down", lambda: self.move("down"))
+        self.delete_button = self._icon_button(buttons, "minus", "Delete", self.delete)
         for idx, btn in enumerate((self.new_button, self.up_button, self.down_button, self.delete_button)):
-            btn.grid(row=idx // 2, column=idx % 2, sticky="ew",
-                     padx=(0, COL_GAP) if idx % 2 == 0 else 0, pady=(0, ROW_GAP) if idx < 2 else 0)
+            btn.grid(row=0, column=idx + 1, padx=(0, 2))
+        self.underlay_button = ttk.Button(buttons, text=_UNDERLAY_TEXT, command=self.open_underlay_dialog)
+        self.underlay_button.grid(row=0, column=5, sticky="e", padx=(COL_GAP, 0))
 
-        style = ttk.Frame(self)
-        style.grid(row=2, column=0, sticky="ew", pady=(ROW_GAP, 0))
+        # Colormap and range: built into ``style_parent`` (the side panel's Control section) when the
+        # caller passes one, else into this box.
+        if style_parent is None:
+            style_parent = ttk.Frame(self)
+            style_parent.grid(row=2, column=0, sticky="ew", pady=(ROW_GAP, 0))
+        self._style_parent = style_parent
+        style = ttk.Frame(style_parent)
+        style.grid(row=0, column=0, sticky="ew")
         ttk.Label(style, text="Colormap").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.cmap_var = tk.StringVar(master=self, value="gray")
         self.cmap_combo = ttk.Combobox(style, textvariable=self.cmap_var, values=CMAPS, state="disabled", width=6)
@@ -112,17 +160,23 @@ class LayersBox(ttk.LabelFrame):
         for entry in (self.min_entry, self.max_entry):
             entry.bind("<Return>", lambda _e: self.apply_style())
         self.error_var = tk.StringVar(master=self, value="")
-        ttk.Label(self, textvariable=self.error_var, foreground="#b00020", wraplength=210).grid(
-            row=3, column=0, sticky="w"
+        ttk.Label(style, textvariable=self.error_var, foreground="#b00020", wraplength=210).grid(
+            row=2, column=0, columnspan=3, sticky="w"
         )
 
-        # Underlay (display only): an image of another scan below the shown scan.
-        under = ttk.Frame(self)
-        under.grid(row=4, column=0, sticky="ew", pady=(ROW_GAP, 0))
+        # Underlay (display only): an image of another scan below the shown scan. The controls live in a
+        # small dialog opened by the Underlay button; the variables and widgets exist from the start.
+        self.underlay_dialog = tk.Toplevel(self)
+        self.underlay_dialog.withdraw()
+        self.underlay_dialog.title("Underlay")
+        self.underlay_dialog.resizable(False, False)
+        self.underlay_dialog.protocol("WM_DELETE_WINDOW", self.underlay_dialog.withdraw)
+        under = ttk.Frame(self.underlay_dialog, padding=FRAME_PAD)
+        under.grid(row=0, column=0, sticky="nsew")
         under.columnconfigure(1, weight=1)
         ttk.Label(under, text="Underlay").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.underlay_var = tk.StringVar(master=self, value="none")
-        self.underlay_combo = ttk.Combobox(under, textvariable=self.underlay_var, values=("none",), state="readonly", width=18)
+        self.underlay_combo = ttk.Combobox(under, textvariable=self.underlay_var, values=("none",), state="readonly", width=24)
         self.underlay_combo.grid(row=0, column=1, sticky="ew")
         self.underlay_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_underlay_select())
         ttk.Label(under, text="Scan map").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=(3, 0))
@@ -132,7 +186,10 @@ class LayersBox(ttk.LabelFrame):
         )
         self.underlay_cmap_combo.grid(row=1, column=1, sticky="w", pady=(3, 0))
         self.underlay_cmap_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_underlay_style())
-        ttk.Label(under, text="Opacity").grid(row=2, column=0, sticky="w", padx=(0, 4), pady=(3, 0))
+        opacity_label = ttk.Label(under, text="Scan opacity")
+        opacity_label.grid(row=2, column=0, sticky="w", padx=(0, 4), pady=(3, 0))
+        self.underlay_opacity_label = opacity_label
+        Tooltip(opacity_label, "opacity of the scan (base) drawn over the underlay; 0 shows only the underlay")
         self.underlay_alpha_var = tk.DoubleVar(master=self, value=0.6)
         self.underlay_alpha = ttk.Scale(
             under, from_=0.0, to=1.0, orient=tk.HORIZONTAL, variable=self.underlay_alpha_var,
@@ -147,11 +204,39 @@ class LayersBox(ttk.LabelFrame):
         self._underlay_synced: Optional[tuple] = None
         self.refresh()
 
+    def _icon_button(self, parent: tk.Misc, name: str, tip: str, command) -> ttk.Button:
+        normal, disabled = self._icons[name]
+        # The text is the action name (findable by text); compound="image" shows only the icon.
+        btn = ttk.Button(
+            parent, text=tip, image=(normal, "disabled", disabled), compound="image", command=command, width=2
+        )
+        Tooltip(btn, tip)
+        return btn
+
+    def open_underlay_dialog(self) -> None:
+        """Show the Underlay dialog (one instance); a second call raises it."""
+        dlg = self.underlay_dialog
+        dlg.deiconify()
+        dlg.lift()
+        dlg.update_idletasks()
+        try:
+            x = self.winfo_rootx() + 20
+            y = self.winfo_rooty() + 20
+            if not dlg.winfo_ismapped():
+                dlg.geometry(f"+{x}+{y}")
+            dlg.focus_set()
+        except tk.TclError:
+            pass
+
     # ----- state -----
 
     @property
     def selected_layer(self) -> Optional[str]:
         return self._selected
+
+    @staticmethod
+    def _display_name(row: dict) -> str:
+        return f"{row['name']} (base)" if row["base"] else str(row["name"])
 
     def _row(self, layer_id: Optional[str]) -> Optional[dict]:
         for row in self._rows:
@@ -179,10 +264,10 @@ class LayersBox(ttk.LabelFrame):
         try:
             self.tree.delete(*self.tree.get_children())
             for row in rows:
-                name = f"{row['name']} (base)" if row["base"] else str(row["name"])
+                name = self._display_name(row)
                 self.tree.insert(
                     "", tk.END, iid=row["id"], text="",
-                    image=self.img_on if row["visible"] else self.img_off, values=(name, row["kind"]),
+                    image=self.img_on if row["visible"] else self.img_off, values=(name, row["kind"], row.get("value", "")),
                 )
             if self._selected is not None:
                 self.tree.selection_set(self._selected)
@@ -214,11 +299,22 @@ class LayersBox(ttk.LabelFrame):
         self.underlay_cmap_var.set(state["cmap"])
         self.underlay_alpha_var.set(float(state["alpha"]))
         self.underlay_smooth_var.set(bool(state["smooth"]))
+        self._refresh_underlay_text(state["selected"])
+
+    def _refresh_underlay_text(self, selected: object) -> None:
+        name = str(selected) if selected is not None else "none"
+        if name in ("", "none"):
+            self.underlay_button.configure(text=_UNDERLAY_TEXT)
+            return
+        if len(name) > _UNDERLAY_MAX:
+            name = name[: _UNDERLAY_MAX - 3] + "..."
+        self.underlay_button.configure(text=f"Underlay: {name}")
 
     def _on_underlay_select(self) -> None:
         handler = getattr(self._callbacks, "on_viewer_underlay_select", None)
         if callable(handler):
             handler(self.underlay_var.get())
+        self._refresh_underlay()
 
     def _on_underlay_alpha(self) -> None:
         self._on_underlay_style()
@@ -239,6 +335,9 @@ class LayersBox(ttk.LabelFrame):
 
     def _refresh_style(self) -> None:
         row = self._row(self._selected)
+        parent = self._style_parent
+        if isinstance(parent, ttk.LabelFrame):
+            parent.configure(text="Layer" if row is None else f"Layer: {self._display_name(row)}")
         if row is None or not row["can_style"]:
             self._synced = None
             self.cmap_var.set("gray")

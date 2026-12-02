@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 import numpy as np
 
 from ...core.labelio import load_label_nifti, save_label_nifti
-from ...core.labeltable import read_sidecar
+from ...core.labeltable import read_label_table
 from ...core.layer_handle import LayerHandle, LayerInfo, _check_copy
 
 if TYPE_CHECKING:
@@ -123,7 +123,7 @@ class LayersAPI:
         _main_thread()
         self._sync()
         data, affine = load_label_nifti(path)
-        table = read_sidecar(path)  # before the layer exists: a malformed sidecar adds nothing
+        table = read_label_table(path)  # before the layer exists: a malformed sidecar adds nothing
         lid = self._handle.add_overlay(
             data, affine, name=name or Path(path).name.split(".")[0], kind="label",
             editable=editable, layer_id=layer_id, copy=False, **fields,

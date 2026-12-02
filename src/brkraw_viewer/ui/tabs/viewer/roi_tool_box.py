@@ -15,16 +15,16 @@ from tkinter import ttk
 from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, FRAME_PAD, ROW_GAP
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, button_row, two_columns
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 
 MODES = ("crosshair", "selection")
 SHAPES = ("square", "circle")
 
 
-class RoiToolBox(ttk.LabelFrame):
+class RoiToolBox(ttk.Frame):
     def __init__(self, parent: tk.Misc, *, callbacks, segment: Optional[SegmentToolBox] = None) -> None:
-        super().__init__(parent, text="ROI tool", padding=FRAME_PAD)
+        super().__init__(parent, padding=FRAME_PAD)  # the section card carries the title and the border
         self._callbacks = callbacks
         self._listener: Optional[Callable[[], None]] = None
         self._voxel_plot_ok = False  # the crosshair voxel has a timecourse (4D data)
@@ -35,27 +35,30 @@ class RoiToolBox(ttk.LabelFrame):
         self.mode_var = tk.StringVar(master=self, value="crosshair")
         self.shape_var = tk.StringVar(master=self, value="square")
 
-        # Top row: the crosshair voxel value (plain label, every mode) and the Plot button.
+        two_columns(self)
+        # Value row: label column, the crosshair voxel value (plain label, every mode), Plot at the right.
+        ttk.Label(self, text="Value").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
         readout_row = ttk.Frame(self)
-        readout_row.grid(row=0, column=0, sticky="ew", pady=(0, ROW_GAP))
-        readout_row.columnconfigure(1, weight=1)
-        ttk.Label(readout_row, text="Value").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        readout_row.grid(row=0, column=1, sticky="ew")
+        readout_row.columnconfigure(0, weight=1)
         self.value_var = tk.StringVar(master=self, value="-")
         self.value_label = ttk.Label(readout_row, textvariable=self.value_var, anchor="w")
-        self.value_label.grid(row=0, column=1, sticky="ew")
+        self.value_label.grid(row=0, column=0, sticky="ew")
         self.plot_button = ttk.Button(readout_row, text="Plot", width=BUTTON_WIDTH, command=self._on_plot, state="disabled")
-        self.plot_button.grid(row=0, column=2, sticky="e", padx=(4, 0))
+        self.plot_button.grid(row=0, column=1, sticky="e", padx=(COL_GAP, 0))
 
+        # One row: the Selection check and, in Selection, the shape radios.
         mode_row = ttk.Frame(self)
-        mode_row.grid(row=1, column=0, sticky="w")
+        mode_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        mode_row.columnconfigure(1, weight=1)
         self.selection_var = tk.BooleanVar(master=self, value=False)
         self.selection_check = ttk.Checkbutton(
             mode_row, text="Selection", variable=self.selection_var, command=self._on_selection_toggle
         )
-        self.selection_check.pack(side=tk.LEFT, padx=(0, 2))
+        self.selection_check.grid(row=0, column=0, sticky="w", padx=(0, 6))
 
-        self.shape_row = ttk.Frame(self)
-        self.shape_row.grid(row=2, column=0, sticky="w", pady=(ROW_GAP, 0))
+        self.shape_row = ttk.Frame(mode_row)
+        self.shape_row.grid(row=0, column=1, sticky="w")
         ttk.Label(self.shape_row, text="Shape").pack(side=tk.LEFT, padx=(0, 2))
         self._shape_radios: dict[str, ttk.Radiobutton] = {}
         for shape in SHAPES:
@@ -69,19 +72,19 @@ class RoiToolBox(ttk.LabelFrame):
             radio.pack(side=tk.LEFT, padx=(0, 2))
             self._shape_radios[shape] = radio
         self.shape_row.update_idletasks()
-        self.rowconfigure(2, minsize=self.shape_row.winfo_reqheight() + 4)  # the box keeps its height in every mode
+        mode_row.rowconfigure(0, minsize=self.shape_row.winfo_reqheight() + 2)  # the row keeps its height in every mode
         self.shape_row.grid_remove()  # shown only in Selection
 
         if segment is None:  # standalone box: the segment section sits inside it
             segment = SegmentToolBox(self, callbacks=callbacks)
-            segment.grid(row=3, column=0, sticky="w", pady=(ROW_GAP, 0))
+            segment.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self.segment = segment
         self.paint = segment.paint
         segment.set_listener(self._on_paint_toggled)
 
         # ROI list: one row per ROI (colour swatch, id, shape, n voxels); a click makes it active.
         self.roi_frame = ttk.Frame(self)
-        self.roi_frame.grid(row=4, column=0, sticky="ew", pady=(ROW_GAP, 0))
+        self.roi_frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self.roi_frame.columnconfigure(0, weight=1)
         rows = ttk.Frame(self.roi_frame)
         rows.grid(row=0, column=0, sticky="ew")
@@ -92,11 +95,11 @@ class RoiToolBox(ttk.LabelFrame):
             show="tree",
             selectmode="browse",
             height=4,
-        )
+        )  # about 4 rows
         self.tree.column("#0", width=30, minwidth=30, stretch=False, anchor="center")
-        self.tree.column("id", width=34, minwidth=30, stretch=False)
-        self.tree.column("shape", width=52, minwidth=40, stretch=False)
-        self.tree.column("n", width=56, minwidth=40, stretch=False)
+        self.tree.column("id", width=34, minwidth=30, stretch=True)
+        self.tree.column("shape", width=52, minwidth=40, stretch=True)
+        self.tree.column("n", width=56, minwidth=40, stretch=True)
         self.tree.column("mean", width=70, minwidth=40, stretch=True)
         self.tree.grid(row=0, column=0, sticky="ew")
         self.empty_label = ttk.Label(rows, text="No ROIs yet", anchor="center", foreground="gray50")
@@ -106,8 +109,10 @@ class RoiToolBox(ttk.LabelFrame):
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Button-1>", self._on_tree_click, add="+")
-        self.delete_button = ttk.Button(self.roi_frame, text="Delete ROI", command=self._on_delete, state="disabled")
-        self.delete_button.grid(row=1, column=0, sticky="w", pady=(ROW_GAP, 0))
+        delete_row = ttk.Frame(self.roi_frame)
+        delete_row.grid(row=1, column=0, sticky="ew", pady=(ROW_GAP, 0))
+        self.delete_button = ttk.Button(delete_row, text="Delete ROI", command=self._on_delete, state="disabled")
+        button_row(delete_row, [self.delete_button])
         self.set_roi_list([], None)
         self.refresh()
 

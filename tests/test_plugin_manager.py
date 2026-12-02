@@ -91,8 +91,10 @@ def test_commands_uv_and_pip():
 def test_commands_testpypi_prerelease():
     c = p.build_command("update", "a", index="testpypi", prerelease=True, python="/py", which=_which_uv)
     assert "--upgrade" in c and "--prerelease" in c and "allow" in c
-    assert c[c.index("--index-url") + 1] == "https://test.pypi.org/simple/"
-    assert c[c.index("--extra-index-url") + 1] == "https://pypi.org/simple/"
+    assert c[c.index("--index-url") + 1] == "https://pypi.org/simple/"
+    assert c[c.index("--extra-index-url") + 1] == "https://test.pypi.org/simple/"
+    assert p.TESTPYPI_ARGS == (
+        "--index-url", "https://pypi.org/simple/", "--extra-index-url", "https://test.pypi.org/simple/")
     assert c[-1] == "a"
     c = p.build_command("install", "a", index="testpypi", prerelease=True, python="/py", which=_which_none)
     assert "--pre" in c and "--prerelease" not in c
@@ -137,8 +139,7 @@ def test_runner_exception_reported():
 
 
 def test_status_messages():
-    assert p.status_message("install", "x", 0, [], viewer_extension=True) == (
-        "Installed x. Restart the viewer to load x.")
+    assert p.status_message("install", "x", 0, [], viewer_extension=True) == "Installed x."
     assert p.status_message("remove", "x", 0, [], viewer_extension=True) == "Removed x."
     assert p.status_message("update", "x", 0, []) == "Updated x."
     msg = p.status_message("install", "x", 2, [f"l{i}" for i in range(20)])

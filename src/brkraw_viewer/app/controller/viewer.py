@@ -22,11 +22,11 @@ from .helper import (
 )
 
 from .dataset import DatasetController
-from .underlay import UnderlayMixin
+from .underlay import UNDERLAY_ROW_ID, UnderlayMixin
 from ..protocols import ViewerView, TaskPopup
 from ..state import AppState
 from ..services import memory_limit as _memory
-from ..services.viewer_config import load_viewer_config, resolve_cache_dir
+from ..services.viewer_config import load_viewer_config, resolve_cache_dir, save_viewer_config
 from ..services.worker_manager import WorkerManager
 from ..services.registry import load_registry
 from ..workers.shm import release_shared_array
@@ -282,6 +282,25 @@ class ViewerController(UnderlayMixin):
 
     def get_worker_log_queue(self):
         return self._worker.log_queue
+
+    @property
+    def log_hub(self):
+        """The LogHub behind the Log window (extension lines and worker records)."""
+        hub = getattr(self, "_log_hub", None)
+        if hub is None:
+            from brkraw_viewer.app.services.log_hub import LogHub
+
+            hub = self._log_hub = LogHub()
+        return hub
+
+    def get_log_hub(self):
+        return self.log_hub
+
+    def open_log_window(self) -> None:
+        """Open the Log window, or lift it when open (no-op without a main window)."""
+        opener = getattr(self._view, "open_worker_log", None)
+        if callable(opener):
+            opener()
 
     def _on_convert_result(self, result: ConvertResult) -> None:
         if result.job_id:
@@ -1294,6 +1313,11 @@ class ViewerController(UnderlayMixin):
         """Rows of the Layers box, top row first (drawn last); the base layer is the last row."""
         layers = list(self._layers)
         rows: list[dict] = []
+        try:
+            values = self._layer_values()
+        except Exception:
+            logger.debug("Layer values failed", exc_info=True)
+            values = {}
         for pos in range(len(layers) - 1, -1, -1):
             lay = layers[pos]
             is_base = pos == 0
@@ -1310,8 +1334,107 @@ class ViewerController(UnderlayMixin):
                 "can_down": (not is_base) and pos > 1,
                 "can_delete": not is_base,
                 "can_style": (not is_base) and lay.kind == "image",
+                "value": values.get(lay.id, ""),
+            })
+        if self._underlay_usable():
+            state = self.viewer_underlay_state()
+            if state["selected"] == "none" and self._ul_choice is not None:
+                state["selected"] = f"S{self._ul_choice[0]} R{self._ul_choice[1]}"
+            rows.append({
+                "id": UNDERLAY_ROW_ID,
+                "name": f"underlay: {state['selected']}",
+                "kind": "underlay",
+                "visible": bool(self._ul_visible),
+                "base": False,
+                "editable": False,
+                "cmap": self._ul_cmap,
+                "window": None,
+                "can_up": False,
+                "can_down": False,
+                "can_delete": False,
+                "can_style": False,
+                "value": values.get(UNDERLAY_ROW_ID, ""),
             })
         return rows
+
+    def _layer_values(self) -> dict[str, str]:
+        """Value text of every layer (and the underlay) at the crosshair, from each layer's own grid."""
+        from brkraw_viewer.core.resample import map_indices
+
+        grid = self._display_grid()
+        vol = self._viewer_volume
+        if grid is None or vol is None:
+            return {}
+        st = self.state.viewer
+        cgrid = grid
+        cidx = tuple(min(max(int(i), 0), n - 1) for i, n in zip((st.x_index, st.y_index, st.z_index), grid.shape))
+        if self._ul_active():
+            cgrid, cidx = self._ul_grid, tuple(int(i) for i in self._ul_cursor)
+        base_frame = int(st.frame_index)
+
+        def lookup(vol3: Any, g: Grid) -> Optional[Any]:
+            m = grid_matrix(cgrid, g)
+            idx = np.floor(map_indices(m, np.asarray(cidx, dtype=float)) + 0.5).astype(int)
+            if np.any(idx < 0) or np.any(idx >= np.asarray(vol3.shape[:3])):
+                return None
+            return vol3[tuple(int(i) for i in idx)]
+
+        def number(v: Any) -> str:
+            if v is None:
+                return ""
+            f = float(v)
+            return "" if not np.isfinite(f) else f"{f:.4g}"
+
+        def first3d(arr: Any, frame: int) -> Any:
+            arr = np.asarray(arr)
+            if arr.ndim >= 4:
+                arr = arr[:, :, :, min(max(frame, 0), arr.shape[3] - 1)]
+            while arr.ndim > 3:
+                arr = arr[..., 0]
+            return arr
+
+        out: dict[str, str] = {}
+        for pos, layer in enumerate(self._layers):
+            try:
+                if pos == 0:
+                    arr = np.asarray(vol)
+                    if arr.ndim == 4 and arr.shape[3] == 3 and st.rgb_mode:
+                        continue
+                    if arr.ndim > 4:
+                        extras = list(st.extra_indices or [])
+                        sl: list = [slice(None)] * 3 + [min(max(base_frame, 0), arr.shape[3] - 1)]
+                        for k in range(4, arr.ndim):
+                            sl.append(min(max(int(extras[k - 4]) if k - 4 < len(extras) else 0, 0), arr.shape[k] - 1))
+                        vol3 = arr[tuple(sl)]
+                    else:
+                        vol3 = first3d(arr, base_frame)
+                    g = grid
+                else:
+                    data = self._layer_data.get(layer.id)
+                    if data is None or layer.kind == "rgb":
+                        continue
+                    vol3 = first3d(data, self._layers.frame_for(layer.id, base_frame))
+                    g = Grid(tuple(vol3.shape[:3]), layer.affine, layer.space)
+                v = lookup(vol3, g)
+                if layer.kind == "label":
+                    if v is None or not np.isfinite(float(v)):
+                        continue
+                    num = int(round(float(v)))
+                    name = self._layer_label_names.get(layer.id, {}).get(num, "")
+                    out[layer.id] = f"{num} {name}".rstrip()
+                else:
+                    out[layer.id] = number(v)
+            except Exception:
+                logger.debug("Layer value of %s failed", layer.id, exc_info=True)
+        ul = self._underlay
+        if ul is not None and self._underlay_usable() and self._ul_active():
+            try:
+                udata = np.asarray(ul["data"])
+                ug = Grid(tuple(udata.shape[:3]), ul["affine"], grid.space)
+                out[UNDERLAY_ROW_ID] = number(lookup(udata, ug))
+            except Exception:
+                logger.debug("Underlay value failed", exc_info=True)
+        return out
 
     def viewer_selected_layer(self) -> Optional[str]:
         """The layer chosen for painting; None when no layer is chosen or it is gone."""
@@ -1320,7 +1443,7 @@ class ViewerController(UnderlayMixin):
 
     def on_viewer_layer_select(self, layer_id: Optional[str]) -> None:
         """Row chosen: an editable label layer becomes the paint target, any other row clears it."""
-        if layer_id is None:
+        if layer_id is None or layer_id == UNDERLAY_ROW_ID:
             self.select_layer(None)
             return
         if layer_id not in self._layers.ids():
@@ -1329,6 +1452,10 @@ class ViewerController(UnderlayMixin):
         self.select_layer(layer_id if layer.kind == "label" and layer.editable else None)
 
     def on_viewer_layer_visible(self, layer_id: str, visible: bool) -> None:
+        if layer_id == UNDERLAY_ROW_ID:
+            self._ul_visible = bool(visible)
+            self._render_viewer_views()
+            return
         if layer_id not in self._layers.ids():
             raise ValueError(f"layer_id: got {layer_id!r}, expected one of {self._layers.ids()}")
         self._layers.update(layer_id, visible=bool(visible))
@@ -1391,6 +1518,28 @@ class ViewerController(UnderlayMixin):
             editor = LabelEditor(data)
             self._layer_editors[layer_id] = editor
         return editor
+
+    def viewer_ui_prefs(self) -> dict:
+        """Saved size of the Viewer side panel (``viewer.ui.viewer_panel``: ``width``, ``layers_height``)."""
+        try:
+            ui = load_viewer_config().get("ui", {})
+            prefs = ui.get("viewer_panel", {}) if isinstance(ui, dict) else {}
+        except Exception:
+            return {}
+        return dict(prefs) if isinstance(prefs, dict) else {}
+
+    def on_viewer_ui_prefs_change(self, prefs: dict) -> None:
+        """Keep the side panel size in the viewer settings; ``None`` values mean the default."""
+        try:
+            cfg = load_viewer_config()
+            ui = cfg.get("ui")
+            if not isinstance(ui, dict):
+                ui = {}
+            ui["viewer_panel"] = {k: v for k, v in dict(prefs).items() if v is not None}
+            cfg["ui"] = ui
+            save_viewer_config(cfg)
+        except Exception as exc:  # a settings file that cannot be written must not break the GUI
+            logger.warning("Could not save the viewer panel size: %s", exc)
 
     def viewer_paint_state(self) -> dict:
         """What the paint box shows: enabled only for an editable label layer."""
@@ -1539,7 +1688,23 @@ class ViewerController(UnderlayMixin):
         self._render_viewer_views()
 
     def _write_label_sidecar(self, layer_id: str, nifti_path: Union[str, Path]) -> Path:
-        return labeltable.write_sidecar(nifti_path, self.label_table(layer_id))
+        table = self.label_table(layer_id)
+        labeltable.write_itksnap(labeltable.itksnap_path(nifti_path), table)
+        return labeltable.write_sidecar(nifti_path, table)
+
+    def on_viewer_label_import(self, path: Union[str, Path]) -> int:
+        """Apply names and colours of an ITK-SNAP (or json) description to matching indices of the target."""
+        lid = self._target_id()
+        table = labeltable.read_table_file(path)
+        present = self.label_table(lid)
+        matched = {i: e for i, e in table.items() if i in present}
+        for index, entry in matched.items():
+            if entry["name"]:
+                self.set_label_name(lid, index, entry["name"])
+            self.set_label_color(lid, index, entry["rgb"])
+            if "visible" in entry:
+                self.set_label_visible(lid, index, bool(entry["visible"]), _check=False)
+        return len(matched)
 
     def _apply_label_sidecar(self, layer_id: str, table: Optional[dict[int, dict]]) -> None:
         """Names and colours read from a sidecar; None (no sidecar) keeps palette colours and empty names."""
@@ -1552,6 +1717,8 @@ class ViewerController(UnderlayMixin):
             self._layer_custom_colors.setdefault(layer_id, {})[index] = entry["rgb"]
             if index not in present:
                 self._layer_extra_indices.setdefault(layer_id, set()).add(index)
+            if entry.get("visible") is False:
+                self.set_label_visible(layer_id, index, False, _check=False)
         self._layer_label_colors.pop(layer_id, None)
         self._render_viewer_views()
 
@@ -3917,6 +4084,16 @@ class ViewerController(UnderlayMixin):
         ):
             self._request_viewer_volume()
 
+    def on_extensions_changed(self) -> None:
+        view = self._view
+        if view is not None and hasattr(view, "reload_extensions"):
+            view.reload_extensions()
+
+    def on_select_tab(self, title: str) -> None:
+        view = self._view
+        if view is not None and hasattr(view, "select_tab"):
+            view.select_tab(title)
+
     def on_tab_detached(self, title: str) -> None:
         if title != "Viewer":
             return
@@ -4292,6 +4469,8 @@ class ViewerController(UnderlayMixin):
         if parent is None:
             return None
         win = tk.Toplevel(cast(tk.Misc, parent))
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(win)
         win.title("Timecourse")
         win.geometry("520x260")
         plot = PlotCanvas(win)
