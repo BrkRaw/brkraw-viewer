@@ -51,6 +51,7 @@ Temporary ROIs of the shown scan.
 | `scan_id`, `reco_id` | read only |
 | `show(scan_id, reco_id=None)` | show a scan (and reco, else the first) |
 | `space` | read or set one of `"raw"`, `"scanner"`, `"subject_ras"` |
+| `window` | read or set the `(vmin, vmax)` the base image is shown with; set `None` for Auto; reading gives a tuple of floats or `None` |
 
 Setters check ranges and raise `ValueError` (also when no scan is loaded); they never clamp.
 
@@ -67,6 +68,9 @@ callback is logged (logger `brkraw_viewer.viewer_api`) and never stops the viewe
 | `scan_changed` | `scan_id, reco_id` (`reco_id` is `None` when only the scan changed) |
 | `roi_added`, `roi_removed`, `roi_changed` | `id` |
 | `viewer_ready` | `scan_id` and further keyword arguments; accept `**kwargs` |
+| `window_changed` | `vmin, vmax` (the base image brightness range changed) |
+| `derived_shown` | `name` (a derived image is shown) |
+| `derived_closed` | none (the scan image is back) |
 | `external_opened` | `name` (an external image is shown) |
 | `external_closed` | `name` (external mode ended) |
 | `viewer_invalidated` | none; fires first when the scan or grid changes, while the old grid is still known |
@@ -131,6 +135,23 @@ Module-level calls on `viewer_api`, used by an extension that shows its own 3D o
 - `viewer_api.close_external()`: leaves the mode, clears the image and re-enables the tabs; fires `external_closed` (`name`). No-op outside the mode.
 - `viewer_api.external_mode`: True while an external image is shown.
 - While the mode is on, saving and convert are refused: `save_overlay` and `output_base` raise `ValueError` (close the external image first); exports from the UI show a refusal in the status bar. Opening a dataset or another external image closes the current one first.
+
+## Derived images
+
+Module-level calls on `viewer_api`, used by an extension that shows an image computed from the scan while the dataset stays loaded.
+
+- `viewer_api.show_derived(data, affine, *, name, tr=None)`: shows `data` (3D `x, y, z` or 4D `x, y, z, t`, numeric) with the finite 4x4 `affine` instead of the scan image. The dataset, the selected scan and reco, the crosshair and the ROIs stay; the frame slider follows the derived image's `t`. The status reads `<name> (derived)`. Saving and Convert keep working on the scan. A second call replaces the derived image. Bad input raises `ValueError`. It also works on top of an external image. Fires `derived_shown` (`name`).
+- `viewer_api.close_derived()`: back to the scan image (same scan and reco, crosshair kept); fires `derived_closed`.
+- `viewer_api.derived_name`: the name of the shown derived image, or None.
+- Selecting another scan, Refresh or opening a dataset closes the derived image.
+- `get_series()` never returns a derived image; it always returns the scan's series.
+
+## Cache folder and scan identity
+
+- `viewer_api.cache_dir(name) -> Path`: the sub-folder `name` of the viewer cache folder (`viewer.cache.path`), created on demand. `name` must match `[A-Za-z0-9_-]+`, else `ValueError`. The exit prompt that offers to clear the cache folder covers it.
+- `viewer_api.scan_identity() -> dict | None`: the identity of the shown scan and reco, for cache keys. Keys: `dataset_path`, `scan_id`, `reco_id`, `visu_uid` (the reco's `VisuUid`) and `study_uid` (its `VisuStudyUid`); the two UIDs are None when the parameter is missing. Returns None when no scan is shown. For an external image it returns `{"external": name, "path": path or None}`.
+
+Both calls must run on the main thread.
 
 ## Aliases
 

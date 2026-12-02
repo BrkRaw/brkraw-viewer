@@ -70,3 +70,55 @@ def normalize_window(window: object) -> Window | None:
     if vmax <= vmin or np.isclose(vmin, vmax):
         vmax = vmin + 1.0
     return (vmin, vmax)
+
+
+#: Window presets: name -> percentiles of the finite values, or None for the full range.
+WINDOW_PRESETS = {
+    "Auto (1-99 %)": (1.0, 99.0),
+    "0.5-99.5 %": (0.5, 99.5),
+    "Full range": None,
+}
+
+
+def data_range(frame: np.ndarray, max_samples: int = MAX_WINDOW_SAMPLES) -> Window:
+    """(min, max) of the finite values of ``frame`` (0.0, 1.0 when there is none)."""
+    sample = window_sample(frame, max_samples)
+    finite = sample[np.isfinite(sample)]
+    if finite.size == 0:
+        return (0.0, 1.0)
+    lo, hi = float(finite.min()), float(finite.max())
+    if hi <= lo:
+        hi = lo + 1.0
+    return (lo, hi)
+
+
+def preset_window(frame: np.ndarray, name: str, max_samples: int = MAX_WINDOW_SAMPLES) -> Window:
+    """The window of preset ``name`` (a key of WINDOW_PRESETS) for ``frame``."""
+    if name not in WINDOW_PRESETS:
+        raise ValueError(f"preset: got {name!r}, expected one of {sorted(WINDOW_PRESETS)}")
+    pct = WINDOW_PRESETS[name]
+    if pct is None:
+        return data_range(frame, max_samples)
+    sample = window_sample(frame, max_samples)
+    finite = sample[np.isfinite(sample)]
+    if finite.size == 0:
+        return (0.0, 1.0)
+    lo, hi = np.percentile(finite, pct)
+    out = normalize_window((float(lo), float(hi)))
+    return out if out is not None else (0.0, 1.0)
+
+
+def drag_window(window: Window, dx: float, dy: float, span: Window, *, size: float = 300.0) -> Window:
+    """New (vmin, vmax) after a right-button drag of (dx, dy) pixels.
+
+    Horizontal drag changes the window width (right = wider, less contrast), vertical drag
+    changes the level (down = higher level, darker image). ``size`` pixels move the level by the
+    data range ``span`` and scale the width by e. The width never drops below 1e-6 of the range.
+    """
+    vmin, vmax = float(window[0]), float(window[1])
+    rng = max(float(span[1]) - float(span[0]), 1e-12)
+    width = vmax - vmin
+    level = 0.5 * (vmin + vmax)
+    width = max(width * math.exp(float(dx) / float(size)), rng * 1e-6)
+    level = level + float(dy) * rng / float(size)
+    return (level - 0.5 * width, level + 0.5 * width)

@@ -65,6 +65,17 @@ def _listed(gui):
     return list(gui.layers.tree.get_children())
 
 
+def _img(tree, iid):
+    return str(tree.item(iid, "image")[0]) if tree.item(iid, "image") else ""
+
+
+def test_no_unicode_checkbox_glyphs_in_module():
+    import brkraw_viewer.ui.tabs.viewer.layers_box as mod
+
+    src = open(mod.__file__, encoding="utf-8").read()
+    assert "\u2610" not in src and "\u2611" not in src
+
+
 def test_box_sits_below_control(gui):
     gui.root.geometry("1400x1200")  # large enough that no section is scrolled under the pinned Layers frame
     gui.root.update()
@@ -91,7 +102,7 @@ def test_list_order_and_base_marking(gui):
     assert str(tree.set(base_id, "name")).endswith("(base)")
     assert "(base)" not in str(tree.set(first, "name")) and str(tree.set(first, "name")) == "first"
     assert str(tree.set(first, "kind")) == "image" and str(tree.set(second, "kind")) == "label"
-    assert str(tree.set(first, "vis")) == "☑"
+    assert _img(tree, first) == str(gui.layers.img_on)
 
 
 def test_visibility_toggle_sets_visible(gui):
@@ -101,10 +112,10 @@ def test_visibility_toggle_sets_visible(gui):
     gui.layers.toggle_visible(lid)
     gui.root.update()
     assert not ctrl._layers.get(lid).visible
-    assert str(gui.layers.tree.set(lid, "vis")) == "☐"
+    assert _img(gui.layers.tree, lid) == str(gui.layers.img_off)
     gui.layers.toggle_visible(lid)
     gui.root.update()
-    assert ctrl._layers.get(lid).visible and str(gui.layers.tree.set(lid, "vis")) == "☑"
+    assert ctrl._layers.get(lid).visible and _img(gui.layers.tree, lid) == str(gui.layers.img_on)
 
 
 def test_selecting_a_label_layer_enables_drawing_and_an_image_layer_disables_it(gui):
@@ -312,7 +323,7 @@ def test_the_list_follows_the_layers_api(gui):
     assert str(gui.layers.tree.set(lid, "name")) == "from api"
     api.set_overlay(lid, visible=False, name="renamed")
     gui.root.update()
-    assert str(gui.layers.tree.set(lid, "vis")) == "☐" and str(gui.layers.tree.set(lid, "name")) == "renamed"
+    assert _img(gui.layers.tree, lid) == str(gui.layers.img_off) and str(gui.layers.tree.set(lid, "name")) == "renamed"
     _select(gui, lid)
     api.set_overlay(lid, cmap="green", window=(0.0, 4.0))
     gui.root.update()

@@ -17,8 +17,27 @@ from typing import Callable, Optional
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, LAYER_BUTTON_WIDTH, ROW_GAP
 
 CMAPS = ("gray", "hot", "red", "green", "blue")
-_ON = "☑"
-_OFF = "☐"
+_BOX = 13
+
+
+def _make_box_image(master: tk.Misc, checked: bool) -> tk.PhotoImage:
+    """Draw a small checkbox (13x13) with pixel puts; no font or glyph is involved."""
+    img = tk.PhotoImage(master=master, width=_BOX, height=_BOX)
+    img.put("#ffffff", to=(0, 0, _BOX, _BOX))
+    edge = "#444444"
+    img.put(edge, to=(0, 0, _BOX, 1))
+    img.put(edge, to=(0, _BOX - 1, _BOX, _BOX))
+    img.put(edge, to=(0, 0, 1, _BOX))
+    img.put(edge, to=(_BOX - 1, 0, _BOX, _BOX))
+    if checked:
+        # a check mark: short down stroke then long up stroke, two pixels thick
+        for i in range(3):
+            x, y = 3 + i, 6 + i
+            img.put("#1a5fb4", to=(x, y, x + 2, y + 2))
+        for i in range(5):
+            x, y = 5 + i, 8 - i
+            img.put("#1a5fb4", to=(x, y, x + 2, y + 2))
+    return img
 
 
 def _fmt(value: float) -> str:
@@ -41,15 +60,17 @@ class LayersBox(ttk.LabelFrame):
         list_frame.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(
             list_frame,
-            columns=("vis", "name", "kind"),
-            show="headings",
+            columns=("name", "kind"),
+            show="tree headings",
             selectmode="browse",
             height=4,
         )
-        self.tree.heading("vis", text="")
+        self.img_on = _make_box_image(self, True)
+        self.img_off = _make_box_image(self, False)  # kept referenced on the widget
+        self.tree.heading("#0", text="")
         self.tree.heading("name", text="Name")
         self.tree.heading("kind", text="Kind")
-        self.tree.column("vis", width=24, minwidth=24, stretch=False, anchor="center")
+        self.tree.column("#0", width=28, minwidth=28, stretch=False, anchor="center")
         self.tree.column("name", width=90, minwidth=60, stretch=True)
         self.tree.column("kind", width=44, minwidth=40, stretch=False)
         self.tree.grid(row=0, column=0, sticky="ew")
@@ -130,7 +151,8 @@ class LayersBox(ttk.LabelFrame):
             for row in rows:
                 name = f"{row['name']} (base)" if row["base"] else str(row["name"])
                 self.tree.insert(
-                    "", tk.END, iid=row["id"], values=(_ON if row["visible"] else _OFF, name, row["kind"])
+                    "", tk.END, iid=row["id"], text="",
+                    image=self.img_on if row["visible"] else self.img_off, values=(name, row["kind"]),
                 )
             if self._selected is not None:
                 self.tree.selection_set(self._selected)
@@ -200,9 +222,9 @@ class LayersBox(ttk.LabelFrame):
         self._after_change()
 
     def _on_click(self, event: tk.Event) -> None:
-        if self.tree.identify_region(event.x, event.y) != "cell":
+        if self.tree.identify_region(event.x, event.y) != "tree":
             return
-        if self.tree.identify_column(event.x) != "#1":
+        if self.tree.identify_column(event.x) != "#0":
             return
         layer_id = self.tree.identify_row(event.y)
         if layer_id:
