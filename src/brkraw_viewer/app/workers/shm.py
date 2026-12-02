@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import logging
 import multiprocessing.shared_memory
+import os
 from multiprocessing import resource_tracker
-from typing import Optional, Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
 import numpy as np
+
+logger = logging.getLogger("brkraw.worker")
+
+# On Windows a named mapping dies with its last handle, so the worker keeps every block it
+# hands out open until main sends ReleaseSharedRequest. Tests patch this flag.
+_IS_WINDOWS = os.name == "nt"
+_HELD: Dict[str, multiprocessing.shared_memory.SharedMemory] = {}
+_HELD_WARN_LIMIT = 8
 
 
 def create_shared_array(array: np.ndarray) -> str:
@@ -12,6 +22,12 @@ def create_shared_array(array: np.ndarray) -> str:
     view = np.ndarray(array.shape, dtype=array.dtype, buffer=shm.buf)
     view[:] = array
     name = shm.name
+    if _IS_WINDOWS:
+        del view
+        _HELD[name] = shm
+        if len(_HELD) > _HELD_WARN_LIMIT:
+            logger.warning("Worker holds %d shared-memory blocks (main has not released them).", len(_HELD))
+        return name
     try:
         shm.close()
     except Exception:
@@ -21,6 +37,22 @@ def create_shared_array(array: np.ndarray) -> str:
     except Exception:
         pass
     return name
+
+
+def release_held_blocks(names: Iterable[str]) -> None:
+    """Close and forget the blocks the worker holds for these names (unknown names ignored)."""
+    for name in names:
+        shm = _HELD.pop(name, None)
+        if shm is None:
+            continue
+        try:
+            shm.close()
+        except Exception:
+            pass
+
+
+def close_all_held_blocks() -> None:
+    release_held_blocks(list(_HELD))
 
 
 def read_shared_array(name: str, shape: Tuple[int, ...], dtype: str) -> Tuple[np.ndarray, multiprocessing.shared_memory.SharedMemory]:

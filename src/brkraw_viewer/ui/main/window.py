@@ -289,8 +289,8 @@ class MainWindow(ttk.Frame):
             return
         self.sidebar.select_reco_id(reco_id)
 
-    def set_tabs_enabled(self, enabled: bool) -> None:
-        self.tabs.set_tabs_enabled(enabled)
+    def set_tabs_enabled(self, enabled: bool, *, external: bool = False) -> None:
+        self.tabs.set_tabs_enabled(enabled, external=external)
 
     def get_selected_tab(self) -> Optional[str]:
         return self.tabs.get_selected_title()

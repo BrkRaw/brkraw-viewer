@@ -19,6 +19,20 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _safe_rendered_name(text: str) -> str:
+    """Keep sub-folders of a rendered layout name (as the brkraw CLI does).
+
+    Absolute paths and any ``..`` part are refused: the flattened form (separators become
+    underscores) is returned instead, with a warning.
+    """
+    name = text.replace("\\", "/")
+    parts = [part for part in name.split("/") if part not in ("", ".")]
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name) or ".." in parts:
+        logger.warning("Layout name %r is absolute or contains '..'; flattened.", text)
+        return re.sub(r"\.{2,}", "", re.sub(r"[\\/]+", "_", text))
+    return "/".join(parts)
+
+
 def _flatten_values(values: dict, prefix: str = "") -> Dict[str, object]:
     """{"bids": {"sub": "01"}} -> {"bids.sub": "01"} (nested mappings only)."""
     flat: Dict[str, object] = {}
@@ -263,8 +277,7 @@ class DatasetController:
         values.update(_flatten_values(namespaces))
         values.update(context_map_output.utils_values(counter=1))
         text, _notes = context_map_output.render_template(template, values)
-        # the viewer writes flat files: path separators become underscores
-        return re.sub(r"[\\/]+", "_", text.strip())
+        return _safe_rendered_name(text.strip())
 
     def render_slicepack_suffixes(self, info: dict, *, count: int, template: str) -> list[str]:
         return layout_core.render_slicepack_suffixes(info, count=count, template=template)

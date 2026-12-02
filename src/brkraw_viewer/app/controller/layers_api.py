@@ -100,6 +100,7 @@ class LayersAPI:
     def save_overlay(self, layer_id: str, path, *, overwrite: bool = False) -> Path:
         """Write a label overlay as .nii.gz; an existing file is refused unless overwrite=True."""
         _main_thread()
+        self._ctl._refuse_external("save_overlay")
         if not isinstance(overwrite, bool):
             raise ValueError(f"overwrite: got {overwrite!r}, expected True or False")
         layer = next((l for l in self._handle.list_layers() if l.id == layer_id), None)

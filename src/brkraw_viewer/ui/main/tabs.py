@@ -90,7 +90,7 @@ class TabsArea(ttk.Frame):
             self.notebook.add(tab, text=title)
             self._tab_widgets[title] = tab
 
-    def set_tabs_enabled(self, enabled: bool) -> None:
+    def set_tabs_enabled(self, enabled: bool, *, external: bool = False) -> None:
         current = None
         try:
             current = self.get_selected_title()
@@ -102,7 +102,7 @@ class TabsArea(ttk.Frame):
                 if enabled:
                     self.notebook.tab(tab_id, state="normal")
                 else:
-                    if title in {"Config", "Viewer"}:
+                    if title in {"Config", "Viewer"} or (external and title == "Extensions"):
                         self.notebook.tab(tab_id, state="normal")
                     else:
                         self.notebook.tab(tab_id, state="disabled")

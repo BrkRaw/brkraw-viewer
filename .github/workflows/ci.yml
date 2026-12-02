@@ -100,3 +100,21 @@ jobs:
         env:
           BRKRAW_ECOSYSTEM_CONTRACT: '1'
         run: python -m pytest -q viewer/tests/test_ecosystem_installed.py
+
+  windows-shm:
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          # TEMPORARY: brkraw 0.6.1rc2 is not on PyPI yet; remove once released.
+          python -m pip install "git+https://github.com/BrkRaw/brkraw@import/0.6.1rc2"
+          python -m pip install . pytest
+      - name: Run shared memory lifetime tests
+        run: python -m pytest -q tests/test_shm_lifetime.py

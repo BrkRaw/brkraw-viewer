@@ -23,9 +23,11 @@ from .protocol import (
     TimecourseResult,
     RegistryRequest,
     RegistryResult,
+    ReleaseSharedRequest,
+    ReloadDatasetRequest,
 )
 from ..services import registry as registry_service
-from .shm import create_shared_array
+from .shm import close_all_held_blocks, create_shared_array, release_held_blocks
 
 logger = logging.getLogger("brkraw.worker")
 _loader_cache: dict[str, brkapi.BrukerLoader] = {}
@@ -222,9 +224,16 @@ def run_worker(
             if isinstance(task, RegistryRequest):
                 _process_registry(task, output_queue)
                 continue
+            if isinstance(task, ReleaseSharedRequest):
+                release_held_blocks(task.names)
+                continue
+            if isinstance(task, ReloadDatasetRequest):
+                _reload_dataset(task.path)
+                continue
         except Exception as exc:
             logger.error("Worker loop exception: %s", exc, exc_info=True)
             output_queue.put(ConvertResult(job_id="", saved_paths=[], error=f"Worker loop error: {exc}"))
+    close_all_held_blocks()
     logger.info("Worker stopped.")
 
 
@@ -267,6 +276,7 @@ def _process_convert(task: ConvertRequest, output_queue: multiprocessing.Queue) 
                 break
             dest = task.output_paths[i]
             logger.info("Saving output %d to %s", i + 1, dest)
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
 
             if hasattr(img, "to_filename"):
                 img.to_filename(dest)
@@ -335,6 +345,7 @@ def _write_sidecars(
     for dest in output_paths:
         try:
             logger.debug("Writing sidecar for %s", dest)
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
             _write_sidecar(Path(dest), meta, sidecar_format=sidecar_format)
         except Exception as exc:
             logger.error("Sidecar write failed for %s: %s", dest, exc, exc_info=True)
@@ -556,6 +567,19 @@ def _release_reco(key: tuple) -> None:
             logger.debug("Released reco %s (%s bytes)", key, nbytes)
     except Exception as exc:
         logger.debug("Release of reco %s failed: %s", key, exc)
+
+
+def _reload_dataset(path: str) -> None:
+    """Forget the loader and every cache entry of ``path`` (frees held data). Never raises."""
+    path = str(path)
+    for key in [k for k in list(_held_scans) + list(_held_recos) if k and k[0] == path]:
+        _release_reco(key)
+    for cache in (_held_recos, _held_scans, _held_hook_keys, _held_hook_data, _held_partial):
+        for key in [k for k in cache if k and k[0] == path]:
+            cache.pop(key, None)
+    for key in [k for k in _meta_cache if path in k]:
+        _meta_cache.pop(key, None)
+    _loader_cache.pop(path, None)
 
 
 def _release_others(keep: Optional[tuple], current: tuple) -> None:

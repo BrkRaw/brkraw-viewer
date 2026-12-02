@@ -1,0 +1,231 @@
+name: Windows Installer
+
+on:
+  push:
+    branches:
+      - "feat/windows-installer**"
+      - "import/**"
+    paths:
+      - "tools/windows-installer/**"
+      - ".github/workflows/windows-installer.yml"
+      - "src/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+    inputs:
+      viewer_version:
+        description: "brkraw-viewer version to install (empty: version in pyproject.toml)"
+        required: false
+        type: string
+      brkraw_version:
+        description: "brkraw version to install (empty: lower bound of the brkraw requirement)"
+        required: false
+        type: string
+      prerelease:
+        description: "Prerelease build (TestPyPI index flags)"
+        required: true
+        type: boolean
+        default: false
+      attach_tag:
+        description: "Release tag to attach the installer to (empty: artifact only)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve versions
+        id: ver
+        shell: python
+        env:
+          IN_VIEWER: ${{ inputs.viewer_version }}
+          IN_BRKRAW: ${{ inputs.brkraw_version }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          import os, re, tomllib
+          with open("pyproject.toml", "rb") as f:
+              proj = tomllib.load(f)["project"]
+          viewer = os.environ["IN_VIEWER"] or proj["version"]
+          brkraw = os.environ["IN_BRKRAW"]
+          if not brkraw:
+              for dep in proj["dependencies"]:
+                  m = re.match(r"brkraw\s*>=\s*([^,;\s]+)", dep)
+                  if m:
+                      brkraw = m.group(1)
+          assert brkraw, "cannot resolve brkraw version"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              app = viewer
+              if os.environ["EVENT"] == "push":
+                  app = "%s-dev.%s" % (viewer, os.environ["SHA"][:7])
+              out.write("viewer=%s\nbrkraw=%s\napp=%s\n" % (viewer, brkraw, app))
+      - name: Download pinned uv and verify sha256
+        shell: pwsh
+        run: |
+          $pin = Get-Content tools/windows-installer/uv.lock.json -Raw | ConvertFrom-Json
+          Invoke-WebRequest -Uri $pin.url -OutFile uv.zip
+          $actual = (Get-FileHash uv.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $pin.sha256) { throw "uv sha256 mismatch: $actual" }
+          Expand-Archive uv.zip -DestinationPath uv-extract
+          $exe = Get-ChildItem uv-extract -Recurse -Filter uv.exe | Select-Object -First 1
+          Copy-Item $exe.FullName tools/windows-installer/uv.exe
+      - name: Build viewer wheel from source (push)
+        if: ${{ github.event_name == 'push' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force tools/windows-installer/wheels | Out-Null
+          python -m pip wheel . --no-deps -w tools/windows-installer/wheels
+          if ($LASTEXITCODE -ne 0) { throw "wheel build failed" }
+          $w = @(Get-ChildItem tools/windows-installer/wheels -Filter "brkraw_viewer-*-py3-none-any.whl")
+          if ($w.Count -ne 1) { throw "expected one viewer wheel, found $($w.Count)" }
+      - name: Download and verify our wheels
+        shell: python
+        env:
+          EVENT: ${{ github.event_name }}
+          VIEWER: ${{ steps.ver.outputs.viewer }}
+          BRKRAW: ${{ steps.ver.outputs.brkraw }}
+          FORCE_PRE: ${{ inputs.prerelease }}
+        run: |
+          import hashlib, json, os, re, urllib.request
+          from pathlib import Path
+          out = Path("tools/windows-installer/wheels")
+          out.mkdir(parents=True, exist_ok=True)
+          def fetch(name, version):
+              pre = bool(re.search(r"(a|b|rc|dev)\d*$", version))
+              host = "https://test.pypi.org" if pre else "https://pypi.org"
+              meta = json.load(urllib.request.urlopen("%s/pypi/%s/%s/json" % (host, name, version)))
+              fname = "%s-%s-py3-none-any.whl" % (name.replace("-", "_"), version)
+              for f in meta["urls"]:
+                  if f["filename"] == fname:
+                      data = urllib.request.urlopen(f["url"]).read()
+                      got = hashlib.sha256(data).hexdigest()
+                      want = f["digests"]["sha256"]
+                      assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
+                      (out / fname).write_bytes(data)
+                      print("ok", fname, got)
+                      return
+              raise SystemExit("wheel %s not found on %s" % (fname, host))
+          fetch("brkraw", os.environ["BRKRAW"])
+          if os.environ["EVENT"] != "push":
+              fetch("brkraw_viewer", os.environ["VIEWER"])
+      - name: Build installer
+        shell: pwsh
+        working-directory: tools/windows-installer
+        run: |
+          $v = "${{ steps.ver.outputs.viewer }}"
+          $pre = if ("${{ inputs.prerelease }}" -eq "true" -or $v -match '(a|b|rc|dev)\d*$') { "true" } else { "false" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.app }}" "/DViewerVersion=${{ steps.ver.outputs.viewer }}" "/DBrkrawVersion=${{ steps.ver.outputs.brkraw }}" "/DPrerelease=$pre" "/DUvExe=uv.exe" brkraw.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrkRaw-Setup
+          path: tools/windows-installer/Output/BrkRaw-Setup-*.exe
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrkRaw-Setup
+          path: dist
+      - name: Silent install
+        shell: pwsh
+        run: |
+          function Fail($reason) {
+            Write-Output "::error::$reason"
+            foreach ($n in "install.log","viewer.log") {
+              $f = Join-Path (Join-Path $env:LOCALAPPDATA "BrkRaw") $n
+              if (Test-Path $f) { Get-Content $f -Tail 30 | ForEach-Object { Write-Output "::error::${n}: $_" } }
+              else { Write-Output "::error::${n}: (not found)" }
+            }
+            exit 1
+          }
+          $exe = (Get-ChildItem dist -Filter BrkRaw-Setup-*.exe | Select-Object -First 1).FullName
+          $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Fail "installer exit $($p.ExitCode)" }
+          $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
+          if (Test-Path (Join-Path $root "install.failed")) { Fail "install.failed marker present" }
+          if (-not (Test-Path (Join-Path $root "bin\brkraw.exe"))) { Fail "brkraw.exe missing after install" }
+      - name: Check installed commands and shortcut
+        shell: pwsh
+        run: |
+          function Fail($reason) {
+            Write-Output "::error::$reason"
+            foreach ($n in "install.log","viewer.log") {
+              $f = Join-Path (Join-Path $env:LOCALAPPDATA "BrkRaw") $n
+              if (Test-Path $f) { Get-Content $f -Tail 30 | ForEach-Object { Write-Output "::error::${n}: $_" } }
+              else { Write-Output "::error::${n}: (not found)" }
+            }
+            exit 1
+          }
+          try {
+            $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
+            $bin = Join-Path $root "bin"
+            & "$bin\brkraw.exe" --version
+            if ($LASTEXITCODE -ne 0) { Fail "brkraw --version failed (exit $LASTEXITCODE)" }
+            & "$bin\brkraw.exe" viewer --help
+            if ($LASTEXITCODE -ne 0) { Fail "brkraw viewer --help failed (exit $LASTEXITCODE)" }
+            $lnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "BrkRaw Viewer.lnk"
+            if (-not (Test-Path $lnk)) { Fail "desktop shortcut missing: $lnk" }
+            $item = (New-Object -ComObject Shell.Application).Namespace((Split-Path $lnk)).ParseName((Split-Path $lnk -Leaf))
+            $target = $item.GetLink.Path
+            if (-not (Test-Path $target)) { Fail "shortcut target missing: $target" }
+            if ($target -notlike "*pythonw.exe") { Fail "unexpected shortcut target: $target" }
+            $pyw = Join-Path $root "launch-viewer.pyw"
+            if (-not (Test-Path $pyw)) { Fail "launch-viewer.pyw missing" }
+            $pyexe = Join-Path (Split-Path $target) "python.exe"
+            if (-not (Test-Path $pyexe)) { Fail "python.exe missing next to shortcut target: $pyexe" }
+            & $pyexe $pyw --check
+            if ($LASTEXITCODE -ne 0) { Fail "launch-viewer.pyw --check failed with python.exe (exit $LASTEXITCODE)" }
+            $q = Start-Process -FilePath $target -ArgumentList "`"$pyw`"","--check" -Wait -PassThru
+            if ($q.ExitCode -ne 0) { Fail "launch-viewer.pyw --check failed with pythonw.exe (exit $($q.ExitCode))" }
+          } catch {
+            Fail $_.Exception.Message
+          }
+      - name: Uninstall and check removal
+        shell: pwsh
+        run: |
+          function Fail($reason) {
+            Write-Output "::error::$reason"
+            foreach ($n in "install.log","viewer.log") {
+              $f = Join-Path (Join-Path $env:LOCALAPPDATA "BrkRaw") $n
+              if (Test-Path $f) { Get-Content $f -Tail 30 | ForEach-Object { Write-Output "::error::${n}: $_" } }
+              else { Write-Output "::error::${n}: (not found)" }
+            }
+            exit 1
+          }
+          $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
+          $un = Get-ChildItem $root -Filter "unins*.exe" | Select-Object -First 1
+          if (-not $un) { Fail "uninstaller not found" }
+          Start-Process -FilePath $un.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait | Out-Null
+          Start-Sleep -Seconds 5
+          if (Test-Path $root) { Fail "$root still exists after uninstall" }
+      - name: Upload installer log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-logs
+          path: ${{ runner.temp }}/setup.log
+          if-no-files-found: ignore
+
+  release:
+    needs: [build, smoke]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.attach_tag != '' && github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrkRaw-Setup
+          path: dist
+      - name: Attach installer to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ inputs.attach_tag }}" dist/BrkRaw-Setup-*.exe --clobber --repo "${{ github.repository }}"

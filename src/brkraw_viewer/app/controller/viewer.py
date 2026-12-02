@@ -28,6 +28,7 @@ from ..services.viewer_config import load_viewer_config, resolve_cache_dir
 from ..services.worker_manager import WorkerManager
 from ..services.registry import load_registry
 from ..workers.shm import release_shared_array
+from ..workers import shm as _shm
 from ..workers.protocol import (
     ConvertRequest,
     ConvertResult,
@@ -37,6 +38,8 @@ from ..workers.protocol import (
     TimecourseResult,
     RegistryRequest,
     RegistryResult,
+    ReleaseSharedRequest,
+    ReloadDatasetRequest,
 )
 
 from brkraw import api as brkapi
@@ -164,9 +167,13 @@ class ViewerController:
         self._convert_layout_auto = True
         self._convert_layout_template = ""
         self._convert_output_dir: Path = Path.cwd()
+        self._convert_sidecar_enabled: bool = False
+        self._convert_sidecar_format: str = "json"
         self._context_map_path: Optional[str] = None
         self._convert_layout_cache_key: Optional[tuple] = None
         self._convert_use_viewer_orientation: bool = True
+        self._external_name: Optional[str] = None  # set while an extension's image is shown (external mode)
+        self._external_tr: Optional[float] = None
 
     def attach_view(self, view: ViewerView) -> None:
         self._view = view
@@ -278,6 +285,27 @@ class ViewerController:
             if self._view is not None:
                 self._view.set_status(f"Convert completed: {len(result.saved_paths)} file(s)")
 
+    def _send_reload(self, path: object) -> None:
+        """Tell the worker to drop its caches for this dataset path."""
+        if not path:
+            return
+        try:
+            self._worker.submit(ReloadDatasetRequest(path=str(path)))
+        except Exception:
+            logger.debug("Could not send ReloadDatasetRequest", exc_info=True)
+
+    def _send_release(self, names: list) -> None:
+        """Tell the worker main is done with these shared blocks (needed on Windows)."""
+        if not getattr(_shm, "_IS_WINDOWS", False):
+            return
+        names = tuple(n for n in names if n)
+        if not names:
+            return
+        try:
+            self._worker.submit(ReleaseSharedRequest(names=names))
+        except Exception:
+            logger.debug("Could not send ReleaseSharedRequest", exc_info=True)
+
     def _on_volume_result(self, result: LoadVolumeResult) -> None:
         logger.debug(
             "Volume result: job=%s error=%s shape=%s slicepacks=%s frames=%s",
@@ -303,6 +331,7 @@ class ViewerController:
         if self._viewer_job_id and result.job_id != self._viewer_job_id:
             # Nobody will read this result: free its shared memory.
             release_shared_array(result.shm_name)
+            self._send_release([result.shm_name])
             return
         if result.shm_name is None:
             if self._view is not None:
@@ -316,9 +345,11 @@ class ViewerController:
             data = map_shared_array(result.shm_name, result.shape, result.dtype)
         except Exception as exc:
             release_shared_array(result.shm_name)
+            self._send_release([result.shm_name])
             if self._view is not None:
                 self._view.set_status(f"Load failed: {exc}")
             return
+        self._send_release([result.shm_name])
         self._viewer_raw_volume = data
         self._viewer_raw_affine = result.affine
         data = self._reorient_viewer_volume()
@@ -790,7 +821,7 @@ class ViewerController:
             api = self._viewer_api = ViewerAPI(self)
         return api
 
-    def _emit_viewer_event(self, name: str, **payload) -> None:
+    def _emit_viewer_event(self, name: str, /, **payload) -> None:
         """Deliver an event to viewer_api subscribers (nothing when the API was never used)."""
         api = getattr(self, "_viewer_api", None)
         if api is not None:
@@ -1427,6 +1458,7 @@ class ViewerController:
         if target is None:
             raise ValueError("layer: got no editable label layer selected, expected one")
         layer, data = target
+        self._refuse_external("save")
         out = save_label_nifti(data, layer.affine, path)
         self._write_label_sidecar(layer.id, out)
         self._layer_dirty.discard(layer.id)
@@ -2286,6 +2318,10 @@ class ViewerController:
 
     def export_roi_csv(self, roi_id: Optional[str] = None, path: Optional[str] = None) -> bool:
         """Write a ROI's CSV to ``path`` (asks with a save dialog when None). Returns True when written."""
+        if self._external_name is not None:
+            if self._view is not None:
+                self._view.set_status("Export refused: external image (read-only, not saved).")
+            return False
         roi = self._rois.get(roi_id) if roi_id is not None else self._roi
         text = self.roi_csv(roi["id"] if roi else None)
         if roi is None or text is None:
@@ -2656,6 +2692,10 @@ class ViewerController:
 
     def export_labels_csv(self, path: Optional[str] = None) -> bool:
         """Write the visible labels' CSV to ``path`` (asks with a save dialog when None)."""
+        if self._external_name is not None:
+            if self._view is not None:
+                self._view.set_status("Export refused: external image (read-only, not saved).")
+            return False
         text = self.labels_csv()
         if text is None:
             if self._view is not None:
@@ -3007,14 +3047,127 @@ class ViewerController:
             self._view.set_status(f"Dataset open: {self.state.dataset.path}")
         else:
             self._view.set_status("No dataset open.")
-        self._view.set_tabs_enabled(bool(self.state.dataset.is_open and self.state.dataset.path))
+        self._apply_tabs_state()
 
         # Avoid refreshing hook state here; selection handlers take care of it.
 
     # ----- UI actions -----
 
+    # ----- external image mode (an extension's temporary NIfTI) -----
+
+    @property
+    def external_mode(self) -> bool:
+        return self._external_name is not None
+
+    def _apply_tabs_state(self) -> None:
+        if self._view is None:
+            return
+        if self._external_name is not None:
+            self._view.set_tabs_enabled(False, external=True)
+        else:
+            self._view.set_tabs_enabled(bool(self.state.dataset.is_open and self.state.dataset.path))
+
+    def _refuse_external(self, what: str) -> None:
+        """Raise ValueError when an action that writes results is asked for in external mode."""
+        if self._external_name is not None:
+            raise ValueError(
+                f"{what}: refused, the shown image is an external image ({self._external_name!r}, read-only, "
+                "not saved); close it first (viewer_api.close_external())"
+            )
+
+    def _clear_all_layers(self) -> None:
+        for lid in reversed(self._layers.ids()):
+            try:
+                self._layers.remove(lid)
+            except Exception:
+                logger.debug("Layer removal failed", exc_info=True)
+            self._drop_layer_data(lid)
+
+    def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
+        """Show ``data`` (3D or 4D) like a scan, read-only; see ``viewer_api.open_external``."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"name: got {name!r}, expected a non-empty string")
+        try:
+            arr = np.array(data, copy=True)
+        except Exception:
+            raise ValueError(f"data: got {type(data).__name__}, expected a 3D or 4D numeric array") from None
+        if arr.dtype.kind not in "biuf":
+            raise ValueError(f"data: got dtype {arr.dtype}, expected a numeric array")
+        if arr.ndim not in (3, 4):
+            raise ValueError(f"data: got {arr.ndim} dimensions, expected 3 or 4 (x, y, z[, t])")
+        if min(arr.shape) < 1:
+            raise ValueError(f"data: got shape {arr.shape}, expected no empty axis")
+        if arr.dtype.kind != "f":
+            arr = arr.astype(np.float32)
+        try:
+            aff = np.array(affine, dtype=float, copy=True)
+        except Exception:
+            raise ValueError(f"affine: got {affine!r}, expected a 4x4 array") from None
+        if aff.shape != (4, 4) or not np.all(np.isfinite(aff)):
+            raise ValueError(f"affine: got shape {aff.shape}, expected a finite 4x4 array")
+        if tr is not None:
+            if isinstance(tr, bool) or not isinstance(tr, (int, float, np.integer, np.floating)) or not float(tr) > 0:
+                raise ValueError(f"tr: got {tr!r}, expected None or a positive number (seconds)")
+            tr = float(tr)
+        if self._external_name is not None:
+            self.close_external()
+        elif self.state.dataset.is_open or self.state.dataset.path is not None:
+            self.action_close_dataset()
+        self._drop_roi("an external image was opened")
+        self._clear_timecourse()
+        self._clear_frame_cache()
+        self._clear_viewer_volume()
+        self._clear_all_layers()
+        self._external_name = name.strip()
+        self._external_tr = tr
+        frames = int(arr.shape[3]) if arr.ndim == 4 else 1
+        self._viewer_raw_volume = arr
+        self._viewer_raw_affine = aff
+        shown = cast(np.ndarray, self._reorient_viewer_volume())
+        self._viewer_slicepacks = 1
+        self._viewer_frames = frames
+        self._frames_available = None
+        self._viewer_volume = shown
+        self._viewer_shape = shown.shape
+        self.state.viewer.slicepack_index = 0
+        self.state.viewer.frame_index = 0
+        self._reset_viewer_indices_from_shape(center=True)
+        self._render_viewer_views()
+        self._apply_tabs_state()
+        if self._view is not None:
+            self._view.set_viewer_controls_enabled(True)
+            self._view.set_status(f"External image: {self._external_name} (read-only, not saved)")
+            try:
+                self._view.select_tab("Viewer")
+            except Exception:
+                logger.debug("Viewer tab selection failed", exc_info=True)
+        self._emit_viewer_event("viewer_ready", scan_id=None, reco_id=None, shape=tuple(shown.shape))
+        self._emit_viewer_event("external_opened", name=self._external_name)
+
+    def close_external(self) -> None:
+        """Leave external mode: clear the image and re-enable the tabs (no-op outside the mode)."""
+        if self._external_name is None:
+            return
+        name = self._external_name
+        self._drop_roi("the external image was closed")
+        self._clear_timecourse()
+        self._clear_viewer_volume(status="No dataset open.")
+        self._clear_all_layers()
+        self._external_name = None
+        self._external_tr = None
+        self.state.viewer.frame_index = 0
+        self._viewer_frames = 1
+        self._sync_view()
+        self._emit_viewer_event("external_closed", name=name)
+
     def action_open_dataset(self, path: Path) -> None:
         logger.debug("Open dataset: %s", path)
+        old_path = self.state.dataset.path
+        if old_path and str(old_path) != str(path):
+            self._send_reload(old_path)
+        self._send_reload(path)
+        if self._external_name is not None:
+            self.close_external()
         summary = self.dataset.open_dataset(path)
         self._forget_memory_choices()
         self._reset_viewer_hook_state()
@@ -3141,6 +3294,7 @@ class ViewerController:
         self._apply_memory_config(cfg)
 
         if current_path:
+            self._send_reload(current_path)
             try:
                 summary = self.dataset.open_dataset(current_path)
                 self.state.dataset.path = summary.path
@@ -3331,6 +3485,9 @@ class ViewerController:
             self._publish_rois()  # the list shows the mean of the shown frame
         # The same for a converter hook: the worker holds every frame of its result and
         # main shows the frame it was sent.
+        if self._external_name is not None:
+            self._render_viewer_views()  # the whole 4D array is held: no worker to ask
+            return
         if self._viewer_hook_enabled and self.state.viewer.rgb_mode and self._viewer_frames == 3:
             self._render_viewer_views()  # colour: main has the 3 channels, no frame to ask for
             return
@@ -3877,6 +4034,10 @@ class ViewerController:
         sidecar_format: str,
         use_viewer_orientation: bool = False,
     ) -> None:
+        if self._external_name is not None:
+            if self._view is not None:
+                self._view.set_status("Convert refused: external image (read-only, not saved).")
+            return
         if self.state.dataset.path is None:
             if self._view is not None:
                 self._view.set_status("No dataset open.")
@@ -3899,6 +4060,8 @@ class ViewerController:
 
         out_dir = Path(output_dir) if output_dir else Path.cwd()
         self._convert_output_dir = out_dir
+        self._convert_sidecar_enabled = bool(sidecar_enabled)
+        self._convert_sidecar_format = sidecar_format or "json"
         out_dir.mkdir(parents=True, exist_ok=True)
         base = base_name.strip()
         if not base:
@@ -4026,6 +4189,8 @@ class ViewerController:
         )
         output_dir = Path(output_dir) if output_dir else Path.cwd()
         self._convert_output_dir = output_dir
+        self._convert_sidecar_enabled = bool(sidecar_enabled)
+        self._convert_sidecar_format = sidecar_format or "json"
         planned = self._plan_output_paths(
             output_dir=output_dir,
             base_name=layout_template.strip() if layout_template else "",
@@ -4044,6 +4209,10 @@ class ViewerController:
         settings = f"Layout source: {layout_source}\nAuto: {layout_auto}\nTemplate: {layout_template or '(config)'}\n"
         self._view.set_convert_preview_text(preview_text)
         self._view.set_convert_settings_text(settings)
+
+    def on_convert_sidecar_change(self, enabled: bool, sidecar_format: str) -> None:
+        self._convert_sidecar_enabled = bool(enabled)
+        self._convert_sidecar_format = sidecar_format or "json"
 
     def on_convert_output_dir_change(self, output_dir: str) -> None:
         self._convert_output_dir = Path(output_dir) if output_dir else Path.cwd()

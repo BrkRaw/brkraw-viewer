@@ -1,0 +1,57 @@
+#!/bin/bash
+# BrkRaw.app entry point (Contents/MacOS/BrkRaw). Installs on first start, then runs the viewer.
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+RES="$(cd "$HERE/../Resources" && pwd)"
+VERSION="$(cat "$RES/VERSION" 2>/dev/null || echo unknown)"
+
+SUPPORT="$HOME/Library/Application Support/BrkRaw"
+LOGS="$HOME/Library/Logs/BrkRaw"
+mkdir -p "$SUPPORT" "$LOGS"
+
+if [ -x "$RES/uv" ]; then
+  UV="$RES/uv"
+else
+  case "$(uname -m)" in
+    arm64) UV="$RES/uv-arm64" ;;
+    *) UV="$RES/uv-x86_64" ;;
+  esac
+fi
+
+export UV_TOOL_DIR="$SUPPORT/tools"
+export UV_TOOL_BIN_DIR="$SUPPORT/bin"
+export UV_PYTHON_INSTALL_DIR="$SUPPORT/python"
+export UV_CACHE_DIR="$SUPPORT/cache"
+export UV_PYTHON_PREFERENCE=only-managed
+export BRKRAW_UV="$UV" BRKRAW_RES="$RES" BRKRAW_SUPPORT="$SUPPORT" BRKRAW_LOGS="$LOGS" BRKRAW_VERSION="$VERSION"
+
+notify() {
+  [ "${BRKRAW_NONINTERACTIVE:-0}" = "1" ] && return 0
+  osascript -e "display notification \"$1\" with title \"BrkRaw\"" >/dev/null 2>&1 || true
+}
+alert() {
+  [ "${BRKRAW_NONINTERACTIVE:-0}" = "1" ] && return 0
+  osascript -e "display alert \"BrkRaw\" message \"$1\"" >/dev/null 2>&1 || true
+}
+
+INSTALL_ONLY=0
+[ "${1:-}" = "--install-only" ] && INSTALL_ONLY=1
+
+if [ ! -f "$SUPPORT/installed-$VERSION" ]; then
+  notify "Installing BrkRaw, this takes a few minutes"
+  if ! /bin/bash "$RES/install.sh"; then
+    : > "$SUPPORT/install.failed"
+    alert "BrkRaw installation failed. See $LOGS/install.log"
+    exit 1
+  fi
+fi
+
+[ "$INSTALL_ONLY" = "1" ] && exit 0
+
+PY="$SUPPORT/tools/brkraw/bin/python"
+if [ ! -x "$PY" ]; then
+  for d in "$SUPPORT"/tools/*/; do
+    if [ -x "${d}bin/python" ] && [ -e "${d}bin/brkraw" ]; then PY="${d}bin/python"; break; fi
+  done
+fi
+exec "$PY" "$RES/launch-viewer.py" >> "$LOGS/viewer.log" 2>&1
