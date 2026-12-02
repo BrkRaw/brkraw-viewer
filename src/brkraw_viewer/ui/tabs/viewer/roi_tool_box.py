@@ -15,7 +15,8 @@ from tkinter import ttk
 from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, button_row, two_columns
+from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
+from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, two_columns
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 
 MODES = ("crosshair", "selection")
@@ -44,7 +45,7 @@ class RoiToolBox(ttk.Frame):
         self.value_var = tk.StringVar(master=self, value="-")
         self.value_label = ttk.Label(readout_row, textvariable=self.value_var, anchor="w")
         self.value_label.grid(row=0, column=0, sticky="ew")
-        self.plot_button = ttk.Button(readout_row, text="Plot", width=BUTTON_WIDTH, command=self._on_plot, state="disabled")
+        self.plot_button = icon_button(readout_row, "plot", "Plot", self._on_plot, state="disabled")
         self.plot_button.grid(row=0, column=1, sticky="e", padx=(COL_GAP, 0))
 
         # One row: the Selection check and, in Selection, the shape radios.
@@ -111,8 +112,8 @@ class RoiToolBox(ttk.Frame):
         self.tree.bind("<Button-1>", self._on_tree_click, add="+")
         delete_row = ttk.Frame(self.roi_frame)
         delete_row.grid(row=1, column=0, sticky="ew", pady=(ROW_GAP, 0))
-        self.delete_button = ttk.Button(delete_row, text="Delete ROI", command=self._on_delete, state="disabled")
-        button_row(delete_row, [self.delete_button])
+        self.delete_button = icon_button(delete_row, "delete", "Delete ROI", self._on_delete, state="disabled")
+        icon_row(delete_row, [self.delete_button])
         self.set_roi_list([], None)
         self.refresh()
 

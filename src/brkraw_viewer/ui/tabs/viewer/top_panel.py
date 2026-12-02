@@ -11,7 +11,10 @@ from brkraw_viewer.ui.tabs.viewer.layout import (
     BUTTON_WIDTH,
     COL_GAP,
     FRAME_PAD,
+    DEFAULT_PANEL_WIDTH,
+    MAX_SAVED_FRACTION,
     MIN_PANEL_WIDTH,
+    scaled,
     MIN_TOOLS_HEIGHT,
     ROW_GAP,
     SECTION_GAP,
@@ -317,10 +320,12 @@ class ViewerTopPanel(ttk.Frame):
         # Start width: what the panel takes with the default sections open; then the saved choice.
         self._inner.update_idletasks()
         self.layers_frame.update_idletasks()
-        self._default_width = max(self._natural_width(), MIN_PANEL_WIDTH)
+        # Compact default (scaled with the display), never driven up by what the content requests.
+        self._default_width = max(scaled(self, DEFAULT_PANEL_WIDTH), MIN_PANEL_WIDTH)
         prefs = self._read_prefs()
         self._width = self._as_width(prefs.get("width"))
         self._layers_height = self._as_height(prefs.get("layers_height"))
+        self._saved_checked = self._width is None
         self._apply_width()
         self._apply_layers_height()
         self.master.bind("<Configure>", self._on_master_configure, add="+")
@@ -456,7 +461,23 @@ class ViewerTopPanel(ttk.Frame):
         self._save_prefs()
         return self.layers_min_height()
 
+    def _check_saved_width(self) -> None:
+        """Once, when the window size is known: a saved width wider than 60 % of it is replaced by the default."""
+        if self._saved_checked:
+            return
+        try:
+            avail = int(self.master.winfo_width())
+        except tk.TclError:
+            return
+        if avail <= 1:
+            return
+        self._saved_checked = True
+        if self._width is not None and self._width > MAX_SAVED_FRACTION * avail:
+            self._width = None
+            self._save_prefs()
+
     def _on_master_configure(self, _event: object = None) -> None:
+        self._check_saved_width()
         if self._panel_open and self._width is not None:
             self._apply_width()
 

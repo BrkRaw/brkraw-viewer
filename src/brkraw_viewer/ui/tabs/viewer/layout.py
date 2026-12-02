@@ -8,9 +8,20 @@ COL_GAP = 4  # horizontal gap between a label and its field, or between buttons
 SECTION_GAP = 4  # vertical gap between sections
 BUTTON_WIDTH = 6  # width (characters) of buttons that sit in one row
 LAYER_BUTTON_WIDTH = 15  # the Layers box buttons (the longest label is "New label layer")
+DEFAULT_PANEL_WIDTH = 340  # compact start width at 100 % Tk scaling (pixels)
+MAX_SAVED_FRACTION = 0.6  # a saved width wider than this share of the window is ignored once
 MIN_PANEL_WIDTH = 260  # smallest width the user can drag the side panel to (pixels)
 MIN_TOOLS_HEIGHT = 60  # smallest height of the scrolling tools area above the Layers box (pixels)
 LABEL_CHARS = 8  # the shared label column is as wide as this many digits of the default font
+
+
+def scaled(widget, pixels: int) -> int:
+    """``pixels`` at 100 % Tk scaling (96 dpi) converted to this display's scaling."""
+    try:
+        factor = float(widget.tk.call("tk", "scaling")) / (96.0 / 72.0)
+    except Exception:
+        factor = 1.0
+    return max(int(round(pixels * factor)), 1)
 
 
 def label_minsize(widget) -> int:

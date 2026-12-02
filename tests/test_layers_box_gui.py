@@ -16,6 +16,7 @@ docs/dev/gui.md).
 
 from __future__ import annotations
 
+import re
 from tkinter import messagebox, ttk
 
 import numpy as np
@@ -449,3 +450,134 @@ def test_underlay_row_follows_the_underlay_and_hides_it(gui):
 
 def test_scan_opacity_label_and_tooltip(gui):
     assert str(gui.layers.underlay_opacity_label.cget("text")) == "Scan opacity"
+
+
+def test_check_column_follows_a_style_indent_and_box_ends_before_the_name(gui):
+    from brkraw_viewer.ui.tabs.viewer import layers_box as lb
+
+    style = ttk.Style(gui.root)
+    old = style.lookup("Layers.Treeview", "indent")
+    style.configure("Layers.Treeview", indent=20)  # simulates Windows, which ignores indent 0
+    try:
+        import tkinter as tk
+
+        top = tk.Toplevel(gui.root)
+        box = lb.LayersBox(top, callbacks=gui.layers._callbacks)
+        tree = box.tree
+        width = int(tree.column("#0", "width"))
+        assert width >= 20 + lb._BOX
+        assert int(tree.column("#0", "minwidth")) == width
+        box._rows = []
+        tree.insert("", "end", iid="probe", text="", values=("scan (base)", "image", ""), image=box.img_on)
+        box.grid(row=0, column=0)
+        top.update()
+        x, _y, w, _h = tree.bbox("probe", "#0")
+        nx, _ny, _nw, _nh = tree.bbox("probe", "name")
+        assert x + w <= nx
+        assert 20 + lb._BOX <= nx - x
+        top.destroy()
+    finally:
+        style.configure("Layers.Treeview", indent=int(str(old or 0)))
+
+
+def test_opacity_scale_is_per_layer_and_in_the_control_section(gui):
+    ctrl, box = gui.ctrl, gui.layers
+    img = _add_image(gui, "img")
+    lab = _add_label(gui, "lab")
+    base_id = ctrl._layers.ids()[0]
+    assert box.opacity_scale in set(_walk(box._style_parent))
+    assert box.cmap_combo in set(_walk(box._style_parent))
+
+    _select(gui, base_id)  # the base has no opacity
+    assert "disabled" in box.opacity_scale.state()
+    ctrl._layers.update(lab, alpha=0.9)
+    gui.root.update()
+
+    _select(gui, img)
+    assert "disabled" not in box.opacity_scale.state()
+    assert box.opacity_text_var.get() == "100 %"
+    box.opacity_scale.set(40)
+    box._on_opacity_move()
+    box._flush_opacity()  # the throttle may defer the redraw
+    gui.root.update()
+    assert ctrl._layers.get(img).alpha == pytest.approx(0.4)
+    assert ctrl._layers.get(lab).alpha == pytest.approx(0.9)
+    assert box.opacity_text_var.get() == "40 %"
+
+    _select(gui, lab)  # a label layer shows and accepts its own value
+    assert float(box.opacity_var.get()) == pytest.approx(90.0)
+    assert box.opacity_text_var.get() == "90 %"
+    box.opacity_scale.set(25)
+    box._on_opacity_move()
+    box._flush_opacity()  # the throttle may defer the redraw
+    gui.root.update()
+    assert ctrl._layers.get(lab).alpha == pytest.approx(0.25)
+    assert ctrl._layers.get(img).alpha == pytest.approx(0.4)
+
+    _select(gui, img)  # switching back shows the layer's own value
+    assert float(box.opacity_var.get()) == pytest.approx(40.0)
+    assert ctrl._layers.get(base_id).alpha == 1.0
+    _select(gui, base_id)
+    assert "disabled" in box.opacity_scale.state()
+    box.opacity_scale.set(10)
+    gui.root.update()
+    assert ctrl._layers.get(base_id).alpha == 1.0
+
+
+def _click_check(gui, iid):
+    tree = gui.layers.tree
+    tree.update()
+    bbox = tree.bbox(iid, "#0")
+    assert bbox
+    x, y = bbox[0] + 3, bbox[1] + bbox[3] // 2
+    tree.event_generate("<Button-1>", x=x, y=y)
+    gui.root.update()
+
+
+def test_base_row_check_box_is_disabled_and_a_click_does_nothing(gui, monkeypatch):
+    box = gui.layers
+    base = [r["id"] for r in box._rows if r["base"]][0]
+    assert _img(box.tree, base) == str(box.img_base)
+    calls = []
+    monkeypatch.setattr(box, "toggle_visible", lambda lid: calls.append(lid))
+    _click_check(gui, base)
+    assert calls == []
+    assert gui.ctrl._layers.get(base).visible
+    assert _img(box.tree, base) == str(box.img_base)
+
+
+def test_non_base_row_still_toggles_on_check_click(gui):
+    lid = _add_image(gui)
+    _click_check(gui, lid)
+    assert not gui.ctrl._layers.get(lid).visible
+    assert _img(gui.layers.tree, lid) == str(gui.layers.img_off)
+
+
+def test_underlay_dialog_opens_next_to_the_main_window(gui):
+    box = gui.layers
+    gui.root.geometry("600x440+0+0")
+    gui.root.update()
+    box.underlay_button.invoke()
+    gui.root.update()
+    dlg = box.underlay_dialog
+    assert str(dlg.transient()) == str(gui.root.winfo_toplevel())
+    m = re.search(r"([+-]\d+)([+-]\d+)$", dlg.wm_geometry())
+    x, y = int(m.group(1)), int(m.group(2))
+    w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
+    sw, sh = gui.root.winfo_screenwidth(), gui.root.winfo_screenheight()
+    assert 0 <= x and x + w <= sw and 0 <= y and y + h <= sh
+
+    def clamp(px, py):
+        return max(0, min(px, sw - w)), max(0, min(py, sh - h))
+
+    btn = box.underlay_button
+    below = clamp(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height() + 2)
+    top = gui.root.winfo_toplevel()
+    centre = clamp(
+        top.winfo_rootx() + (top.winfo_width() - w) // 2,
+        top.winfo_rooty() + (top.winfo_height() - h) // 2,
+    )
+    tol = 6
+    assert any(abs(x - ex) <= tol and abs(y - ey) <= tol for ex, ey in (below, centre)), (
+        (x, y), below, centre)
+    dlg.withdraw()

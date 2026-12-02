@@ -15,7 +15,8 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, ROW_GAP, button_row, two_columns
+from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
+from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, ROW_GAP, scaled, two_columns
 
 PAINT_MODES = ("off", "paint", "erase")
 
@@ -44,12 +45,12 @@ class PaintTool:
         ttk.Label(top, text="Colour").grid(row=0, column=1, padx=(6, 2))
         self.color_button = tk.Button(top, width=2, relief=tk.RAISED, command=self.choose_color, state="disabled")
         self.color_button.grid(row=0, column=2)
-        self._undo_btn = ttk.Button(top, text="Undo", command=self.undo, width=BUTTON_WIDTH)
+        self._undo_btn = icon_button(top, "undo", "Undo", self.undo)
         self._undo_btn.grid(row=0, column=11, sticky="e")
         # the button row of the section (Add Remove Rename, then Plot and Save label...) sits under the table
         self.bar = ttk.Frame(self.frame)
-        self._save = ttk.Button(self.bar, text="Save label...", command=self.save)
-        self._import = ttk.Button(self.bar, text="Import labels...", command=self.import_labels)
+        self._save = icon_button(self.bar, "save", "Save label...", self.save)
+        self._import = icon_button(self.bar, "import", "Import labels...", self.import_labels)
         self._build_table()
         self.refresh()
 
@@ -202,10 +203,15 @@ class PaintTool:
         cols = ("index", "name", "voxels", "visible")
         self.table = ttk.Treeview(box, columns=cols, show="tree headings", height=5, selectmode="browse")
         self.table.heading("#0", text="Colour")
-        self.table.column("#0", width=52, stretch=False)
-        for col, text, width in (("index", "Index", 44), ("name", "Name", 90), ("voxels", "Voxels", 60), ("visible", "Show", 40)):
+        self.table.column("#0", width=scaled(self.table, 40), minwidth=scaled(self.table, 30), stretch=False)
+        for col, text, width in (
+            ("index", "Index", 40), ("name", "Name", 60), ("voxels", "Voxels", 60), ("visible", "Show", 40),
+        ):
             self.table.heading(col, text=text)
-            self.table.column(col, width=width, anchor="w" if col == "name" else "e", stretch=True)
+            self.table.column(
+                col, width=scaled(self.table, width), minwidth=scaled(self.table, 30),
+                anchor="w" if col == "name" else "e", stretch=(col == "name"),
+            )
         self.table.grid(row=0, column=0, sticky="ew")
         self.empty_label = ttk.Label(box, text="No label indices", anchor="center", foreground="gray50")
         self.empty_label.grid(row=0, column=0, sticky="nsew", pady=(24, 0))  # inside the empty list, under the headings
@@ -213,9 +219,9 @@ class PaintTool:
         self.table.bind("<Double-Button-1>", self._on_table_double)
         self.table.bind("<<TreeviewSelect>>", self._on_table_select)
         self.bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
-        self.add_button = ttk.Button(self.bar, text="Add", width=BUTTON_WIDTH, command=self.add_index)
-        self.remove_button = ttk.Button(self.bar, text="Remove", width=BUTTON_WIDTH, command=self.remove_index)
-        self.rename_button = ttk.Button(self.bar, text="Rename", width=BUTTON_WIDTH, command=self.rename_index)
+        self.add_button = icon_button(self.bar, "plus", "Add", self.add_index)
+        self.remove_button = icon_button(self.bar, "minus", "Remove", self.remove_index)
+        self.rename_button = icon_button(self.bar, "rename", "Rename", self.rename_index)
         self.layout_buttons()
 
     def layout_buttons(self, extra: Optional[tk.Misc] = None) -> None:
@@ -225,7 +231,7 @@ class PaintTool:
             row.append(extra)
         row.append(self._import)
         row.append(self._save)
-        button_row(self.bar, row)
+        icon_row(self.bar, row)
 
     def _refresh_table(self, enabled: bool) -> None:
         getter = getattr(self._callbacks, "viewer_label_rows", None)

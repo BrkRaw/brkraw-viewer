@@ -19,7 +19,35 @@ from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD
 
 CMAPS = ("gray", "hot", "jet", "red", "green", "blue")
 _BOX = 13
-_CHECK_COL = 26  # image 13 px + padding, with the item indent set to 0 (Windows counts it into #0)
+_CHECK_COL = 26  # minimum width of the check column: image 13 px + padding
+_WIN_INDENT = 20  # Treeview item indent Windows themes apply regardless of the style
+_CHECK_PAD = 6  # minimum padding on each side of the box
+
+
+def _to_int(value: object) -> int:
+    try:
+        return int(float(str(value).split()[0]))
+    except Exception:
+        return 0
+
+
+def check_column_width(style: ttk.Style, master: tk.Misc, style_name: str = "Layers.Treeview") -> int:
+    """Width of tree column #0: the platform's item indent + box + padding on both sides."""
+    indent = 0
+    for name in (style_name, "Treeview"):
+        indent = _to_int(style.lookup(name, "indent"))
+        if indent:
+            break
+    pad = 0
+    for name in ("Treeitem", style_name, "Treeview"):
+        pad = max(pad, _to_int(style.lookup(name, "padding")))
+    try:
+        windows = str(master.tk.call("tk", "windowingsystem")) == "win32"
+    except Exception:
+        windows = False
+    if windows and not indent:
+        indent = _WIN_INDENT
+    return max(_CHECK_COL, indent + _BOX + 2 * max(pad, _CHECK_PAD))
 _UNDERLAY_TEXT = "Underlay..."
 _UNDERLAY_MAX = 16
 
@@ -67,6 +95,56 @@ def _make_box_image(master: tk.Misc, checked: bool) -> tk.PhotoImage:
     return img
 
 
+def _make_disabled_box_image(master: tk.Misc) -> tk.PhotoImage:
+    """A greyed checked box: the base row's check box, which does nothing."""
+    img = tk.PhotoImage(master=master, width=_BOX, height=_BOX)
+    img.put("#ececec", to=(0, 0, _BOX, _BOX))
+    edge = "#b0b0b0"
+    img.put(edge, to=(0, 0, _BOX, 1))
+    img.put(edge, to=(0, _BOX - 1, _BOX, _BOX))
+    img.put(edge, to=(0, 0, 1, _BOX))
+    img.put(edge, to=(_BOX - 1, 0, _BOX, _BOX))
+    for i in range(3):
+        x, y = 3 + i, 6 + i
+        img.put("#9a9a9a", to=(x, y, x + 2, y + 2))
+    for i in range(5):
+        x, y = 5 + i, 8 - i
+        img.put("#9a9a9a", to=(x, y, x + 2, y + 2))
+    return img
+
+
+_BASE_TIP = "Base image: always shown; set its opacity with Underlay..."
+
+
+def place_near(dlg: tk.Toplevel, main: tk.Misc, anchor: Optional[tk.Misc] = None) -> None:
+    """Place ``dlg`` just below ``anchor`` (left-aligned) when that fits on the main window's screen,
+    else centred over ``main``; always clamped inside that screen. Makes ``dlg`` transient to ``main``."""
+    top = main.winfo_toplevel()
+    try:
+        dlg.transient(top)
+    except tk.TclError:
+        pass
+    dlg.update_idletasks()
+    w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
+    sw, sh = max(1, top.winfo_screenwidth()), max(1, top.winfo_screenheight())
+    mx, my = top.winfo_rootx(), top.winfo_rooty()
+    mw, mh = top.winfo_width(), top.winfo_height()
+    # Clamp box is [0, sw) x [0, sh) unless the main window's top-left corner lies outside it
+    # (another monitor); then that monitor's box. A window larger than the screen stays on box 0.
+    ox = (mx // sw) * sw if (mx < 0 or mx >= sw) else 0
+    oy = (my // sh) * sh if (my < 0 or my >= sh) else 0
+    x = y = None
+    if anchor is not None:
+        ax, ay = anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height() + 2
+        if ox <= ax and ax + w <= ox + sw and oy <= ay and ay + h <= oy + sh:
+            x, y = ax, ay
+    if x is None or y is None:
+        x, y = mx + (mw - w) // 2, my + (mh - h) // 2
+    x = max(ox, min(x, ox + sw - w))
+    y = max(oy, min(y, oy + sh - h))
+    dlg.geometry(f"+{x}+{y}")
+
+
 def _fmt(value: float) -> str:
     return f"{float(value):g}"
 
@@ -91,7 +169,9 @@ class LayersBox(ttk.LabelFrame):
         list_frame.columnconfigure(0, weight=1)
         list_frame.rowconfigure(0, weight=1)
         tree_style = ttk.Style(self)
-        tree_style.configure("Layers.Treeview", indent=0, padding=0)
+        if not _to_int(tree_style.lookup("Layers.Treeview", "indent")):
+            tree_style.configure("Layers.Treeview", indent=0, padding=0)
+        check_col = check_column_width(tree_style, self)
         self.tree = ttk.Treeview(
             list_frame,
             style="Layers.Treeview",
@@ -102,10 +182,13 @@ class LayersBox(ttk.LabelFrame):
         )
         self.img_on = _make_box_image(self, True)
         self.img_off = _make_box_image(self, False)  # kept referenced on the widget
+        self.img_base = _make_disabled_box_image(self)
+        self._base_tip: Optional[tk.Toplevel] = None
+        self._base_tip_job: Optional[str] = None
         self.tree.heading("#0", text="")
         self.tree.heading("name", text="Name")
         self.tree.heading("kind", text="Kind")
-        self.tree.column("#0", width=_CHECK_COL, minwidth=_CHECK_COL, stretch=False, anchor="center")
+        self.tree.column("#0", width=check_col, minwidth=check_col, stretch=False, anchor="center")
         self.tree.column("name", width=90, minwidth=60, stretch=True)
         self.tree.column("kind", width=44, minwidth=40, stretch=False)
         self.tree.heading("value", text="Value")
@@ -116,6 +199,9 @@ class LayersBox(ttk.LabelFrame):
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Button-1>", self._on_click, add="+")
+        self.tree.bind("<Motion>", self._on_motion, add="+")
+        self.tree.bind("<Leave>", self._hide_base_tip, add="+")
+        self.tree.bind("<ButtonPress>", self._hide_base_tip, add="+")
 
         buttons = ttk.Frame(self)
         buttons.grid(row=1, column=0, sticky="ew", pady=(ROW_GAP, 0))
@@ -163,6 +249,26 @@ class LayersBox(ttk.LabelFrame):
         ttk.Label(style, textvariable=self.error_var, foreground="#b00020", wraplength=210).grid(
             row=2, column=0, columnspan=3, sticky="w"
         )
+
+        # Opacity of the selected non-base layer (any kind), in the same Control section.
+        opacity = ttk.Frame(style_parent)
+        opacity.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        opacity.columnconfigure(1, weight=1)
+        ttk.Label(opacity, text="Opacity").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.opacity_var = tk.DoubleVar(master=self, value=100.0)
+        self.opacity_text_var = tk.StringVar(master=self, value="100 %")
+        self.opacity_scale = ttk.Scale(
+            opacity, from_=0.0, to=100.0, orient=tk.HORIZONTAL, variable=self.opacity_var,
+            command=lambda _v: self._on_opacity_move(),
+        )
+        self.opacity_scale.state(["disabled"])
+        self.opacity_scale.bind("<ButtonRelease-1>", lambda e: self._end_opacity_drag(e), add="+")
+        self.opacity_scale.grid(row=0, column=1, sticky="ew")
+        self.opacity_label = ttk.Label(opacity, textvariable=self.opacity_text_var, width=6, anchor="e")
+        self.opacity_label.grid(row=0, column=2, sticky="e", padx=(4, 0))
+        self._opacity_syncing = False
+        self._opacity_job = None
+        self._opacity_pending: Optional[tuple] = None
 
         # Underlay (display only): an image of another scan below the shown scan. The controls live in a
         # small dialog opened by the Underlay button; the variables and widgets exist from the start.
@@ -216,14 +322,10 @@ class LayersBox(ttk.LabelFrame):
     def open_underlay_dialog(self) -> None:
         """Show the Underlay dialog (one instance); a second call raises it."""
         dlg = self.underlay_dialog
-        dlg.deiconify()
-        dlg.lift()
-        dlg.update_idletasks()
         try:
-            x = self.winfo_rootx() + 20
-            y = self.winfo_rooty() + 20
-            if not dlg.winfo_ismapped():
-                dlg.geometry(f"+{x}+{y}")
+            place_near(dlg, self, self.underlay_button)
+            dlg.deiconify()
+            dlg.lift()
             dlg.focus_set()
         except tk.TclError:
             pass
@@ -267,7 +369,7 @@ class LayersBox(ttk.LabelFrame):
                 name = self._display_name(row)
                 self.tree.insert(
                     "", tk.END, iid=row["id"], text="",
-                    image=self.img_on if row["visible"] else self.img_off, values=(name, row["kind"], row.get("value", "")),
+                    image=self.img_base if row["base"] else (self.img_on if row["visible"] else self.img_off), values=(name, row["kind"], row.get("value", "")),
                 )
             if self._selected is not None:
                 self.tree.selection_set(self._selected)
@@ -333,7 +435,64 @@ class LayersBox(ttk.LabelFrame):
         self.down_button.configure(state="normal" if row and row["can_down"] else "disabled")
         self.delete_button.configure(state="normal" if row and row["can_delete"] else "disabled")
 
+    def _refresh_opacity(self) -> None:
+        row = self._row(self._selected)
+        self._opacity_syncing = True
+        try:
+            if row is None or not row.get("can_opacity"):
+                self.opacity_scale.state(["disabled"])
+                self.opacity_var.set(100.0)
+                self.opacity_text_var.set("")
+                return
+            self.opacity_scale.state(["!disabled"])
+            if self._opacity_pending is None:  # do not fight a value not yet applied
+                pct = round(float(row["alpha"]) * 100.0)
+                self.opacity_var.set(float(pct))
+                self.opacity_text_var.set(f"{pct} %")
+        finally:
+            self._opacity_syncing = False
+
+    def _on_opacity_move(self) -> None:
+        if self._opacity_syncing:
+            return
+        row = self._row(self._selected)
+        if row is None or not row.get("can_opacity"):
+            return
+        pct = int(round(float(self.opacity_var.get())))
+        self.opacity_text_var.set(f"{pct} %")
+        self._opacity_pending = (row["id"], pct / 100.0)
+        if self._opacity_job is None:  # throttle: one redraw per ~40 ms while dragging
+            self._flush_opacity()
+            self._opacity_job = self.after(40, self._opacity_tick)
+
+    def _opacity_tick(self) -> None:
+        self._opacity_job = None
+        if self._opacity_pending is not None:
+            self._flush_opacity()
+            self._opacity_job = self.after(40, self._opacity_tick)
+
+    def _end_opacity_drag(self, _event: Optional[tk.Event] = None) -> None:
+        if self._opacity_job is not None:
+            try:
+                self.after_cancel(self._opacity_job)
+            except Exception:
+                pass
+            self._opacity_job = None
+        self._flush_opacity()
+
+    def _flush_opacity(self) -> None:
+        pending, self._opacity_pending = self._opacity_pending, None
+        if pending is None:
+            return
+        try:
+            self._call("on_viewer_layer_alpha", pending[0], pending[1])
+        except ValueError as exc:
+            self.error_var.set(str(exc))
+            return
+        self._after_change()
+
     def _refresh_style(self) -> None:
+        self._refresh_opacity()
         row = self._row(self._selected)
         parent = self._style_parent
         if isinstance(parent, ttk.LabelFrame):
@@ -382,6 +541,7 @@ class LayersBox(ttk.LabelFrame):
         layer_id = chosen[0] if chosen else None
         if layer_id == self._selected:
             return  # the echo of a refresh
+        self._end_opacity_drag()  # a pending value goes to the OLD layer
         self._selected = layer_id
         self._call("on_viewer_layer_select", layer_id)
         self._after_change()
@@ -393,7 +553,49 @@ class LayersBox(ttk.LabelFrame):
             return
         layer_id = self.tree.identify_row(event.y)
         if layer_id:
+            row = self._row(layer_id)
+            if row is not None and row["base"]:
+                return  # the base check box is disabled
             self.toggle_visible(layer_id)
+
+    def _on_motion(self, event: tk.Event) -> None:
+        over_base = False
+        if self.tree.identify_region(event.x, event.y) == "tree" and self.tree.identify_column(event.x) == "#0":
+            row = self._row(self.tree.identify_row(event.y))
+            over_base = row is not None and bool(row["base"])
+        if not over_base:
+            self._hide_base_tip()
+            return
+        if self._base_tip is None and self._base_tip_job is None:
+            x, y = event.x_root + 12, event.y_root + 16
+            self._base_tip_job = self.after(500, lambda: self._show_base_tip(x, y))
+
+    def _show_base_tip(self, x: int, y: int) -> None:
+        self._base_tip_job = None
+        if self._base_tip is not None:
+            return
+        try:
+            tip = tk.Toplevel(self)
+            tip.wm_overrideredirect(True)
+            tip.wm_geometry(f"+{x}+{y}")
+            tk.Label(tip, text=_BASE_TIP, background="#ffffe0", relief="solid", borderwidth=1, padx=3, pady=1).pack()
+            self._base_tip = tip
+        except tk.TclError:
+            self._base_tip = None
+
+    def _hide_base_tip(self, _event: object = None) -> None:
+        if self._base_tip_job is not None:
+            try:
+                self.after_cancel(self._base_tip_job)
+            except tk.TclError:
+                pass
+            self._base_tip_job = None
+        if self._base_tip is not None:
+            try:
+                self._base_tip.destroy()
+            except tk.TclError:
+                pass
+            self._base_tip = None
 
     def toggle_visible(self, layer_id: str) -> None:
         row = self._row(layer_id)

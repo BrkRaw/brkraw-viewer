@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -112,8 +113,18 @@ def _norm(name: str) -> str:
     return name.lower().replace("_", "-").replace(".", "-")
 
 
-def discover_installed(distributions: Optional[Iterable[Any]] = None) -> List[InstalledPlugin]:
+def discover_installed(
+    distributions: Optional[Iterable[Any]] = None,
+    catalog: Optional[Sequence[CatalogEntry]] = None,
+) -> List[InstalledPlugin]:
+    """Distributions with brkraw entry points, plus installed catalog packages without any."""
     dists = metadata.distributions() if distributions is None else distributions
+    if catalog is None:
+        try:
+            catalog = load_bundled_catalog()
+        except Exception:
+            catalog = []
+    catalog_kinds = {_norm(e.pypi): list(e.kinds) for e in catalog}
     found: Dict[str, InstalledPlugin] = {}
     for dist in dists:
         try:
@@ -133,6 +144,8 @@ def discover_installed(distributions: Optional[Iterable[Any]] = None) -> List[In
             names.append(str(ep.name))
         if kinds and _norm(name) != "brkraw-viewer":
             found[_norm(name)] = InstalledPlugin(name, version, kinds, names)
+        elif _norm(name) in catalog_kinds and _norm(name) != "brkraw-viewer":
+            found[_norm(name)] = InstalledPlugin(name, version, catalog_kinds[_norm(name)], [])
     return sorted(found.values(), key=lambda p: p.name.lower())
 
 
@@ -155,6 +168,77 @@ def entry_status(entry: CatalogEntry, installed: Sequence[InstalledPlugin], late
     return ""
 
 
+def find_uv(
+    which: Callable[[str], Optional[str]] = shutil.which,
+    env: Optional[Dict[str, str]] = None,
+    platform: Optional[str] = None,
+    exists: Optional[Callable[[str], bool]] = None,
+    executable: Optional[str] = None,
+    home: Optional[str] = None,
+) -> Optional[str]:
+    """Full path of a usable uv: BRKRAW_UV, PATH, installer locations, next to the interpreter."""
+    env = os.environ if env is None else env
+    platform = platform or sys.platform
+    executable = executable or sys.executable
+    home = home or os.path.expanduser("~")
+    exists = exists or (lambda q: os.path.isfile(q))
+    explicit = env.get("BRKRAW_UV")
+    if explicit and exists(explicit):
+        return explicit
+    found = which("uv")
+    if found:
+        return found
+    cands: List[str] = []
+    if platform.startswith("win"):
+        local = env.get("LOCALAPPDATA")
+        if local:
+            cands.append(local + "\\BrkRaw\\uv.exe")
+        exe = ".exe"
+    else:
+        exe = ""
+    if platform == "darwin":
+        cands.append(os.path.join(home, "Library", "Application Support", "BrkRaw", "uv"))
+        parts = os.path.abspath(executable).split(os.sep)
+        for i, part in enumerate(parts):
+            if part.endswith(".app"):
+                cands.append(os.sep.join(parts[: i + 1] + ["Contents", "Resources", "uv"]))
+                break
+    exe_dir = os.path.dirname(os.path.abspath(executable))
+    cands.append(os.path.join(exe_dir, "uv" + exe))
+    cands.append(os.path.join(os.path.dirname(exe_dir), "uv" + exe))
+    for cand in cands:
+        if exists(cand):
+            return cand
+    return None
+
+
+def pip_missing_message(
+    python: Optional[str] = None,
+    which: Callable[[str], Optional[str]] = shutil.which,
+    probe: Optional[Callable[[Sequence[str]], int]] = None,
+    uv: Optional[str] = None,
+) -> Optional[str]:
+    """None when an installer (uv or pip) is usable, else a clear message."""
+    python = python or sys.executable
+    if uv or find_uv(which=which):
+        return None
+
+    def _probe(cmd: Sequence[str]) -> int:
+        try:
+            return subprocess.run(list(cmd), capture_output=True, timeout=60).returncode
+        except Exception:
+            return 1
+
+    if (probe or _probe)([python, "-m", "pip", "--version"]) == 0:
+        return None
+    return (
+        f"Cannot install plugins: the interpreter {python} has no pip and no uv was found.\n"
+        "Fix: reinstall the viewer with the installer, or run\n"
+        f"  uv pip install --python {python} <package>\n"
+        "(set BRKRAW_UV to the path of uv if it is installed elsewhere)."
+    )
+
+
 def build_command(
     action: str,
     spec: str,
@@ -164,13 +248,14 @@ def build_command(
     python: Optional[str] = None,
     which: Callable[[str], Optional[str]] = shutil.which,
 ) -> List[str]:
-    """Command for action install | update | remove, using uv when on PATH, else pip."""
+    """Command for action install | update | remove, using a found uv (full path), else pip."""
     if action not in ("install", "update", "remove"):
         raise ValueError(f"unknown action: {action}")
     python = python or sys.executable
-    use_uv = bool(which("uv"))
-    if use_uv:
-        base, pre, py = ["uv", "pip"], ["--prerelease", "allow"], ["--python", python]
+    uv = find_uv(which=which)
+    use_uv = bool(uv)
+    if uv:
+        base, pre, py = [uv, "pip"], ["--prerelease", "allow"], ["--python", python]
     else:
         base, pre, py = [python, "-m", "pip"], ["--pre"], []
     if action == "remove":

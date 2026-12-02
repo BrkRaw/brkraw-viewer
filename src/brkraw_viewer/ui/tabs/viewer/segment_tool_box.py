@@ -11,7 +11,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional
 
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, FRAME_PAD, ROW_GAP, two_columns
+from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button
+from brkraw_viewer.ui.tabs.viewer.layout import FRAME_PAD, ROW_GAP, two_columns
 from brkraw_viewer.ui.tabs.viewer.paint_tool import PaintTool
 
 
@@ -29,7 +30,7 @@ class SegmentToolBox(ttk.Frame):
         self.paint = PaintTool(self, callbacks=callbacks, master=self, on_activate=self._paint_ended)
         self.paint.frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         # Plot sits in the section's one button row (Add Remove Rename, Plot, Save label...)
-        self.plot_button = ttk.Button(self.paint.bar, text="Plot", width=BUTTON_WIDTH, command=self._on_plot)
+        self.plot_button = icon_button(self.paint.bar, "plot", "Plot", self._on_plot)
         self.paint.layout_buttons(self.plot_button)
         self.refresh()
 

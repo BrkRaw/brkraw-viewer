@@ -1,3 +1,34 @@
+# Release v0.5.0b9
+
+Date: 2026-12-02
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.5.0b8
+
+Summary
+
+- niseg in the Plugins tab catalog; the Plugins tab works in the macOS and Windows installs.
+- Per-layer opacity slider and a compact right side panel.
+- The release workflow also starts the macOS installer build.
+
+New features
+
+- niseg in the catalog (WI-0236): install niseg from the Plugins tab; torch comes with niseg. See docs/user/plugins.md.
+- Per-layer opacity (WI-0243): an Opacity slider in the Control section. See docs/user/viewer.md.
+- Compact side panel (WI-0246): icon buttons with tooltips for the Layers row and the paint and ROI tools, and a compact default width. See docs/user/viewer.md.
+- Plugins tab in installers (WI-0248, WI-0249): it uses the installer's bundled uv (`BRKRAW_UV`) and says what to do when neither uv nor pip is available. See docs/user/plugins.md.
+- macOS installer (WI-0235): the release workflow also starts the macOS installer build.
+
+Changes
+
+- Base row (WI-0247): the check box of the base (scan) row is disabled because the base image is always drawn; its opacity is set in the Underlay dialog, which opens next to the main window.
+- Extensions window (WI-0237): the Plugins... button is removed; use the Plugins tab.
+
+Fixes
+
+- Windows (WI-0237): the Layers check box no longer covers the layer name.
+
 # Release v0.5.0b8
 
 Date: 2026-12-02
