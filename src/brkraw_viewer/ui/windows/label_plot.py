@@ -42,6 +42,9 @@ class LabelPlotWindow:
         self._x: Sequence[float] = []
         self._single = False
         self._message: Optional[str] = None
+        self._title = "Label means"
+        self._x_label = "Frame"
+        self._y_label = ""
         self._hidden: set[int] = set()
         self._check_vars: dict[int, tk.BooleanVar] = {}
         self.top = tk.Toplevel(parent)
@@ -109,7 +112,7 @@ class LabelPlotWindow:
             {
                 "value": int(e["value"]),
                 "colour": e["colour"],
-                "n": int(e["n_voxels"]),
+                "n": int(e["n_voxels"]) if e.get("n_voxels") is not None else None,
                 "on": int(e["value"]) not in self._hidden,
             }
             for e in self._entries
@@ -123,6 +126,10 @@ class LabelPlotWindow:
         return list(self._plots)
 
     # ----- data from the controller -----
+
+    def set_axes(self, title: str, x_label: str, y_label: str) -> None:
+        """Plot title and axis labels (defaults: the label plot's)."""
+        self._title, self._x_label, self._y_label = str(title), str(x_label), str(y_label)
 
     def set_message(self, text: str) -> None:
         self._entries, self._message = [], text
@@ -164,7 +171,7 @@ class LabelPlotWindow:
             self._check_vars[value] = var
             ttk.Checkbutton(row, variable=var, command=lambda v=value: self._toggled(v)).pack(side=tk.LEFT)
             tk.Label(row, text="  ", background=e["colour"], width=2).pack(side=tk.LEFT, padx=(0, 4))
-            ttk.Label(row, text=f"{value}{' ' + str(e['name']) if e.get('name') else ''}  n={int(e['n_voxels'])}").pack(side=tk.LEFT)
+            ttk.Label(row, text=f"{value}{' ' + str(e['name']) if e.get('name') else ''}{'  n=' + str(int(e['n_voxels'])) if e.get('n_voxels') is not None else ''}").pack(side=tk.LEFT)
 
     def _render_table(self) -> None:
         for item in self.table.get_children():
@@ -177,7 +184,7 @@ class LabelPlotWindow:
             self.table.insert(
                 "",
                 "end",
-                values=(value, int(e["n_voxels"]), _fmt(st.get("mean")), _fmt(st.get("sd")), _fmt(st.get("min")), _fmt(st.get("max")), _fmt(st.get("tsnr"))),
+                values=(value, "-" if e.get("n_voxels") is None else int(e["n_voxels"]), _fmt(st.get("mean")), _fmt(st.get("sd")), _fmt(st.get("min")), _fmt(st.get("max")), _fmt(st.get("tsnr"))),
             )
 
     @staticmethod
@@ -222,7 +229,7 @@ class LabelPlotWindow:
                 x=self._x,
                 ys=[e["mean"] for e in visible],
                 styles=[LineStyle(color=e["colour"], width=2) for e in visible],
-                meta=PlotMeta(title="Label means", x_label="Frame", y_label=""),
+                meta=PlotMeta(title=self._title, x_label=self._x_label, y_label=self._y_label),
                 y_fmt=lambda v: f"{v:.1E}",
                 ylim=self.yrange.ylim,
                 bands=[self._band(e) for e in visible],
@@ -236,7 +243,7 @@ class LabelPlotWindow:
                 x=self._x,
                 ys=[e["mean"]],
                 styles=[LineStyle(color=e["colour"], width=2)],
-                meta=PlotMeta(title=f"Label {int(e['value'])}{' ' + str(e['name']) if e.get('name') else ''}", x_label="Frame" if last else "", y_label=""),
+                meta=PlotMeta(title=f"Label {int(e['value'])}{' ' + str(e['name']) if e.get('name') else ''}", x_label=self._x_label if last else "", y_label=self._y_label),
                 y_fmt=lambda v: f"{v:.1E}",
                 ylim=self.yrange.ylim,
                 bands=[self._band(e)],

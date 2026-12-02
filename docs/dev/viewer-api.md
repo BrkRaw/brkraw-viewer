@@ -106,6 +106,23 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
 
 - Returns the Convert tab options as a dict with keys `sidecar` (write a JSON sidecar), `sidecar_format` (sidecar file format) and `compress` (compress the NIfTI output).
 
+## Series and repetition time
+
+- `viewer_api.get_series(*, timeout=None) -> (array, affine)`: the whole series of the shown scan and reco as a float array `(x, y, z, t)` with a 4x4 affine, on the same display grid and orientation as `layers.get_image()` (current slice pack and hook state). All frames are loaded by the worker while the Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the result. A 3D scan gives `t=1`; in external image mode the held array is returned. Raises `ValueError` when no scan is shown or the load fails, and `TimeoutError` after `timeout` seconds.
+- `viewer_api.repetition_time`: the TR of the shown scan in seconds (VisuAcqRepetitionTime), the `tr` of an external image, or None.
+
+## `api.plots`
+
+`viewer_api.plots.show(title, x, entries, *, x_label="time (s)", y_label="signal", window="extension") -> str` draws curves in the label plot window (one window per `window` key) and returns the key.
+
+- `x`: sequence of numbers. `entries`: sequence of dicts with `value` (integer label value) and `mean` (numbers, same length as `x`) required, and `name` (str), `colour` ((r, g, b), 0-255; default from the label palette) and `sem` (same length as `x`; the band is mean -/+ sem) optional.
+- Showing an existing `window` key replaces its data. The window offers a CSV export of the visible curves.
+- Raises `ValueError` on bad input (non-numeric values, length mismatch, bad colour) or when no display is available.
+
+`viewer_api.plots.close(key)` closes the window of `key`; it is a no-op when none is open.
+
+Both calls must run on the main thread.
+
 ## External image mode
 
 Module-level calls on `viewer_api`, used by an extension that shows its own 3D or 4D array (for example a NIfTI it produced) in the Viewer tab.

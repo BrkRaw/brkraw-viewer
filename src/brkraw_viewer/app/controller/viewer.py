@@ -7,6 +7,7 @@ import math
 import queue
 import re
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,6 +175,8 @@ class ViewerController:
         self._convert_use_viewer_orientation: bool = True
         self._external_name: Optional[str] = None  # set while an extension's image is shown (external mode)
         self._external_tr: Optional[float] = None
+        # job id -> None (pending), ("ok", data, affine), ("err", message) or "abandoned" (timed out)
+        self._series_jobs: dict = {}
 
     def attach_view(self, view: ViewerView) -> None:
         self._view = view
@@ -306,7 +309,149 @@ class ViewerController:
         except Exception:
             logger.debug("Could not send ReleaseSharedRequest", exc_info=True)
 
+    def _on_series_result(self, result: LoadVolumeResult) -> None:
+        """Answer of a ``get_series`` request: kept apart from the shown volume (never displayed)."""
+        abandoned = self._series_jobs.get(result.job_id) == "abandoned"
+        if result.error or result.needs_confirm or result.shm_name is None:
+            if abandoned:
+                self._series_jobs.pop(result.job_id, None)
+            if result.shm_name:
+                release_shared_array(result.shm_name)
+            if not abandoned:
+                if result.needs_confirm:
+                    msg = "the series is over the memory limit; load it in the viewer first and confirm the memory question"
+                else:
+                    msg = result.error or "empty result"
+                self._series_jobs[result.job_id] = ("err", f"series: load failed: {msg}")
+            return
+        try:
+            from ..workers.shm import map_shared_array
+
+            data = map_shared_array(result.shm_name, result.shape, result.dtype)
+        except Exception as exc:
+            release_shared_array(result.shm_name)
+            self._send_release([result.shm_name])
+            self._series_jobs[result.job_id] = ("err", f"series: load failed: {exc}")
+            return
+        self._send_release([result.shm_name])
+        if abandoned:
+            self._series_jobs.pop(result.job_id, None)
+            return
+        self._series_jobs[result.job_id] = ("ok", data, result.affine)
+
+    def _series_view(self, data: Any, affine: Any) -> tuple:
+        """Reorient a raw series to the display grid: ``(array (x, y, z, t), affine)``."""
+        raw = np.asarray(data)
+        aff = None
+        if affine is not None:
+            try:
+                aff = np.asarray(affine, dtype=float)
+            except Exception:
+                aff = None
+        if aff is None:
+            out, out_aff = raw, np.eye(4)
+        else:
+            try:
+                out, _ = reorient_to_ras(raw, aff)
+            except Exception:
+                out = raw
+            try:
+                out_aff = np.asarray(ras_display_affine(aff, raw.shape[:3]), dtype=float)
+            except Exception:
+                out_aff = aff
+        if out.dtype.kind != "f":
+            out = out.astype(np.float32)
+        elif not out.flags.writeable:
+            out = np.array(out, copy=True)
+        if out.ndim == 3:
+            out = out[..., np.newaxis]
+        return out, np.array(out_aff, dtype=float, copy=True)
+
+    def get_series(self, *, timeout: Optional[float] = None) -> tuple:
+        """Whole series of the shown scan on the display grid; see ``viewer_api.get_series``."""
+        if self._external_name is not None:
+            vol = self._viewer_volume
+            grid = self._display_grid()
+            if vol is None or grid is None:
+                raise ValueError("series: got no external image, expected an open external image")
+            out = np.array(vol, copy=True)
+            if out.ndim == 3:
+                out = out[..., np.newaxis]
+            return out, np.array(grid.affine, copy=True)
+        sid = self.state.dataset.selected_scan_id
+        rid = self.state.dataset.selected_reco_id
+        if self.state.dataset.path is None or sid is None or rid is None:
+            raise ValueError("series: got no shown scan, expected a shown scan (open a dataset and select a scan first)")
+        st = self.state.viewer
+        subject = st.space == "subject_ras"
+        hooked = bool(self._viewer_hook_enabled and self._viewer_hook_name)
+        self._viewer_job_seq = int(getattr(self, "_viewer_job_seq", 0)) + 1
+        job_id = f"viewer-series-{dt.datetime.now().timestamp()}-{self._viewer_job_seq}"
+        self._series_jobs[job_id] = None
+        req = LoadVolumeRequest(
+            job_id=job_id,
+            path=str(self.state.dataset.path),
+            scan_id=int(sid),
+            reco_id=int(rid),
+            frame_start=None,
+            frame_count=None,
+            hook_name=self._viewer_hook_name if hooked else None,
+            hook_args=self._viewer_hook_args if hooked else None,
+            slicepack_index=st.slicepack_index,
+            space=st.space,
+            subject_type=st.subject_type if subject else None,
+            subject_pose=st.subject_pose if subject else None,
+            flip_x=st.flip_x,
+            flip_y=st.flip_y,
+            flip_z=st.flip_z,
+            **self._memory_request_fields(hooked),
+        )
+        if self._view is not None:
+            self._view.set_status("Loading series...")
+        end = None if timeout is None else time.monotonic() + float(timeout)
+        try:
+            self._worker.submit(req)
+            while self._series_jobs.get(job_id) is None:
+                if end is not None and time.monotonic() >= end:
+                    raise TimeoutError(f"Series not ready after {float(timeout):g} s.")
+                self._pump_events()
+                time.sleep(0.005)
+        except BaseException:
+            if self._series_jobs.get(job_id) is None:
+                self._series_jobs[job_id] = "abandoned"
+            raise
+        answer = self._series_jobs.pop(job_id)
+        if answer[0] == "err":
+            if self._view is not None:
+                self._view.set_status(answer[1])
+            raise ValueError(answer[1])
+        out, aff = self._series_view(answer[1], answer[2])
+        if self._view is not None:
+            self._view.set_status("Series loaded.")
+        return out, aff
+
+    def repetition_time(self) -> Optional[float]:
+        """TR in seconds of the shown scan (VisuAcqRepetitionTime, ms), the external ``tr``, or None."""
+        if self._external_name is not None:
+            return self._external_tr
+        sid = self.state.dataset.selected_scan_id
+        rid = self.state.dataset.selected_reco_id
+        if sid is None or rid is None:
+            return None
+        try:
+            scan = self.dataset.get_scan(int(sid))
+            params = scan.avail[int(rid)].file_visu_pars
+            val = params.get("VisuAcqRepetitionTime")
+            arr = np.asarray(val, dtype=float).ravel()
+            tr = float(arr[0]) / 1000.0
+        except Exception:
+            return None
+        return tr if math.isfinite(tr) and tr > 0 else None
+
     def _on_volume_result(self, result: LoadVolumeResult) -> None:
+        if result.job_id in self._series_jobs:
+            self._on_series_result(result)
+            return
         logger.debug(
             "Volume result: job=%s error=%s shape=%s slicepacks=%s frames=%s",
             result.job_id,
@@ -2568,6 +2713,22 @@ class ViewerController:
             on_capture=lambda plot, tag: self._capture_plot(plot, tag, "Label Capture"),
         )
         self._label_win = win
+        _center_window(win.top, parent)
+        return win
+
+    def _make_extension_plot_window(self, title, on_export, on_close):
+        """A LabelPlotWindow for ``viewer_api.plots`` (None without a display or main window)."""
+        try:
+            from brkraw_viewer.ui.windows.label_plot import LabelPlotWindow
+        except Exception:
+            return None
+        parent = self._view.winfo_toplevel() if self._view is not None else None
+        if parent is None:
+            return None
+        win = LabelPlotWindow(
+            cast(Any, parent), title=title, on_close=on_close, on_export=on_export,
+            on_capture=lambda plot, tag: self._capture_plot(plot, tag, "Plot Capture"),
+        )
         _center_window(win.top, parent)
         return win
 
