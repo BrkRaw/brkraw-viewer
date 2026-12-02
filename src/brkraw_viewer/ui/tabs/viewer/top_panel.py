@@ -7,13 +7,36 @@ from brkraw_viewer.ui.components.collapsible import CollapsibleSection
 from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 from brkraw_viewer.ui.tabs.viewer.layers_box import LayersBox
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, SECTION_GAP
+from brkraw_viewer.ui.tabs.viewer.layout import (
+    BUTTON_WIDTH,
+    COL_GAP,
+    FRAME_PAD,
+    MIN_PANEL_WIDTH,
+    MIN_TOOLS_HEIGHT,
+    ROW_GAP,
+    SECTION_GAP,
+    button_row,
+    two_columns,
+)
 from brkraw_viewer.ui.windows.hook_options import refresh_open_dialog, show_hook_options
 
 
 class ViewerTopPanel(ttk.Frame):
+    """The right side panel of the Viewer tab.
+
+    Its width belongs to the user: a sash between the image area and the panel is dragged (double-click
+    resets), and no section changes it when it is opened. A section wider than the panel is clipped with a
+    horizontal scrollbar. A second sash splits the scrolling tools area (top) from the Layers box (bottom).
+    The two sizes are remembered for the session and kept in the viewer settings (``viewer.ui.viewer_panel``)
+    through the controller callbacks ``viewer_ui_prefs`` and ``on_viewer_ui_prefs_change`` when it has them.
+    """
+
     _GAP = 8
     MIN_VIEWPORT_WIDTH = 480
+    MIN_PANEL_WIDTH = MIN_PANEL_WIDTH
+    _SASH_W = 6
+    _VSASH_H = 8
+    _OUTER_PAD = 20  # padding around the views and the panel in the Viewer tab
 
     def __init__(self, parent: tk.Misc, *, callbacks, on_fold=None) -> None:
         super().__init__(parent)
@@ -22,29 +45,56 @@ class ViewerTopPanel(ttk.Frame):
         self._suspend_zoom = False
         self._sections: dict[str, CollapsibleSection] = {}
         self._panel_open = True
+        self._width: int | None = None  # chosen panel width (handle, sash and content); None until known
+        self._default_width = MIN_PANEL_WIDTH
+        self._layers_height: int | None = None  # chosen Layers box height; None = what the box needs
+        self._drag: dict | None = None
 
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=0)
-        self.columnconfigure(1, weight=1)
-        self._handle = ttk.Button(self, text="\u25b8", width=2, command=self.toggle_panel)
+        self.columnconfigure(1, weight=0)
+        self.columnconfigure(2, weight=1)
+        self.grid_propagate(False)  # the width is the user's, not the sections'
+        self._handle = ttk.Button(self, text="▸", width=2, command=self.toggle_panel)
         self._handle.grid(row=0, column=0, sticky="ns", padx=(0, 2))
 
+        # Vertical bar between the image area and the panel: drag to resize, double-click to reset.
+        self._hsash = ttk.Frame(self, width=self._SASH_W, cursor="sb_h_double_arrow")
+        self._hsash.grid(row=0, column=1, sticky="ns")
+        ttk.Separator(self._hsash, orient=tk.VERTICAL).place(relx=0.5, rely=0.0, relheight=1.0, anchor="n")
+        grip = tk.Frame(self._hsash, width=4, height=36, relief=tk.RIDGE, borderwidth=1, cursor="sb_h_double_arrow")
+        grip.place(relx=0.5, rely=0.5, anchor="center")
+        for w in (self._hsash, grip):
+            w.bind("<ButtonPress-1>", self._on_hsash_press)
+            w.bind("<B1-Motion>", self._on_hsash_motion)
+            w.bind("<ButtonRelease-1>", self._on_sash_release)
+            w.bind("<Double-Button-1>", self._on_hsash_reset)
+
         self._wrap = ttk.Frame(self)
-        self._wrap.grid(row=0, column=1, sticky="nsew")
+        self._wrap.grid(row=0, column=2, sticky="nsew")
         self._wrap.rowconfigure(0, weight=1)
         self._wrap.columnconfigure(0, weight=1)
+
+        # Tools area (scrolls; clips at the sash above Layers).
+        self._tools = ttk.Frame(self._wrap)
+        self._tools.grid(row=0, column=0, sticky="nsew")
+        self._tools.rowconfigure(0, weight=1)
+        self._tools.columnconfigure(0, weight=1)
         self._canvas = tk.Canvas(
-            self._wrap,
+            self._tools,
             highlightthickness=0,
             borderwidth=0,
             width=1,
             height=1,
             background=ttk.Style(self).lookup("TFrame", "background") or self.cget("background"),
         )
-        self._scroll = ttk.Scrollbar(self._wrap, orient=tk.VERTICAL, command=self._canvas.yview)
-        self._canvas.configure(yscrollcommand=self._scroll.set)
+        self._scroll = ttk.Scrollbar(self._tools, orient=tk.VERTICAL, command=self._canvas.yview)
+        self._hscroll = ttk.Scrollbar(self._tools, orient=tk.HORIZONTAL, command=self._canvas.xview)
+        self._canvas.configure(yscrollcommand=self._scroll.set, xscrollcommand=self._hscroll.set)
         self._canvas.grid(row=0, column=0, sticky="nsew")
         self._scroll.grid(row=0, column=1, sticky="ns")
+        self._hscroll.grid(row=1, column=0, sticky="ew")
+        self._hscroll.grid_remove()  # shown only while a section is wider than the panel
         self._inner = ttk.Frame(self._canvas)
         self._inner.columnconfigure(0, weight=1)
         self._window = self._canvas.create_window(0, 0, window=self._inner, anchor="nw")
@@ -52,6 +102,18 @@ class ViewerTopPanel(ttk.Frame):
         self._canvas.bind("<Configure>", self._on_canvas_configure)
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.bind_all(seq, self._on_wheel, add="+")
+
+        # Horizontal bar between the tools and the Layers box: drag up and down to share the height.
+        self._vsash = ttk.Frame(self._wrap, height=self._VSASH_H, cursor="sb_v_double_arrow")
+        self._vsash.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        ttk.Separator(self._vsash, orient=tk.HORIZONTAL).place(relx=0.0, rely=0.5, relwidth=1.0, anchor="w")
+        vgrip = tk.Frame(self._vsash, width=36, height=4, relief=tk.RIDGE, borderwidth=1, cursor="sb_v_double_arrow")
+        vgrip.place(relx=0.5, rely=0.5, anchor="center")
+        for w in (self._vsash, vgrip):
+            w.bind("<ButtonPress-1>", self._on_vsash_press)
+            w.bind("<B1-Motion>", self._on_vsash_motion)
+            w.bind("<ButtonRelease-1>", self._on_sash_release)
+            w.bind("<Double-Button-1>", self._on_vsash_reset)
 
         def section(title: str, expanded: bool) -> CollapsibleSection:
             sec = CollapsibleSection(self._inner, title, expanded=expanded, on_toggle=lambda _o: self._after_fold())
@@ -68,12 +130,11 @@ class ViewerTopPanel(ttk.Frame):
 
         self.orientation_frame = ttk.Frame(sec_orientation.body, padding=FRAME_PAD)
         self.orientation_frame.grid(row=0, column=0, sticky="nsew")
-        self.orientation_frame.columnconfigure(1, weight=1, uniform="viewer_orientation_cols")
-        self.orientation_frame.columnconfigure(2, weight=1, uniform="viewer_orientation_cols")
+        two_columns(self.orientation_frame)
 
-        ttk.Label(self.orientation_frame, text="Space").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        ttk.Label(self.orientation_frame, text="Space").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
         space_radio_frame = ttk.Frame(self.orientation_frame)
-        space_radio_frame.grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 4))
+        space_radio_frame.grid(row=0, column=1, sticky="ew")
         self._space_var = tk.StringVar(master=self, value="scanner")
         for label, value in (("raw", "raw"), ("scanner", "scanner"), ("subject_ras", "subject_ras")):
             ttk.Radiobutton(
@@ -84,7 +145,7 @@ class ViewerTopPanel(ttk.Frame):
                 variable=self._space_var,
             ).pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Label(self.orientation_frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP))
+        ttk.Label(self.orientation_frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         self._subject_type_var = tk.StringVar(master=self, value="Biped")
         self._subject_type_combo = ttk.Combobox(
             self.orientation_frame,
@@ -93,41 +154,38 @@ class ViewerTopPanel(ttk.Frame):
             values=("Biped", "Quadruped", "Phantom", "Other", "OtherAnimal"),
             width=7,
         )
-        self._subject_type_combo.grid(row=1, column=1, sticky="ew", padx=(0, 4))
+        self._subject_type_combo.grid(row=1, column=1, sticky="ew", pady=(ROW_GAP, 0))
         self._subject_type_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
 
-        ttk.Button(
-            self.orientation_frame,
-            text="RESET",
-            width=BUTTON_WIDTH,
-            command=lambda: self._on_subject_reset(callbacks),
-        ).grid(row=1, column=2, sticky="ew", padx=(4, 0))
-
         ttk.Label(self.orientation_frame, text="Pose").grid(row=2, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
+        pose_row = ttk.Frame(self.orientation_frame)
+        pose_row.grid(row=2, column=1, sticky="ew", pady=(ROW_GAP, 0))
+        pose_row.columnconfigure(0, weight=1, uniform="viewer_pose_cols")
+        pose_row.columnconfigure(1, weight=1, uniform="viewer_pose_cols")
         self._pose_primary_var = tk.StringVar(master=self, value="Head")
         self._pose_secondary_var = tk.StringVar(master=self, value="Supine")
         self._pose_primary_combo = ttk.Combobox(
-            self.orientation_frame,
+            pose_row,
             textvariable=self._pose_primary_var,
             state="readonly",
             values=("Head", "Foot"),
             width=7,
         )
-        self._pose_primary_combo.grid(row=2, column=1, sticky="ew", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
+        self._pose_primary_combo.grid(row=0, column=0, sticky="ew", padx=(0, COL_GAP))
         self._pose_primary_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
         self._pose_secondary_combo = ttk.Combobox(
-            self.orientation_frame,
+            pose_row,
             textvariable=self._pose_secondary_var,
             state="readonly",
             values=("Supine", "Prone", "Left", "Right"),
             width=7,
         )
-        self._pose_secondary_combo.grid(row=2, column=2, sticky="ew", padx=(COL_GAP, 0), pady=(ROW_GAP, 0))
+        self._pose_secondary_combo.grid(row=0, column=1, sticky="ew", padx=(COL_GAP, 0))
         self._pose_secondary_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
 
+        ttk.Label(self.orientation_frame, text="Flip").grid(row=3, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         flip_row = ttk.Frame(self.orientation_frame)
-        flip_row.grid(row=3, column=0, columnspan=3, sticky="w", pady=(ROW_GAP, 0))
-        ttk.Label(flip_row, text="Flip").pack(side=tk.LEFT, padx=(0, COL_GAP))
+        flip_row.grid(row=3, column=1, sticky="w", pady=(ROW_GAP, 0))
         self._flip_x_var = tk.BooleanVar(master=self, value=False)
         self._flip_y_var = tk.BooleanVar(master=self, value=False)
         self._flip_z_var = tk.BooleanVar(master=self, value=False)
@@ -150,20 +208,33 @@ class ViewerTopPanel(ttk.Frame):
             command=lambda: self._on_flip(callbacks, "z"),
         ).pack(side=tk.LEFT)
 
+        orientation_buttons = ttk.Frame(self.orientation_frame)
+        orientation_buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        self._reset_button = ttk.Button(
+            orientation_buttons,
+            text="RESET",
+            width=BUTTON_WIDTH,
+            command=lambda: self._on_subject_reset(callbacks),
+        )
+        button_row(orientation_buttons, [self._reset_button])
+
         self.segment_box = SegmentToolBox(sec_segment.body, callbacks=callbacks)
         self.segment_box.grid(row=0, column=0, sticky="nsew")
         self.tool_box = RoiToolBox(sec_tool.body, callbacks=callbacks, segment=self.segment_box)
-        self.tool_box.configure(text="")  # the section header carries the title
         self.tool_box.grid(row=0, column=0, sticky="nsew")
 
         hook_frame = ttk.Frame(sec_hook.body, padding=FRAME_PAD)
         hook_frame.grid(row=0, column=0, sticky="nsew")
-        hook_frame.columnconfigure(1, weight=1)
+        two_columns(hook_frame)
+        self.hook_frame = hook_frame
 
         self._hook_name_var = tk.StringVar(master=self, value="Disabled")
         self._hook_enabled_var = tk.BooleanVar(master=self, value=False)
         self._hook_args: dict | None = None
 
+        ttk.Label(hook_frame, text="Name").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
+        name_entry = ttk.Entry(hook_frame, textvariable=self._hook_name_var, width=10, state="readonly")
+        name_entry.grid(row=0, column=1, sticky="ew")
         self._hook_check = ttk.Checkbutton(
             hook_frame,
             text="Apply",
@@ -171,47 +242,46 @@ class ViewerTopPanel(ttk.Frame):
             command=lambda: self._on_hook_toggle(callbacks),
             state="disabled",
         )
-        self._hook_check.grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
-        name_entry = ttk.Entry(hook_frame, textvariable=self._hook_name_var, width=10, state="readonly")
-        name_entry.grid(row=0, column=1, sticky="ew")
+        self._hook_check.grid(row=1, column=1, sticky="w", pady=(ROW_GAP, 0))
+        hook_buttons = ttk.Frame(hook_frame)
+        hook_buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self._hook_options_button = ttk.Button(
-            hook_frame,
+            hook_buttons,
             text="Hook Options",
             command=lambda: self._open_hook_options(callbacks),
             state="disabled",
         )
-        self._hook_options_button.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        button_row(hook_buttons, [self._hook_options_button])
 
         self.control_frame = ttk.Frame(sec_control.body, padding=FRAME_PAD)
         self.control_frame.grid(row=0, column=0, sticky="nsew")
-        self.control_frame.columnconfigure(0, weight=1)
+        two_columns(self.control_frame)
 
         self._crosshair_var = tk.BooleanVar(master=self, value=True)
         self._rgb_var = tk.BooleanVar(master=self, value=False)
+        checks_row = ttk.Frame(self.control_frame)
+        checks_row.grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(
-            self.control_frame,
+            checks_row,
             text="Crosshair",
             variable=self._crosshair_var,
             command=lambda: self._on_crosshair(callbacks),
-        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        ).pack(side=tk.LEFT, padx=(0, 8))
         self._rgb_check = ttk.Checkbutton(
-            self.control_frame,
+            checks_row,
             text="RGB",
             variable=self._rgb_var,
             command=lambda: self._on_rgb(callbacks),
         )
-        self._rgb_check.grid(row=1, column=0, sticky="w", pady=(0, 4))
-        
+        self._rgb_check.pack(side=tk.LEFT)
+
+        ttk.Label(self.control_frame, text="Zoom").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         zoom_box = ttk.Frame(self.control_frame)
-        zoom_box.grid(row=2, column=0, pady=(4, 0), sticky="ew")
-        
-        zoom_top = ttk.Frame(zoom_box)
-        zoom_top.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(zoom_top, text="Zoom").pack(side=tk.LEFT, padx=(0, 4))
-        
+        zoom_box.grid(row=1, column=1, sticky="ew", pady=(ROW_GAP, 0))
+        zoom_box.columnconfigure(1, weight=1)
         self._zoom_entry_var = tk.StringVar(master=self, value="1.00")
-        self._zoom_entry = ttk.Entry(zoom_top, textvariable=self._zoom_entry_var, width=6)
-        self._zoom_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._zoom_entry = ttk.Entry(zoom_box, textvariable=self._zoom_entry_var, width=8)
+        self._zoom_entry.grid(row=0, column=0, sticky="w")
         self._zoom_entry.bind("<Return>", self._on_zoom_entry)
         self._zoom_entry.bind("<FocusOut>", self._on_zoom_entry)
 
@@ -227,21 +297,205 @@ class ViewerTopPanel(ttk.Frame):
             command=self._on_zoom,
         )
         self._zoom_scale.set(1.0)
-        self._zoom_scale.pack(side=tk.TOP, fill=tk.X, expand=True)
+        self._zoom_scale.grid(row=0, column=1, sticky="ew", padx=(COL_GAP, 0))
+
+        self.layer_style_frame = ttk.LabelFrame(self.control_frame, text="Layer", padding=FRAME_PAD)
+        self.layer_style_frame.grid(row=2, column=0, columnspan=2, pady=(ROW_GAP, 0), sticky="ew")
 
         # Layers is not foldable: its own always-expanded frame, pinned to the bottom of the side panel
         # and outside the scroll region.
         self.layers_frame = ttk.Frame(self._wrap)
-        self.layers_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.layers_frame.grid(row=2, column=0, sticky="ew", pady=(2, 0))
         self.layers_frame.columnconfigure(0, weight=1)
-        self.layers_box = LayersBox(self.layers_frame, callbacks=callbacks, on_changed=self.tool_box.refresh)
+        self.layers_frame.rowconfigure(0, weight=1)
+        self.layers_box = LayersBox(
+            self.layers_frame, callbacks=callbacks, on_changed=self.tool_box.refresh,
+            style_parent=self.layer_style_frame,
+        )
         self.layers_box.grid(row=0, column=0, sticky="nsew")
+
+        # Start width: what the panel takes with the default sections open; then the saved choice.
+        self._inner.update_idletasks()
+        self.layers_frame.update_idletasks()
+        self._default_width = max(self._natural_width(), MIN_PANEL_WIDTH)
+        prefs = self._read_prefs()
+        self._width = self._as_width(prefs.get("width"))
+        self._layers_height = self._as_height(prefs.get("layers_height"))
+        self._apply_width()
+        self._apply_layers_height()
+        self.master.bind("<Configure>", self._on_master_configure, add="+")
+
+    # ---- side panel: size (sashes) and settings ----
+
+    @staticmethod
+    def _as_width(value: object) -> int | None:
+        try:
+            return max(int(value), MIN_PANEL_WIDTH)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _as_height(value: object) -> int | None:
+        try:
+            return max(int(value), 0)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+
+    def _natural_width(self) -> int:
+        """Width the default content asks for: handle, sash, tools (with scrollbar) or the Layers box."""
+        content = max(self._inner.winfo_reqwidth() + self._scroll.winfo_reqwidth(), self.layers_box.winfo_reqwidth())
+        return int(self._handle.winfo_reqwidth() + self._SASH_W + content + self._GAP)
+
+    def _read_prefs(self) -> dict:
+        getter = getattr(self._callbacks, "viewer_ui_prefs", None)
+        if not callable(getter):
+            return {}
+        try:
+            prefs = getter()
+        except Exception:
+            return {}
+        return dict(prefs) if isinstance(prefs, dict) else {}
+
+    def _save_prefs(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_ui_prefs_change", None)
+        if not callable(handler):
+            return
+        try:
+            handler({"width": self._width, "layers_height": self._layers_height})
+        except Exception:
+            pass
+
+    def _max_width(self) -> int | None:
+        """Widest panel that leaves the image area at least ``MIN_VIEWPORT_WIDTH`` (None while unmapped)."""
+        try:
+            avail = int(self.master.winfo_width())
+        except tk.TclError:
+            return None
+        if avail <= 1:
+            return None
+        return max(avail - self.MIN_VIEWPORT_WIDTH - self._OUTER_PAD, MIN_PANEL_WIDTH)
+
+    def _effective_width(self) -> int:
+        width = self._default_width if self._width is None else self._width
+        limit = self._max_width()
+        if limit is not None:
+            width = min(width, limit)
+        return max(int(width), MIN_PANEL_WIDTH)
+
+    def _apply_width(self) -> None:
+        try:
+            if self._panel_open:
+                self.configure(width=self._effective_width(), height=1)
+            else:
+                self.configure(width=int(self._handle.winfo_reqwidth()) + 2, height=1)
+        except tk.TclError:
+            pass
+
+    def panel_width(self) -> int:
+        """Width of the side panel: the chosen width while open, the handle only while closed."""
+        if self._panel_open:
+            return self._effective_width()
+        return int(self._handle.winfo_reqwidth()) + 2
+
+    def default_width(self) -> int:
+        return int(self._default_width)
+
+    def set_panel_width(self, width: int, *, save: bool = True) -> int:
+        """Set the panel width (what a sash drag does); limited to ``MIN_PANEL_WIDTH`` and what leaves the
+        image area ``MIN_VIEWPORT_WIDTH``. Returns the width in use."""
+        width = max(int(width), MIN_PANEL_WIDTH)
+        limit = self._max_width()
+        if limit is not None:
+            width = min(width, limit)
+        self._width = width
+        self._apply_width()
+        self._after_fold()
+        if save:
+            self._save_prefs()
+        return width
+
+    def reset_panel_width(self) -> int:
+        """Back to the default width (double-click on the sash); the saved choice is cleared."""
+        self._width = None
+        self._apply_width()
+        self._after_fold()
+        self._save_prefs()
+        return self._effective_width()
+
+    def layers_height(self) -> int:
+        return int(self.layers_frame.winfo_height() or self.layers_frame.winfo_reqheight())
+
+    def layers_min_height(self) -> int:
+        """What the Layers box needs to show its list and button row."""
+        return int(self.layers_box.winfo_reqheight())
+
+    def _apply_layers_height(self) -> None:
+        minsize = self.layers_min_height() if self._layers_height is None else max(self._layers_height, self.layers_min_height())
+        try:
+            self.layers_frame.rowconfigure(0, minsize=minsize)
+        except tk.TclError:
+            pass
+
+    def set_layers_height(self, height: int, *, save: bool = True) -> int:
+        """Set the Layers box height (what the horizontal sash does): at least what the box needs, and the
+        tools area keeps ``MIN_TOOLS_HEIGHT``. Returns the height in use."""
+        height = max(int(height), self.layers_min_height())
+        total = int(self._wrap.winfo_height())
+        if total > 1:
+            room = total - self._VSASH_H - 4 - MIN_TOOLS_HEIGHT
+            height = max(min(height, room), self.layers_min_height())
+        self._layers_height = height
+        self._apply_layers_height()
+        if save:
+            self._save_prefs()
+        return height
+
+    def reset_layers_height(self) -> int:
+        self._layers_height = None
+        self._apply_layers_height()
+        self._save_prefs()
+        return self.layers_min_height()
+
+    def _on_master_configure(self, _event: object = None) -> None:
+        if self._panel_open and self._width is not None:
+            self._apply_width()
+
+    def _on_hsash_press(self, event: tk.Event) -> None:
+        self._drag = {"x": int(event.x_root), "w": self._effective_width()}
+
+    def _on_hsash_motion(self, event: tk.Event) -> None:
+        if not self._drag:
+            return
+        self.set_panel_width(self._drag["w"] + (self._drag["x"] - int(event.x_root)), save=False)
+
+    def _on_hsash_reset(self, _event: object = None) -> str:
+        self._drag = None
+        self.reset_panel_width()
+        return "break"
+
+    def _on_vsash_press(self, event: tk.Event) -> None:
+        self._drag = {"y": int(event.y_root), "h": self.layers_height()}
+
+    def _on_vsash_motion(self, event: tk.Event) -> None:
+        if not self._drag or "h" not in self._drag:
+            return
+        self.set_layers_height(self._drag["h"] + (self._drag["y"] - int(event.y_root)), save=False)
+
+    def _on_vsash_reset(self, _event: object = None) -> str:
+        self._drag = None
+        self.reset_layers_height()
+        return "break"
+
+    def _on_sash_release(self, _event: object = None) -> None:
+        if self._drag is not None:
+            self._drag = None
+            self._save_prefs()
 
     # ---- side panel: scrolling and folding ----
 
     def _on_inner_configure(self, _event: object = None) -> None:
         try:
-            self._canvas.configure(scrollregion=self._canvas.bbox("all"), width=self._inner.winfo_reqwidth())
+            self._update_scroll()
             if self._inner.winfo_reqheight() <= self._canvas.winfo_height():
                 self._canvas.yview_moveto(0.0)
         except tk.TclError:
@@ -249,11 +503,27 @@ class ViewerTopPanel(ttk.Frame):
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
         try:
-            self._canvas.itemconfigure(self._window, width=max(int(event.width), 1))
+            self._update_scroll(int(event.width))
             if self._inner.winfo_reqheight() <= int(event.height):
                 self._canvas.yview_moveto(0.0)
         except tk.TclError:
             pass
+
+    def _update_scroll(self, canvas_width: int | None = None) -> None:
+        """The contents fill the panel width; when a section needs more, the inner frame keeps its width, the
+        canvas scrolls sideways and the horizontal scrollbar shows."""
+        if canvas_width is None:
+            canvas_width = int(self._canvas.winfo_width())
+        canvas_width = max(canvas_width, 1)
+        need = int(self._inner.winfo_reqwidth())
+        width = max(canvas_width, need)
+        self._canvas.itemconfigure(self._window, width=width)
+        self._canvas.configure(scrollregion=(0, 0, width, max(int(self._inner.winfo_reqheight()), 1)))
+        if need > canvas_width:
+            self._hscroll.grid()
+        else:
+            self._hscroll.grid_remove()
+            self._canvas.xview_moveto(0.0)
 
     def _on_wheel(self, event: tk.Event) -> None:
         try:
@@ -300,11 +570,14 @@ class ViewerTopPanel(ttk.Frame):
             return
         self._panel_open = is_open
         if is_open:
+            self._hsash.grid()
             self._wrap.grid()
-            self._handle.configure(text="\u25b8")
+            self._handle.configure(text="▸")
         else:
+            self._hsash.grid_remove()
             self._wrap.grid_remove()
-            self._handle.configure(text="\u25c2")
+            self._handle.configure(text="◂")
+        self._apply_width()  # open: the remembered width comes back
         self._after_fold()
 
     def _after_fold(self) -> None:
@@ -315,23 +588,15 @@ class ViewerTopPanel(ttk.Frame):
 
     def _refit(self) -> None:
         """Re-read what the sections ask for: the inner frame is forced to the canvas width, so a wider
-        section opened later raises no <Configure> of its own and the panel would stay too narrow."""
+        section opened later raises no <Configure> of its own and the scrollbar would stay wrong."""
         try:
             self._inner.update_idletasks()
         except tk.TclError:
             return
         self._on_inner_configure()
 
-    def panel_width(self) -> int:
-        """Width of the open side panel: handle, boxes and scrollbar."""
-        return int(
-            self._handle.winfo_reqwidth()
-            + max(self._inner.winfo_reqwidth() + self._scroll.winfo_reqwidth(), self.layers_frame.winfo_reqwidth())
-            + self._GAP
-        )
-
     def required_width(self) -> int:
-        """Smallest sensible width: the open side panel plus a minimum viewport width."""
+        """Smallest sensible width: the side panel as it is now plus a minimum viewport width."""
         return self.panel_width() + self.MIN_VIEWPORT_WIDTH
 
     def _on_hook_toggle(self, callbacks) -> None:

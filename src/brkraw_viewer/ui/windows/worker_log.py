@@ -1,17 +1,22 @@
 from __future__ import annotations
 
-import queue
 import tkinter as tk
 from tkinter import ttk, filedialog
-import logging
+from typing import Any, Optional
+
+from brkraw_viewer.app.services.log_hub import LogHub
 
 
 class WorkerLogWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Misc, log_queue) -> None:
+    """The viewer Log window: worker records and extension lines in one stream."""
+
+    def __init__(self, parent: tk.Misc, log_queue: Any = None, hub: Optional[LogHub] = None) -> None:
         super().__init__(parent)
-        self.title("Worker Log")
+        self.title("Log")
         self.geometry("700x420")
         self.log_queue = log_queue
+        self.hub = hub if hub is not None else LogHub()
+        self._seen = 0
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -35,23 +40,30 @@ class WorkerLogWindow(tk.Toplevel):
         ttk.Button(actions, text="Save", command=self._save).grid(row=0, column=1, sticky="e")
 
         self._polling = True
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self.refresh()
         self._poll_logs()
+
+    def _on_destroy(self, event: Any) -> None:
+        if event.widget is self:
+            self._polling = False
+
+    def refresh(self) -> None:
+        """Pull worker records and new hub lines into the text (Tk thread)."""
+        self.hub.drain_worker_queue(self.log_queue)
+        lines, newest = self.hub.since(self._seen)
+        self._seen = newest
+        if lines:
+            self.append_text("".join(line + "\n" for line in lines))
 
     def _poll_logs(self) -> None:
         if not self._polling:
             return
         try:
-            while True:
-                record = self.log_queue.get_nowait()
-                msg = self._format_record(record)
-                self.append_text(msg)
-        except queue.Empty:
-            pass
+            self.refresh()
+        except tk.TclError:
+            return
         self.after(100, self._poll_logs)
-
-    @staticmethod
-    def _format_record(record: logging.LogRecord) -> str:
-        return f"[{record.levelname}] {record.getMessage()}\n"
 
     def append_text(self, text: str) -> None:
         self.text.configure(state="normal")
@@ -60,19 +72,22 @@ class WorkerLogWindow(tk.Toplevel):
         self.text.configure(state="disabled")
 
     def _clear(self) -> None:
+        self.refresh()
+        self.hub.clear()
         self.text.configure(state="normal")
         self.text.delete("1.0", tk.END)
         self.text.configure(state="disabled")
 
     def _save(self) -> None:
         path = filedialog.asksaveasfilename(
-            title="Save worker log",
+            title="Save log",
             defaultextension=".txt",
             filetypes=(("Text", "*.txt"), ("All files", "*.*")),
         )
         if not path:
             return
-        content = self.text.get("1.0", tk.END)
+        self.refresh()
+        content = "".join(line + "\n" for line in self.hub.lines())
         try:
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(content)

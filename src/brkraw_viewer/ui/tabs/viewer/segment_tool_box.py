@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional
 
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, FRAME_PAD, ROW_GAP
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, FRAME_PAD, ROW_GAP, two_columns
 from brkraw_viewer.ui.tabs.viewer.paint_tool import PaintTool
 
 
@@ -20,15 +20,17 @@ class SegmentToolBox(ttk.Frame):
         super().__init__(parent, padding=FRAME_PAD)
         self._callbacks = callbacks
         self._listener: Optional[Callable[[], None]] = None
+        two_columns(self)
         self.paint_var = tk.BooleanVar(master=self, value=False)
         self.paint_check = ttk.Checkbutton(
             self, text="Paint (right button erases)", variable=self.paint_var, command=self._on_toggle
         )
-        self.paint_check.grid(row=0, column=0, sticky="w")
+        self.paint_check.grid(row=0, column=0, columnspan=2, sticky="w")
         self.paint = PaintTool(self, callbacks=callbacks, master=self, on_activate=self._paint_ended)
-        self.paint.frame.grid(row=1, column=0, sticky="w", pady=(ROW_GAP, 0))
-        self.plot_button = ttk.Button(self, text="Plot", width=BUTTON_WIDTH, command=self._on_plot)
-        self.plot_button.grid(row=2, column=0, sticky="w", pady=(ROW_GAP, 0))
+        self.paint.frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        # Plot sits in the section's one button row (Add Remove Rename, Plot, Save label...)
+        self.plot_button = ttk.Button(self.paint.bar, text="Plot", width=BUTTON_WIDTH, command=self._on_plot)
+        self.paint.layout_buttons(self.plot_button)
         self.refresh()
 
     def set_listener(self, listener: Optional[Callable[[], None]]) -> None:

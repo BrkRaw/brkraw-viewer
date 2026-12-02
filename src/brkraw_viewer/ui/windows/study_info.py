@@ -25,6 +25,8 @@ class StudyInfoWindow:
     def __init__(self, parent: tk.Misc, info: dict) -> None:
         self._info = info or {}
         self._window = tk.Toplevel(parent)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(self._window)
         self._window.title("Study Info")
         self._window.geometry("720x280")
         self._window.minsize(560, 220)

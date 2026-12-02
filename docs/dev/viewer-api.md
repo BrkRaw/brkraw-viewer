@@ -228,3 +228,18 @@ viewer_api.plots.show("Task", x, entries, markers=[
     {"start": 40.0, "label": "cue"},
 ])
 ```
+
+## Log
+
+Extensions write to the viewer's shared Log window instead of printing to a console.
+
+- `viewer_api.log(text, level="INFO", source=None)`: queues one line, shown as `HH:MM:SS [LEVEL] source: text` (local time). Safe from any thread. `level` is a name such as INFO, WARNING or ERROR (case is ignored); `source` defaults to the top-level package name of the calling module, so an extension's lines carry its own name. `text` must be a string and `level` a non-empty string, else `ValueError`. Lines written while the Log window is closed are kept (at most 5000, the oldest are dropped) and shown when it opens.
+- `viewer_api.open_log()`: opens the Log window, or lifts it when it is already open (one instance). Main thread only.
+
+```python
+viewer_api.log("loaded 12 scans")                       # source = your package name
+viewer_api.log("fit did not converge", level="WARNING")
+viewer_api.open_log()                                    # e.g. from a "Show log" button
+```
+
+See also [Log window](../user/viewer.md#log-window).

@@ -78,10 +78,10 @@ moving to another slice does not change how bright a value looks. The Window con
   values. If the options window cannot open (the scan has no hook, the hook cannot be
   loaded, or it has no options), a message says which.
 
-The control boxes (Orientation, ROI tool, Hook, Value, Control, Layers) sit in a side panel on the
+The control boxes (Orientation, ROI tool, Hook, Value, Control, Layers) are framed cards in a side panel on the
 right of the views. Click a box title to fold or unfold it (Orientation, ROI tool and Layers start
 open; Hook, Value and Control start folded), and click the narrow handle at the panel's left edge
-to fold the whole panel into a thin strip so the views take the full width. When the boxes are taller
+to fold the whole panel into a thin strip so the views take the full width. The panel's width is yours to set: drag the vertical sash between the views and the panel (double-click it to reset the width to the default); the width is remembered in the viewer settings for the next start. A second, horizontal sash separates the scrolling tools area (top) from the Layers box (bottom); drag it to give Layers more or less height. When the boxes are taller
 than the window, the panel scrolls with the mouse wheel. Fold state lasts for the session only.
 
 The window opens at about 1350 px, and its minimum width is the side panel plus a minimum view width. The window never opens larger than the usable screen area
@@ -90,7 +90,7 @@ views shrink first, and the status bar at the bottom of the window stays visible
 
 The status line under the views shows space, hook, zoom, RGB, crosshair and slicepack.
 Tabs can be detached into their own window and re-attached from the right-click menu on
-the tab title. The icon at the right of the main status bar opens the worker log.
+the tab title. The icon at the right of the main status bar opens the [Log window](#log-window).
 
 ## ROI tool box
 
@@ -116,11 +116,15 @@ switching away from Selection drops a drag in progress.
 
 ## Layers box
 
-The **Layers** box sits in the side panel, below **Control**. It lists the layers in draw order:
+The **Layers** box sits in the side panel, below the tools area. It lists the layers in draw order:
 the top row is drawn last (on top) and the base layer, the shown scan, is the last row, marked
-"(base)". Each row shows a visibility toggle (click the box in the first column), the name and
-the kind (image, label or rgb).
+"(base)". Each row has a check box column (click the box to show or hide the layer), the name, the
+kind (image, label or rgb) and a **Value** column.
 
+- **Value** shows the value of each layer at the crosshair, read from that layer's own grid. The underlay
+  has its own row (see [Underlay](#underlay)) with its value as well; clicking its check box hides or shows the underlay.
+- One row of icon buttons sits under the list: **New label layer** (plus), **Up**, **Down** and **Delete**
+  (minus), with the **Underlay...** button at the right. Hover a button for its tooltip.
 - Selecting an editable label layer makes it the layer the paint tool acts on, so **Drawing** is
   enabled in the ROI tool box. Selecting any other row (an image, rgb or read-only label layer, or
   the base) clears that target and **Drawing** is disabled.
@@ -130,10 +134,13 @@ the kind (image, label or rgb).
   for the base layer and at the ends of the list.
 - **Delete** removes the selected layer; a label layer with unsaved paint edits asks first. The
   base layer cannot be deleted.
-- For a selected image layer that is not the base, **Colormap** (gray, hot, jet, red, green or blue) and
-  **Min** / **Max** set how it is drawn. **Apply** (or Enter in an entry) applies them; empty
+- **Underlay...** opens the Underlay dialog (see [Underlay](#underlay)). Once an underlay is chosen the button reads
+  `Underlay: <name>` (long names are cut to 16 characters). The button stays enabled so the dialog always opens.
+- The colour map and range of the selected layer are set in the **Control** box, in its **Layer** frame
+  (titled `Layer: <name>`): **Colormap** (gray, hot, jet, red, green or blue) and
+  **Min** / **Max** for an image layer that is not the base. **Apply** (or Enter in an entry) applies them; empty
   **Min** and **Max** return to the automatic range. A **Min** that is not below **Max**, or text
-  that is not a number, shows a message in the box and changes nothing. The controls are disabled
+  that is not a number, shows a message and changes nothing. The controls are disabled
   for label layers, rgb layers and the base layer.
 
 The list follows layers added or removed in the GUI, through the
@@ -141,10 +148,10 @@ The list follows layers added or removed in the GUI, through the
 
 ## Underlay
 
-The **Layers** box can show another scan of the dataset as the background (underlay), for example an anatomical scan below a functional one.
+The **Underlay...** button of the **Layers** box opens a dialog that shows another scan of the dataset as the background (underlay), for example an anatomical scan below a functional one. The underlay also appears as its own row in the layer list, with its value at the crosshair; its check box hides or shows it.
 
 - Choose any scan/reco of the open dataset as the underlay. Each image is drawn at its own resolution (nearest neighbour; optionally smoothed).
-- The shown scan is drawn over the underlay as a coloured overlay; set its colormap (gray, hot, jet, red, green or blue) and opacity.
+- The shown scan is drawn over the underlay as a coloured overlay; set its colormap (gray, hot, jet, red, green or blue) and opacity in the dialog. The opacity control is labelled **Scan opacity**: it is the opacity of the shown scan drawn over the underlay, so 0 shows only the underlay.
 - Values stay on the shown scan: the crosshair value, timecourse, ROI statistics and extension calls do not use the underlay.
 - A warning shows when the two images do not overlap.
 - Limits: painting and extension overlays are off while an underlay is shown, and a scan that is not 3D cannot be used as underlay.
@@ -203,6 +210,19 @@ above 255. The layer stays editable. A painted layer lives in memory only until 
 no autosave. When a layer with unsaved edits is removed through the controller, a confirmation
 asks first ("... has unsaved edits. Remove it anyway?"); Delete in the Layers box
 asks the same question before it removes a layer with unsaved edits.
+
+Label descriptions (ITK-SNAP): **Save label...** also writes an ITK-SNAP label description next to the image,
+named `<stem>_itksnap.txt` (for `seg.nii.gz` it is `seg_itksnap.txt`), with the label values, names and colours.
+**Import labels...** (next to **Save label...** in the Segment tool) asks for an ITK-SNAP label description file
+and loads its names and colours onto the selected label layer; a file that cannot be read shows an error message and changes
+nothing.
+
+## Log window
+
+The icon at the right of the main status bar opens the Log window; pressing it again lifts the open window
+(there is one instance). It lists worker messages and the lines that extensions write with `viewer_api.log`, each as
+`HH:MM:SS [LEVEL] source: text`. Lines written while the window is closed are kept (up to 5000) and shown when it opens.
+Extension authors: see [Viewer API](../dev/viewer-api.md#log).
 
 ## Registry
 

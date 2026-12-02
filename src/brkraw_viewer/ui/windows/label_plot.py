@@ -49,6 +49,8 @@ class LabelPlotWindow:
         self._markers: list = []
         self._check_vars: dict[int, tk.BooleanVar] = {}
         self.top = tk.Toplevel(parent)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(self.top)
         self.top.title(title)
         self.top.geometry("760x520")
         try:

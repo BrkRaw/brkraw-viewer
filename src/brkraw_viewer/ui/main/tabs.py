@@ -102,7 +102,7 @@ class TabsArea(ttk.Frame):
                 if enabled:
                     self.notebook.tab(tab_id, state="normal")
                 else:
-                    if title in {"Config", "Viewer"} or (external and title == "Extensions"):
+                    if title in {"Config", "Viewer", "Plugins"} or (external and title == "Extensions"):
                         self.notebook.tab(tab_id, state="normal")
                     else:
                         self.notebook.tab(tab_id, state="disabled")
@@ -207,6 +207,8 @@ class TabsArea(ttk.Frame):
 
         # Create detached window
         win = tk.Toplevel(self)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(win)
         win.title(title)
 
         frame = builder(win)

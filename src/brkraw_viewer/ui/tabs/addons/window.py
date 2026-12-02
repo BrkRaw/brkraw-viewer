@@ -1004,6 +1004,8 @@ class AddonsTab:
         if self._editor_conflict(key):
             return
         win = tk.Toplevel(self.frame)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(win)
         self._editor_windows[key] = win
         win.title(title)
         win.geometry("640x480")
@@ -1046,6 +1048,8 @@ class AddonsTab:
         if self._editor_conflict(key):
             return
         win = tk.Toplevel(self.frame)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(win)
         self._editor_windows[key] = win
         win.title(f"Edit rule ({category})")
         win.geometry("720x520")

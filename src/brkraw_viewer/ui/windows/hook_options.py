@@ -301,6 +301,8 @@ class HookOptionsDialog:
 
         if self._window is None or not self._window.winfo_exists():
             win = tk.Toplevel(self._parent)
+            from brkraw_viewer.ui.assets import apply_window_icon
+            apply_window_icon(win)
             win.title("Converter Hook Options")
             try:
                 # Stay above the viewer window so a second press is not needed to find it.

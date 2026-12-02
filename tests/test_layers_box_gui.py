@@ -257,6 +257,8 @@ def test_colormap_and_range_apply_to_an_image_layer(gui):
     assert box.error_var.get() == "" and box.min_var.get() == "10" and box.max_var.get() == "50.5"
     assert ctrl._layer_window(layer, 0, np.zeros((2, 2, 2))) == (10.0, 50.5)
 
+    gui.win.tabs.get_tab("Viewer")._tab_instance.top.sections["Control"].set_expanded(True)  # entries must be mapped
+    gui.root.update()
     box.cmap_var.set("blue")  # Enter in an entry applies, too
     gui.root.focus_force()
     box.min_entry.focus_force()
@@ -331,3 +333,119 @@ def test_the_list_follows_the_layers_api(gui):
     api.remove_overlay(lid)
     gui.root.update()
     assert _listed(gui) == [base_id] and gui.layers.selected_layer is None
+
+
+# ----- compact box (0.5.0b8) -----
+
+
+def test_icon_buttons_share_one_row_with_tooltips(gui):
+    box = gui.layers
+    gui.root.update()
+    buttons = (box.new_button, box.up_button, box.down_button, box.delete_button, box.underlay_button)
+    assert len({int(b.grid_info()["row"]) for b in buttons}) == 1
+    assert len({b.winfo_y() for b in buttons}) == 1
+    assert all(str(b.cget("compound")) == "image" and str(b.cget("image")) for b in buttons[:4])
+    assert str(box.underlay_button.cget("text")) == "Underlay..."
+
+
+def test_tree_style_has_no_indent_and_check_column_fits_the_image(gui):
+    tree = gui.layers.tree
+    assert str(tree.cget("style")) == "Layers.Treeview"
+    assert int(str(ttk.Style(tree).lookup("Layers.Treeview", "indent") or 0)) == 0
+    assert int(tree.column("#0", "width")) >= 24
+    lid = _add_image(gui)
+    gui.root.update()
+    x, y, _w, _h = tree.bbox(lid, "#0")
+    assert x >= 0
+    tree.event_generate("<Button-1>", x=x + 5, y=y + 5)
+    gui.root.update()
+    assert gui.ctrl._layers.get(lid).visible is False
+
+
+def test_underlay_dialog_is_one_instance_and_button_shows_the_state(gui):
+    box = gui.layers
+    box.underlay_button.invoke()
+    gui.root.update()
+    dlg = box.underlay_dialog
+    assert dlg.wm_state() == "normal"
+    gui.root.update_idletasks()
+    box.underlay_button.invoke()
+    assert [w for w in _walk(box) if isinstance(w, type(dlg))] == [dlg]
+    assert box.underlay_combo.winfo_toplevel() is dlg
+    box._refresh_underlay_text("Scan 7 : something very long indeed")
+    assert str(box.underlay_button.cget("text")).startswith("Underlay: Scan 7")
+    assert len(str(box.underlay_button.cget("text"))) <= len("Underlay: ") + 16
+    box._refresh_underlay_text("none")
+    assert str(box.underlay_button.cget("text")) == "Underlay..."
+    dlg.withdraw()
+
+
+def test_colormap_widgets_live_in_the_control_section(gui):
+    top = gui.win.tabs.get_tab("Viewer")._tab_instance.top
+    box = gui.layers
+    control = top.sections["Control"]
+    for w in (box.cmap_combo, box.apply_button, box.min_entry, box.max_entry):
+        assert str(w).startswith(str(control))
+        assert not str(w).startswith(str(box) + ".")
+    img = _add_image(gui, "scanimg")
+    _select(gui, img)
+    assert str(top.layer_style_frame.cget("text")) == "Layer: scanimg"
+
+
+# ----- per-layer value column, underlay row, scan opacity label (notes/specs/viewer-layer-readout.md) -----
+
+
+def _value(gui, iid):
+    return str(gui.layers.tree.set(iid, "value"))
+
+
+def test_value_column_for_image_and_label_layers_at_the_crosshair(gui):
+    grid = gui.ctrl._display_grid()
+    shape = grid.shape
+    data = np.arange(int(np.prod(shape)), dtype=np.float32).reshape(shape) * 1.234567
+    lid = gui.ctrl._add_array_layer(data, grid.affine, name="img")
+    lab = np.zeros(shape, np.uint8)
+    lab[2, 3, 1] = 7
+    lab_id = gui.ctrl._add_array_layer(lab, grid.affine, name="lab", kind="label")
+    nan = np.full(shape, np.nan, np.float32)
+    nan_id = gui.ctrl._add_array_layer(nan, grid.affine, name="nan")
+    gui.ctrl._layer_label_names[lab_id] = {7: "cortex"}
+    gui.ctrl.set_crosshair_data(2, 3, 1)
+    gui.root.update()
+    assert str(gui.layers.tree.heading("value", "text")) == "Value"
+    assert _value(gui, lid) == f"{float(data[2, 3, 1]):.4g}"
+    assert _value(gui, lab_id) == "7 cortex"
+    assert _value(gui, nan_id) == ""
+    assert _value(gui, "base") != ""
+    gui.ctrl.set_crosshair_data(5, 5, 2)  # a voxel of another value: the column follows the crosshair
+    gui.root.update()
+    assert _value(gui, lid) == f"{float(data[5, 5, 2]):.4g}"
+    assert _value(gui, lab_id) == "0"
+
+
+def test_underlay_row_follows_the_underlay_and_hides_it(gui):
+    ctrl = gui.ctrl
+    grid = ctrl._display_grid()
+    under = np.full(grid.shape, 42.0, np.float32)
+    ctrl._ul_choice = (2, 1)
+    ctrl._install_underlay(under, grid.affine)
+    gui.root.update()
+    ids = _listed(gui)
+    assert ids[-1] == "__underlay__"
+    row = [r for r in ctrl.viewer_layer_rows() if r["id"] == "__underlay__"][0]
+    assert row["kind"] == "underlay" and str(row["name"]).startswith("underlay: ")
+    assert not (row["can_up"] or row["can_down"] or row["can_delete"])
+    assert _value(gui, "__underlay__") == "42"
+    gui.layers.toggle_visible("__underlay__")
+    assert ctrl._ul_visible is False
+    gui.layers.toggle_visible("__underlay__")
+    assert ctrl._ul_visible is True
+    _select(gui, "__underlay__")
+    assert not gui.layers.delete_button.instate(["!disabled"])
+    ctrl.clear_underlay()
+    gui.root.update()
+    assert "__underlay__" not in _listed(gui)
+
+
+def test_scan_opacity_label_and_tooltip(gui):
+    assert str(gui.layers.underlay_opacity_label.cget("text")) == "Scan opacity"

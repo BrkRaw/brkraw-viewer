@@ -29,15 +29,46 @@ class ExtensionsTab:
         self._extensions_container: Optional[ttk.Frame] = None
         self._extensions_current_widget: Optional[tk.Widget] = None
 
+        setattr(self.frame, "_tab_instance", self)
         self._build()
 
-    def _build(self) -> None:
+    @staticmethod
+    def _collect_hooks() -> Dict[str, Any]:
         available: Dict[str, Any] = {}
         for hook in load_viewer_hooks():
             build_tab = getattr(hook, "build_tab", None)
             if callable(build_tab):
                 name = getattr(hook, "name", None) or getattr(hook, "tab_title", None) or "Extension"
                 available[str(name)] = hook
+        return available
+
+    def reload_extensions(self) -> None:
+        """Re-read the extension entry points and rebuild the list; keep the selection if it still exists."""
+        combo = self._extensions_combo
+        container = self._extensions_container
+        if combo is None or container is None:
+            return
+        keep = combo.get()
+        available = self._collect_hooks()
+        self._extensions_hooks = available
+        combo.configure(values=["None", *sorted(available.keys())])
+        for child in container.winfo_children():
+            if child is not self._extensions_current_widget:
+                child.destroy()
+        if keep in available:
+            combo.set(keep)  # a running extension widget stays as it is
+            if self._extensions_current_widget is None:
+                self._select_extension(keep)
+            return
+        combo.set("None")
+        self._select_extension("None")
+        if not available:
+            ttk.Label(container, text="No extensions available.", anchor="w").grid(
+                row=0, column=0, sticky="nw", padx=6, pady=6
+            )
+
+    def _build(self) -> None:
+        available = self._collect_hooks()
 
         tab = self.frame
         tab.columnconfigure(0, weight=1)
@@ -85,9 +116,18 @@ class ExtensionsTab:
             self._select_extension(ExtensionsTab._last_selected)
 
     def _open_plugin_manager(self) -> None:
-        from brkraw_viewer.ui.windows.plugin_manager import PluginManagerWindow
-
-        PluginManagerWindow(self.frame)
+        sel = getattr(self._cb, "on_select_tab", None)
+        if callable(sel):
+            sel("Plugins")
+            return
+        try:
+            nb = self.frame.master
+            for tab_id in nb.tabs():
+                if str(nb.tab(tab_id, "text")) == "Plugins":
+                    nb.select(tab_id)
+                    return
+        except Exception:
+            pass
 
     def _on_extension_selected(self, *_: object) -> None:
         if self._extensions_container is None or self._extensions_combo is None:

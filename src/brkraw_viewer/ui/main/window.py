@@ -180,13 +180,22 @@ class MainWindow(ttk.Frame):
             self._task_window = None
         return None
 
+    def open_worker_log(self) -> None:
+        """Open the Log window or lift it (one instance)."""
+        self._open_worker_log()
+
     def _open_worker_log(self) -> None:
         queue = None
+        hub = None
         try:
             queue = self._cb.get_worker_log_queue()
         except Exception:
             queue = None
-        if queue is None:
+        try:
+            hub = self._cb.get_log_hub()
+        except Exception:
+            hub = None
+        if queue is None and hub is None:
             return
         if self._worker_log_window is not None and self._worker_log_window.winfo_exists():
             try:
@@ -194,7 +203,7 @@ class MainWindow(ttk.Frame):
             except Exception:
                 pass
             return
-        self._worker_log_window = WorkerLogWindow(self.winfo_toplevel(), queue)
+        self._worker_log_window = WorkerLogWindow(self.winfo_toplevel(), queue, hub)
 
     def close_worker_popup(self) -> None:
         try:
@@ -294,6 +303,14 @@ class MainWindow(ttk.Frame):
 
     def get_selected_tab(self) -> Optional[str]:
         return self.tabs.get_selected_title()
+
+    def select_tab(self, title: str) -> None:
+        self.tabs.select_tab(title)
+
+    def reload_extensions(self) -> None:
+        target = getattr(self.tabs.get_tab("Extensions"), "_tab_instance", None)
+        if target is not None and hasattr(target, "reload_extensions"):
+            target.reload_extensions()
 
     def select_tab(self, title: str) -> None:
         self.tabs.select_tab(title)

@@ -15,6 +15,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, ROW_GAP, button_row, two_columns
 
 PAINT_MODES = ("off", "paint", "erase")
 
@@ -33,20 +34,22 @@ class PaintTool:
         self.color: Optional[tuple[int, int, int]] = None
         self.brush_var = tk.IntVar(master=master, value=3)
         self.frame = ttk.Frame(parent)
+        two_columns(self.frame)
+        ttk.Label(self.frame, text="Brush").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
         top = ttk.Frame(self.frame)
-        top.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(top, text="Brush").pack(side=tk.LEFT, padx=(0, 2))
+        top.grid(row=0, column=1, sticky="ew")
+        top.columnconfigure(10, weight=1)
         self._brush = ttk.Spinbox(top, from_=1, to=99, width=3, textvariable=self.brush_var)
-        self._brush.pack(side=tk.LEFT)
-        ttk.Label(top, text="Colour").pack(side=tk.LEFT, padx=(6, 2))
+        self._brush.grid(row=0, column=0)
+        ttk.Label(top, text="Colour").grid(row=0, column=1, padx=(6, 2))
         self.color_button = tk.Button(top, width=2, relief=tk.RAISED, command=self.choose_color, state="disabled")
-        self.color_button.pack(side=tk.LEFT)
-        self._undo_btn = ttk.Button(top, text="Undo", command=self.undo, width=5)
-        self._undo_btn.pack(side=tk.LEFT, padx=(6, 0))
-        bottom = ttk.Frame(self.frame)
-        bottom.pack(side=tk.TOP, fill=tk.X, pady=(4, 0))
-        self._save = ttk.Button(bottom, text="Save label...", command=self.save)
-        self._save.pack(side=tk.LEFT)
+        self.color_button.grid(row=0, column=2)
+        self._undo_btn = ttk.Button(top, text="Undo", command=self.undo, width=BUTTON_WIDTH)
+        self._undo_btn.grid(row=0, column=11, sticky="e")
+        # the button row of the section (Add Remove Rename, then Plot and Save label...) sits under the table
+        self.bar = ttk.Frame(self.frame)
+        self._save = ttk.Button(self.bar, text="Save label...", command=self.save)
+        self._import = ttk.Button(self.bar, text="Import labels...", command=self.import_labels)
         self._build_table()
         self.refresh()
 
@@ -91,6 +94,7 @@ class PaintTool:
         self._brush.configure(state="normal" if enabled else "disabled")
         self._undo_btn.configure(state="normal" if state.get("can_undo") else "disabled")
         self._save.configure(state="normal" if state.get("can_save") else "disabled")
+        self._import.configure(state="normal" if enabled else "disabled")
         self._refresh_color()
 
     def _refresh_color(self) -> None:
@@ -169,6 +173,23 @@ class PaintTool:
             messagebox.showerror("Save label", str(exc), parent=self.frame)
         self.refresh()
 
+    def import_labels(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_label_import", None)
+        if not callable(handler):
+            return
+        path = filedialog.askopenfilename(
+            parent=self.frame,
+            title="Import label descriptions",
+            filetypes=[("Label descriptions", "*.txt *.json"), ("All files", "*")],
+        )
+        if not path:
+            return
+        try:
+            handler(str(path))
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Import labels", str(exc), parent=self.frame)
+        self.refresh()
+
     # ----- index table (one row per label index of the active label layer) -----
 
     def _build_table(self) -> None:
@@ -176,26 +197,35 @@ class PaintTool:
         self._swatches: list[tk.PhotoImage] = []
         self._quiet = False
         box = ttk.Frame(self.frame)
-        box.pack(side=tk.TOP, fill=tk.X, pady=(4, 0))
+        box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        box.columnconfigure(0, weight=1)
         cols = ("index", "name", "voxels", "visible")
-        self.table = ttk.Treeview(box, columns=cols, show="tree headings", height=4, selectmode="browse")
+        self.table = ttk.Treeview(box, columns=cols, show="tree headings", height=5, selectmode="browse")
         self.table.heading("#0", text="Colour")
         self.table.column("#0", width=52, stretch=False)
         for col, text, width in (("index", "Index", 44), ("name", "Name", 90), ("voxels", "Voxels", 60), ("visible", "Show", 40)):
             self.table.heading(col, text=text)
-            self.table.column(col, width=width, anchor="w" if col == "name" else "e", stretch=col == "name")
-        self.table.pack(side=tk.TOP, fill=tk.X)
+            self.table.column(col, width=width, anchor="w" if col == "name" else "e", stretch=True)
+        self.table.grid(row=0, column=0, sticky="ew")
+        self.empty_label = ttk.Label(box, text="No label indices", anchor="center", foreground="gray50")
+        self.empty_label.grid(row=0, column=0, sticky="nsew", pady=(24, 0))  # inside the empty list, under the headings
         self.table.bind("<ButtonRelease-1>", self._on_table_click)
         self.table.bind("<Double-Button-1>", self._on_table_double)
         self.table.bind("<<TreeviewSelect>>", self._on_table_select)
-        bar = ttk.Frame(box)
-        bar.pack(side=tk.TOP, fill=tk.X, pady=(2, 0))
-        self.add_button = ttk.Button(bar, text="Add", width=5, command=self.add_index)
-        self.add_button.pack(side=tk.LEFT)
-        self.remove_button = ttk.Button(bar, text="Remove", width=7, command=self.remove_index)
-        self.remove_button.pack(side=tk.LEFT, padx=(4, 0))
-        self.rename_button = ttk.Button(bar, text="Rename", width=7, command=self.rename_index)
-        self.rename_button.pack(side=tk.LEFT, padx=(4, 0))
+        self.bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        self.add_button = ttk.Button(self.bar, text="Add", width=BUTTON_WIDTH, command=self.add_index)
+        self.remove_button = ttk.Button(self.bar, text="Remove", width=BUTTON_WIDTH, command=self.remove_index)
+        self.rename_button = ttk.Button(self.bar, text="Rename", width=BUTTON_WIDTH, command=self.rename_index)
+        self.layout_buttons()
+
+    def layout_buttons(self, extra: Optional[tk.Misc] = None) -> None:
+        """One right-aligned row of equal-width buttons; ``extra`` (the Plot button) goes before Save label..."""
+        row = [self.add_button, self.remove_button, self.rename_button]
+        if extra is not None:
+            row.append(extra)
+        row.append(self._import)
+        row.append(self._save)
+        button_row(self.bar, row)
 
     def _refresh_table(self, enabled: bool) -> None:
         getter = getattr(self._callbacks, "viewer_label_rows", None)
@@ -218,6 +248,10 @@ class PaintTool:
                     self.table.selection_set(str(row["index"]))
         finally:
             self._quiet = False
+        if rows:
+            self.empty_label.grid_remove()
+        else:
+            self.empty_label.grid()
         state = "normal" if enabled else "disabled"
         self.add_button.configure(state=state)
         for btn in (self.remove_button, self.rename_button):

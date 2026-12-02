@@ -54,6 +54,8 @@ class RegistryWindow:
         self._get_current_path = get_current_path
 
         self._window = tk.Toplevel(parent)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(self._window)
         self._window.title("Dataset Registry")
         self._window.geometry("960x420")
         self._window.minsize(760, 320)
