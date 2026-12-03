@@ -1,3 +1,24 @@
+# Release v0.6.0a1
+
+Date: 2026-12-03
+
+This is the first alpha of 0.6.0.
+
+Changes since 0.5.0rc1
+
+Summary
+
+- Layout switch (2x2, single, mosaic), a mosaic view and a 3D view in pure numpy.
+- The Rust accelerator for the 3D view is not part of this alpha; it comes with the beta (0.6.0b1).
+
+New features
+
+- Layouts (WI-0310): three icon toggles in the slider row; 2x2 with a 3D cell (default), single view and mosaic; the choice is kept in the settings. The 1x3 row is removed. See docs/user/viewer.md.
+- Mosaic (WI-0312): Orientation, Start, Step and Columns; tiles share the slice rendering path; click a tile to move the crosshair.
+- 3D engine (WI-0311): `core/render3d.py`, pure numpy: MIP, composite with an opacity transfer function, mask surface, atlas surfaces, glass style, one ray pass in depth order, fast and full paths.
+- 3D pane (WI-0313): rotate, pan, zoom, reset, quality, PNG snapshot, per-layer 3D row, labels checklist, opacity curve with presets, Glass brain preset, and 3D settings in the Config tab (ray step, ambient light, background).
+- Version 0.6.0a1 (WI-0315).
+
 # Release v0.5.0rc1
 
 Date: 2026-12-03

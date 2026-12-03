@@ -301,3 +301,21 @@ def test_get_underlay_shape_affine_and_copy(uenv):
     assert not np.array_equal(uenv._underlay["affine"], aff)
     uenv.viewer_api.clear_underlay()
     assert uenv.viewer_api.get_underlay() is None
+
+
+def test_3d_layers_use_the_underlay_grid_like_the_slice_views(uenv):
+    """With an underlay the 3D scene lives in the underlay's render grid, where the slice views draw."""
+    base = uenv._layers.ids()[0]
+    uenv.on_viewer_layer_3d(base, mode="MIP")
+    scene = uenv.viewer_3d_scene()  # no underlay: the shown scan's own grid
+    assert scene.layers[0].volume.shape == (10, 8, 4)
+    _show(uenv)
+    scene = uenv.viewer_3d_scene()
+    vol = scene.layers[0].volume
+    assert vol.shape == (20, 16, 8)
+    assert scene.spacing == pytest.approx((0.5, 0.5, 0.5))
+    # the scan covers the underlay grid only where the slice view overlays it: same position in 3D
+    cz = uenv._ul_cursor[2]
+    _rgb, alpha = uenv._view.kw["layers"]["xy"][0]
+    assert np.array_equal(np.isfinite(vol[:, :, cz]).T, alpha > 0)
+    assert np.isfinite(vol).any()

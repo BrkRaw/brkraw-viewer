@@ -25,6 +25,7 @@ from .dataset import DatasetController
 from .underlay import UNDERLAY_ROW_ID, UnderlayMixin
 from .style_panel import StylePanelMixin
 from .nifti_mode import NiftiModeMixin
+from .view3d import View3DMixin
 from ..protocols import ViewerView, TaskPopup
 from ..state import AppState
 from ..services import memory_limit as _memory
@@ -86,12 +87,13 @@ ROI_PALETTE = (
 )
 
 
-class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin):
+class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin):
     # class-level defaults so code paths work on instances built without __init__
     _derived_name: Optional[str] = None
     _derived_tr: Optional[float] = None
     _derived_snap: Optional[dict] = None
     _derived_seq: int = 0
+    _mosaic_capture: Optional[dict] = None  # set while a mosaic tile pass runs
 
     def __init__(self, *, dataset: Optional[DatasetController] = None) -> None:
         self.state = AppState()
@@ -1372,6 +1374,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin):
                 "can_opacity": lay.kind != "rgb" or not is_base,
                 "alpha": float(bstyle["alpha"] if is_base else lay.alpha),
                 "value": values.get(lay.id, ""),
+                **self._row_3d(lay.id),
             })
         if self._underlay_usable():
             state = self.viewer_underlay_state()
@@ -1607,6 +1610,28 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin):
             save_viewer_config(cfg)
         except Exception as exc:  # a settings file that cannot be written must not break the GUI
             logger.warning("Could not save the viewer panel size: %s", exc)
+
+    def viewport_layout_pref(self) -> dict:
+        """Saved viewport layout (``viewer.ui.viewport``: ``layout``, ``single``)."""
+        try:
+            ui = load_viewer_config().get("ui", {})
+            pref = ui.get("viewport", {}) if isinstance(ui, dict) else {}
+        except Exception:
+            return {}
+        return dict(pref) if isinstance(pref, dict) else {}
+
+    def on_viewport_layout_change(self, pref: dict) -> None:
+        """Keep the viewport layout choice in the viewer settings."""
+        try:
+            cfg = load_viewer_config()
+            ui = cfg.get("ui")
+            if not isinstance(ui, dict):
+                ui = {}
+            ui["viewport"] = {k: v for k, v in dict(pref).items() if v is not None}
+            cfg["ui"] = ui
+            save_viewer_config(cfg)
+        except Exception as exc:
+            logger.warning("Could not save the viewport layout: %s", exc)
 
     def output_preview(self, entries: list) -> str:
         """File name the Config > Output layout entries give for the selected scan ("" without a scan)."""
@@ -2396,18 +2421,20 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin):
             self._ul_cursor = None
         view_shape = ulc["shape"] if ulc is not None else (x, y, z)
         view_idx = ulc["cursor"] if ulc is not None else (xi, yi, zi)
-        self._view.set_viewer_ranges(
-            x=view_shape[0],
-            y=view_shape[1],
-            z=view_shape[2],
-            frames=frames,
-            slicepacks=slicepacks,
-            indices=view_idx,
-            frame=self.state.viewer.frame_index,
-            slicepack=self.state.viewer.slicepack_index,
-            extra_dims=extra_dims,
-            extra_indices=self.state.viewer.extra_indices,
-        )
+        capture = getattr(self, "_mosaic_capture", None)
+        if capture is None:  # a mosaic tile pass must not move the sliders
+            self._view.set_viewer_ranges(
+                x=view_shape[0],
+                y=view_shape[1],
+                z=view_shape[2],
+                frames=frames,
+                slicepacks=slicepacks,
+                indices=view_idx,
+                frame=self.state.viewer.frame_index,
+                slicepack=self.state.viewer.slicepack_index,
+                extra_dims=extra_dims,
+                extra_indices=self.state.viewer.extra_indices,
+            )
         if data.ndim == 4 and data.shape[3] == 3 and rgb_on:
             img_zy = data[xi, :, :, :]              # (y, z, 3)
             img_xy = data[:, :, zi, :].transpose(1, 0, 2)  # (y, x, 3)
@@ -2499,6 +2526,11 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin):
             self._view.set_viewer_crosshair_style(self.viewer_crosshair_style())
         if hasattr(self._view, "set_viewer_smooth"):  # the base scan's interpolation (underlay: sampled in the grid)
             self._view.set_viewer_smooth(bool(ulc is None and self.state.viewer.style.smooth))
+        if capture is not None:  # a mosaic tile pass: hand the planes over, draw nothing
+            capture.update(views=views, res=view_res, crosshair=crosshair, layers=layer_views,
+                           window=ulc["window"] if ulc is not None else window)
+            return
+        self._push_3d()
         self._view.set_viewer_views(
             views,
             indices=view_idx,
@@ -4706,6 +4738,47 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin):
             st.extra_indices.extend([0] * (index + 1 - len(st.extra_indices)))
         st.extra_indices[index] = int(value)
         self._render_viewer_views()
+
+    def viewer_mosaic_tiles(self, orientation_axis: str, indices) -> list:
+        """Planes for the mosaic tiles: one slice per index along ``orientation_axis`` ('x', 'y' or 'z').
+
+        Runs the normal slice rendering once per tile slice (so layers, colormaps and opacity match the
+        slice views) with the cursor moved to that slice, captures the plane, and restores the cursor.
+        Returns dicts ``index, base, res, crosshair, window, layers`` (the plane of that axis).
+        """
+        plane = {"z": "xy", "y": "xz", "x": "zy"}.get(orientation_axis)
+        if plane is None or self._viewer_volume is None:
+            return []
+        st = self.state.viewer
+        saved = (st.x_index, st.y_index, st.z_index, self._ul_cursor, self._ul_cursor_key)
+        out: list = []
+        try:
+            for index in indices:
+                if self._ul_active():
+                    vc = list(self._ul_cursor)
+                    vc["xyz".index(orientation_axis)] = int(index)
+                    self._ul_set_cursor(vc)
+                else:
+                    setattr(st, f"{orientation_axis}_index", int(index))
+                self._mosaic_capture = {}
+                try:
+                    self._render_viewer_views()
+                    got = dict(self._mosaic_capture)
+                finally:
+                    self._mosaic_capture = None
+                if "views" not in got or plane not in got["views"]:
+                    continue
+                out.append({
+                    "index": int(index),
+                    "base": got["views"][plane],
+                    "res": got["res"].get(plane, (1.0, 1.0)),
+                    "crosshair": got["crosshair"].get(plane),
+                    "window": got["window"],
+                    "layers": (got["layers"] or {}).get(plane),
+                })
+        finally:
+            st.x_index, st.y_index, st.z_index, self._ul_cursor, self._ul_cursor_key = saved
+        return out
 
     def on_viewer_jump(self, x: int, y: int, z: int) -> None:
         st = self.state.viewer

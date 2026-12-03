@@ -40,13 +40,14 @@ logger = logging.getLogger("brkraw.viewer")
 UNDOCUMENTED = "Not documented"
 OTHER_SECTION = "Other"
 SECTIONS: List[str] = [
-    "General", "Output", "Viewer > Display", "Viewer > Scan list", "Viewer > Cache", "Registry", "Packages",
+    "General", "Output", "Viewer > Display", "Viewer > 3D view", "Viewer > Scan list", "Viewer > Cache", "Registry", "Packages",
 ]
 # Longest matching prefix decides the section of a key with no definition.
 SECTION_PREFIXES: Dict[str, str] = {
     "editor": "General", "logging": "General", "cache": "General", "config_version": "General",
     "output": "Output",
     "viewer.display": "Viewer > Display", "viewer.worker": "Viewer > Display",
+    "viewer.view3d": "Viewer > 3D view",
     "viewer.scan_list": "Viewer > Scan list",
     "viewer.cache": "Viewer > Cache",
     "viewer.registry": "Registry", "registry": "Registry",
@@ -86,6 +87,9 @@ def builtin_fields() -> List[Field]:
         _f("output.slicepack_suffix", "str", "Output", "Suffix for slice packs; {index} is the pack number."),
         _f("output.float_decimals", "int", "Output", "Decimals of floats in sidecars.", range=(0, 12)),
         _f("viewer.worker.popup", "bool", "Viewer > Display", "Show the worker log window when a background task starts."),
+        _f("viewer.view3d.step", "float", "Viewer > 3D view", "Ray step of the 3D view in voxels (smaller is finer and slower).", range=(0.25, 8), default=1.0),
+        _f("viewer.view3d.ambient", "float", "Viewer > 3D view", "Ambient light share of the shaded 3D surfaces (0 to 1).", range=(0, 1), default=0.35),
+        _f("viewer.view3d.background", "choice", "Viewer > 3D view", "Background colour of the 3D view.", choices=["black", "gray", "white"], default="black"),
         _f("viewer.cache.enabled", "bool", "Viewer > Cache", "Cache loaded scan data in memory to speed up space/pose changes."),
         _f("viewer.cache.max_items", "int", "Viewer > Cache", "Maximum scan/reco entries kept (LRU; 0 disables caching).", range=(0, 1000)),
         _f("viewer.cache.memory_limit_mb", "str", "Viewer > Cache", "Ask before a load larger than this (MB; \"auto\" = 16 % of memory; 0 = never ask)."),

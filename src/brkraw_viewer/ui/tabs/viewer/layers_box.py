@@ -18,6 +18,9 @@ from typing import Callable, Optional
 from brkraw_viewer.core.colormaps import ALL_CMAPS, LABELS_CMAP, label_colour_table, lut as colormap_lut
 
 from brkraw_viewer.core.window import WINDOW_PRESETS
+from brkraw_viewer.core import render3d as r3d
+from brkraw_viewer.ui.components.label_checklist import LabelChecklist
+from brkraw_viewer.ui.components.opacity_curve import OpacityCurve
 from brkraw_viewer.ui.components.popup import place_popup
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.ui.components.tooltip import Tooltip
@@ -272,6 +275,21 @@ class LayersBox(ttk.LabelFrame):
         self._typed: tuple = ("", "")
         self._hist_key: Optional[int] = None
 
+        # Opacity curve of the Composite 3D mode: under the Range histogram, only for that mode.
+        self.curve_frame = ttk.Frame(self.range_frame)
+        self.curve_frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self.curve_frame.columnconfigure(0, weight=1)
+        ttk.Label(self.curve_frame, text="3D opacity").grid(row=0, column=0, sticky="w")
+        self.tf_preset_var = tk.StringVar(master=self, value="Linear")
+        self.tf_preset_combo = ttk.Combobox(self.curve_frame, textvariable=self.tf_preset_var,
+                                            values=tuple(r3d.TF_PRESETS), state="readonly", width=16)
+        self.tf_preset_combo.grid(row=0, column=1, sticky="e")
+        self.tf_preset_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_tf_preset())
+        self.curve = OpacityCurve(self.curve_frame, on_change=self._on_curve_change)
+        self.curve.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        Tooltip(self.curve, "opacity of the value bands in the Composite 3D view: drag a point, double-click to add one, right-click to remove one")
+        self.curve_frame.grid_remove()
+
         # Opacity of the selected non-base layer (any kind), in the same Control section.
         opacity = ttk.Frame(style_parent)
         opacity.grid(row=2, column=0, sticky="ew", pady=(3, 0))
@@ -294,6 +312,25 @@ class LayersBox(ttk.LabelFrame):
         self._opacity_syncing = False
         self._opacity_job = None
         self._opacity_pending: Optional[tuple] = None
+
+        # One row under Opacity: how the selected layer is drawn in the 3D pane.
+        self.row3d = ttk.Frame(style_parent)
+        self.row3d.grid(row=3, column=0, sticky="ew", pady=(3, 0))
+        self.row3d.columnconfigure(1, weight=1)
+        ttk.Label(self.row3d, text="3D").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.mode3d_var = tk.StringVar(master=self, value=r3d.OFF)
+        self.mode3d_combo = ttk.Combobox(self.row3d, textvariable=self.mode3d_var, values=(r3d.OFF,),
+                                         state="disabled", width=12)
+        self.mode3d_combo.grid(row=0, column=1, sticky="w")
+        self.mode3d_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_mode3d())
+        self.glass_var = tk.BooleanVar(master=self, value=False)
+        self.glass_check = ttk.Checkbutton(self.row3d, text="Glass", variable=self.glass_var, command=self._on_glass)
+        self.glass_check.grid(row=0, column=2, padx=(6, 0))
+        self.labels_button = ttk.Button(self.row3d, text="Labels...", width=9, command=self.open_labels)
+        self.labels_button.grid(row=0, column=3, padx=(6, 0))
+        Tooltip(self.mode3d_combo, "draw this layer in the 3D pane")
+        self._labels_win: Optional[LabelChecklist] = None
+        self.row3d.grid_remove()
 
         self.refresh()
 
@@ -384,7 +421,8 @@ class LayersBox(ttk.LabelFrame):
 
     @staticmethod
     def _display_name(row: dict) -> str:
-        return f"{row['name']} (base)" if row["base"] else str(row["name"])
+        name = f"{row['name']} (base)" if row["base"] else str(row["name"])
+        return f"{name} [3D]" if row.get("in3d") else name  # the cube mark: this layer is drawn in 3D
 
     def _row(self, layer_id: Optional[str]) -> Optional[dict]:
         for row in self._rows:
@@ -426,6 +464,92 @@ class LayersBox(ttk.LabelFrame):
         self._refresh_buttons()
         self._refresh_style()
         self._refresh_underlay()
+        self._refresh_3d()
+
+    # ----- 3D options -----
+
+    def _refresh_3d(self) -> None:
+        row = self._row(self._selected)
+        choices = tuple(row.get("choices3d", ())) if row is not None else ()
+        if row is None or not choices:
+            self.row3d.grid_remove()
+            self.curve_frame.grid_remove()
+            return
+        mode = row.get("mode3d", r3d.OFF)
+        self.row3d.grid()
+        self.mode3d_combo.configure(state="readonly", values=choices)
+        self.mode3d_var.set(mode)
+        surface = mode in ("Surface", "Surfaces")
+        if surface:
+            self.glass_check.grid()
+            self.glass_var.set(bool(row.get("glass3d")))
+        else:
+            self.glass_check.grid_remove()
+        if mode == "Surfaces":
+            self.labels_button.grid()
+        else:
+            self.labels_button.grid_remove()
+        if mode == "Composite":
+            self.curve_frame.grid()
+            self.curve.set_points(row.get("tf3d") or r3d.TF_PRESETS["Linear"])
+            for name, pts in r3d.TF_PRESETS.items():
+                if tuple(tuple(p) for p in pts) == tuple(tuple(p) for p in self.curve.points):
+                    self.tf_preset_var.set(name)
+                    break
+        else:
+            self.curve_frame.grid_remove()
+
+    def _set_3d(self, **fields) -> None:
+        row = self._row(self._selected)
+        if row is None:
+            return
+        try:
+            self._call("on_viewer_layer_3d", row["id"], **fields)
+        except ValueError as exc:
+            self.error_var.set(str(exc))
+            return
+        self._after_change()
+
+    def _on_mode3d(self) -> None:
+        self._set_3d(mode=self.mode3d_var.get())
+
+    def _on_glass(self) -> None:
+        self._set_3d(glass=bool(self.glass_var.get()))
+
+    def _on_curve_change(self, points) -> None:
+        self._set_3d(tf=[tuple(p) for p in points])
+
+    def _on_tf_preset(self) -> None:
+        name = self.tf_preset_var.get()
+        if name in r3d.TF_PRESETS:
+            self._set_3d(tf=[tuple(p) for p in r3d.TF_PRESETS[name]])
+
+    def open_labels(self) -> Optional[LabelChecklist]:
+        """The "Labels..." checklist of the selected atlas layer (All / None / search)."""
+        row = self._row(self._selected)
+        getter = getattr(self._callbacks, "viewer_3d_label_choices", None)
+        if row is None or not callable(getter):
+            return None
+        if self._labels_win is not None:
+            try:
+                self._labels_win.destroy()
+            except Exception:
+                pass
+        layer_id = row["id"]
+        self._labels_win = LabelChecklist(
+            self, getter(layer_id), row.get("labels3d"),
+            lambda sel, lid=layer_id: self._labels_changed(lid, sel), title=f"3D labels: {row['name']}",
+        )
+        return self._labels_win
+
+    def _labels_changed(self, layer_id: str, selected) -> None:
+        try:
+            self._call("on_viewer_layer_3d", layer_id, labels=selected)
+        except ValueError as exc:
+            self.error_var.set(str(exc))
+            return
+        if self._on_changed is not None:
+            self._on_changed()
 
     # ----- underlay -----
 

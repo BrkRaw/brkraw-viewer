@@ -70,6 +70,9 @@ class ViewerTab:
         )
         self.top.layers_box.refresh()  # layers may have been added, removed, reordered or restyled
 
+    def set_3d(self, provider, key=None) -> None:
+        self.right.set_3d(provider, key)
+
     def set_subject_enabled(self, enabled: bool) -> None:
         self.top.set_subject_enabled(enabled)
 
