@@ -328,9 +328,12 @@ def test_reset_button_still_calls_the_subject_reset(gui, monkeypatch):
 def test_each_section_stays_within_default_width_with_larger_fonts(gui):
     import tkinter.font as tkfont
 
+    families = set(tkfont.families())
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
         font = tkfont.nametofont(name)
         font.configure(size=abs(int(font.cget("size"))) + 3)
+        if "DejaVu Sans" in families:
+            font.configure(family="DejaVu Sans")
     panel = _panel(gui)
     _expand_all(gui, panel)
     _settle(gui)

@@ -138,7 +138,7 @@ class ViewerTopPanel(ttk.Frame):
         space_radio_frame.grid(row=0, column=1, sticky="ew")
         self._space_var = tk.StringVar(master=self, value="scanner")
         self._space_radios: dict = {}
-        for label, value in (("raw", "raw"), ("scanner", "scanner"), ("subject_ras", "subject_ras")):
+        for idx, (label, value) in enumerate((("raw", "raw"), ("scanner", "scanner"), ("subject_ras", "subject_ras"))):
             radio = ttk.Radiobutton(
                 space_radio_frame,
                 text=label,
@@ -146,7 +146,11 @@ class ViewerTopPanel(ttk.Frame):
                 command=lambda v=value: self._on_space(callbacks, v),
                 variable=self._space_var,
             )
-            radio.pack(side=tk.LEFT, padx=(0, 6))
+            # Two rows keep the section within the default width with wide fonts.
+            if idx < 2:
+                radio.grid(row=0, column=idx, sticky="w", padx=(0, 4))
+            else:
+                radio.grid(row=1, column=0, columnspan=2, sticky="w")
             self._space_radios[value] = radio
         self.space_lock_tip = ""
 
@@ -199,13 +203,13 @@ class ViewerTopPanel(ttk.Frame):
             text="X",
             variable=self._flip_x_var,
             command=lambda: self._on_flip(callbacks, "x"),
-        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        ).grid(row=0, column=0, sticky="w", padx=(0, 2))
         ttk.Checkbutton(
             flip_row,
             text="Y",
             variable=self._flip_y_var,
             command=lambda: self._on_flip(callbacks, "y"),
-        ).grid(row=0, column=1, sticky="w", padx=(0, 6))
+        ).grid(row=0, column=1, sticky="w", padx=(0, 2))
         ttk.Checkbutton(
             flip_row,
             text="Z",
@@ -220,7 +224,7 @@ class ViewerTopPanel(ttk.Frame):
             command=lambda: self._on_subject_reset(callbacks),
         )
         flip_row.columnconfigure(3, weight=1)
-        self._reset_button.grid(row=0, column=4, sticky="e", padx=(COL_GAP, 0))
+        self._reset_button.grid(row=0, column=4, sticky="e", padx=(2, 0))
 
         self.segment_box = SegmentToolBox(sec_segment.body, callbacks=callbacks)
         self.segment_box.grid(row=0, column=0, sticky="nsew")
