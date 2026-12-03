@@ -323,3 +323,16 @@ def test_reset_button_still_calls_the_subject_reset(gui, monkeypatch):
     monkeypatch.setattr(gui.ctrl, "on_viewer_subject_reset", lambda: calls.append(1), raising=False)
     panel._reset_button.invoke()
     assert calls == [1]
+
+
+def test_each_section_stays_within_default_width_with_larger_fonts(gui):
+    import tkinter.font as tkfont
+
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+        font = tkfont.nametofont(name)
+        font.configure(size=abs(int(font.cget("size"))) + 3)
+    panel = _panel(gui)
+    _expand_all(gui, panel)
+    _settle(gui)
+    for name, sec in panel.sections.items():
+        assert sec.body.winfo_reqwidth() <= panel.default_width(), name

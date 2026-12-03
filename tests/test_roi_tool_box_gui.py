@@ -333,6 +333,12 @@ def test_escape_and_crosshair_button_return_to_navigation(gui):
     assert box.mode == "crosshair" and gui.right._roi_drag.tool == "off"
 
 
+def _resolved_field(tree) -> str:
+    """The colour the empty hint must use: Treeview fieldbackground, else its background, else white."""
+    style = ttk.Style(tree)
+    return str(style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background") or "white")
+
+
 def test_roi_list_keeps_headings_and_hint_inside_body_when_empty(gui):
     box = gui.box
     gui.root.update()
@@ -342,8 +348,7 @@ def test_roi_list_keeps_headings_and_hint_inside_body_when_empty(gui):
     assert box.roi_rows() == [] and box.empty_label.winfo_ismapped()
     assert str(box.empty_label.cget("text")) == "No ROIs yet"
     assert box.empty_label.winfo_y() > box.tree.winfo_y() + 10  # under the headings, not over them
-    field = ttk.Style(box.tree).lookup("Treeview", "fieldbackground")
-    assert field and str(ttk.Style(box.tree).lookup(str(box.empty_label.cget("style")), "background")) == str(field)
+    assert _resolved_field(box.tree) == str(ttk.Style(box.tree).lookup(str(box.empty_label.cget("style")), "background"))
 
 
 def test_segment_box_keeps_rows_and_table_headings_without_data(gui):
@@ -359,5 +364,5 @@ def test_segment_box_keeps_rows_and_table_headings_without_data(gui):
         "Colour", "Index", "Name", "Voxels", "Show"]
     assert paint.table.winfo_ismapped() and paint.empty_label.winfo_ismapped()
     assert str(paint.add_button.cget("state")) == "disabled"
-    field = ttk.Style(paint.table).lookup("Treeview", "fieldbackground")
-    assert field and str(ttk.Style(paint.table).lookup(str(paint.empty_label.cget("style")), "background")) == str(field)
+    assert _resolved_field(paint.table) == str(
+        ttk.Style(paint.table).lookup(str(paint.empty_label.cget("style")), "background"))

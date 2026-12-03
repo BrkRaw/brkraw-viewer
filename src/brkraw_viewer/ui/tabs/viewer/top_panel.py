@@ -259,11 +259,11 @@ class ViewerTopPanel(ttk.Frame):
         self._ch_style = ttk.Combobox(
             checks_row, textvariable=self._ch_style_var, values=("solid", "dashed", "dotted"), width=7, state="readonly"
         )
-        self._ch_style.grid(row=0, column=3, padx=(0, 4))
+        self._ch_style.grid(row=1, column=0, columnspan=3, sticky="w", pady=(ROW_GAP, 0), padx=(0, 4))
         self._ch_gap = ttk.Checkbutton(
             checks_row, text="Gap", variable=self._ch_gap_var, command=lambda: self._on_crosshair_style(callbacks)
         )
-        self._ch_gap.grid(row=0, column=4)
+        self._ch_gap.grid(row=1, column=3, columnspan=2, sticky="w", pady=(ROW_GAP, 0))
         self._ch_width.bind("<<ComboboxSelected>>", lambda _e: self._on_crosshair_style(callbacks))
         self._ch_style.bind("<<ComboboxSelected>>", lambda _e: self._on_crosshair_style(callbacks))
         # RGB state indicator: shown for RGB candidates; the controller sets the state; clicking toggles the per-channel view.
@@ -273,7 +273,7 @@ class ViewerTopPanel(ttk.Frame):
             variable=self._rgb_var,
             command=lambda: self._on_rgb(callbacks),
         )
-        self._rgb_check.grid(row=1, column=0, columnspan=5, sticky="w", pady=(ROW_GAP, 0))
+        self._rgb_check.grid(row=2, column=0, columnspan=5, sticky="w", pady=(ROW_GAP, 0))
         self._rgb_check.grid_remove()
 
         ttk.Label(self.control_frame, text="Zoom").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))

@@ -205,7 +205,7 @@ class LayersBox(ttk.LabelFrame):
         ttk.Label(self.source_frame, text="Source").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.underlay_var = tk.StringVar(master=self, value="none")
         self.underlay_combo = ttk.Combobox(
-            self.source_frame, textvariable=self.underlay_var, values=("none",), state="readonly", width=24
+            self.source_frame, textvariable=self.underlay_var, values=("none",), state="readonly", width=16
         )
         self.underlay_combo.grid(row=0, column=1, sticky="ew")
         self.underlay_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_underlay_select())
