@@ -15,12 +15,12 @@ modality-specific panels.
 - Preview image volumes in three orthogonal views with orientation controls
 - Ask before loading a scan whose data is larger than a configurable size
 - Convert datasets to NIfTI with configurable naming/layout
+- Open NIfTI folders and files, and show them with scans as layers (see [NIfTI mode](user/viewer.md#nifti-mode))
+- Layers with per-layer colormap, range and opacity, an underlay, label painting and temporary ROIs
 - Optional extensions via `brkraw.viewer.hook` entry points (no core edits required)
 
-The viewer requires `brkraw` 0.6.1rc2 or newer (below 0.7). It shows one image volume at a
-time; layer composition, ROI statistics and label editing are planned and not
-available yet. See the [Viewer](user/viewer.md) page for the controls and known
-limitations.
+The viewer requires `brkraw` 0.6.1rc3 or newer (below 0.7). See the [Viewer](user/viewer.md)
+page for the controls and known limitations.
 
 ## Why these features exist
 
@@ -38,7 +38,7 @@ Extensions are delivered as viewer hooks discovered via the
 `brkraw.viewer.hook` entry point. Hooks add a panel to the Extensions tab without
 changing the Viewer host, and they coexist with converter hooks and
 CLI hooks so UI features can build on the same rule/spec system as brkraw.
-For converter hooks, the Convert tab and the Viewer tab's Hook box can render
+For converter hooks, the Convert tab and the Hook controls in the Viewer's top bar can render
 hook option forms when the hook exposes presets. BrkRaw splits hook args by
 function signature, so any remaining hook-only kwargs are the ones shown in the
 GUI. Example (minimal):

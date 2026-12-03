@@ -95,23 +95,18 @@ class Gui:
 
     def mode(self, mode):
         """"paint" / "erase": Drawing mode, pressing the left / right button; "off": Crosshair."""
-        seg = self.box.segment
         if mode == "off":
-            if seg.painting:
-                seg.paint_check.invoke()
+            self.box.all_tool_buttons["crosshair"].invoke()  # any non-paint tool turns painting off
         else:
-            if not seg.painting:
-                seg.paint_check.invoke()
-            self.btn = 1 if mode == "paint" else 3
+            self.box.all_tool_buttons["brush"].invoke()
+            self.btn = 1 if mode == "paint" else 3  # the right button erases
         self.root.update()
 
     def radio_state(self, mode):
-        return str(self.box.segment.paint_check.cget("state"))
+        return "normal" if self.ctrl.viewer_paint_state()["enabled"] else "disabled"  # a paint target exists
 
     def roi(self, text):
-        if not self.box.selection_var.get():  # Selection is a toggle: turn it on, never off
-            self.box.selection_check.invoke()
-        self.box._shape_radios[text.lower()].invoke()
+        self.box.all_tool_buttons[text.lower()].invoke()
         self.root.update()
 
     def xy_of(self, plane, row, col):
@@ -228,7 +223,7 @@ def gui(monkeypatch, tmp_path, gui_gate):
 
 
 def _new_layer(gui):
-    gui.button("New label layer").invoke()
+    gui.layers.build_add_menu().invoke(0)  # Add (+) menu > New label layer
     gui.root.update()
     lid = gui.ctrl._selected_layer_id
     assert lid is not None

@@ -16,9 +16,12 @@ from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
-from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, ROW_GAP, scaled, two_columns
+from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, ROW_GAP, empty_hint_style, scaled, two_columns
 
 PAINT_MODES = ("off", "paint", "erase")
+BRUSH_SHAPES = ("disc", "square")
+BRUSH_MAX = 99
+LASSO_MIN_DRAG = 2.0  # image pixels the pointer must travel for a press to be a free-hand drag
 
 
 def _hex(rgb: tuple[int, int, int]) -> str:
@@ -32,21 +35,72 @@ class PaintTool:
         self._callbacks = callbacks
         self._on_activate = on_activate
         self._drawing = False
+        self.tool = "brush"  # brush, eraser, fill or lasso while drawing is on
         self.color: Optional[tuple[int, int, int]] = None
         self.brush_var = tk.IntVar(master=master, value=3)
+        self.shape_var = tk.StringVar(master=master, value="disc")
+        self.three_d_var = tk.BooleanVar(master=master, value=False)
+        self.thr_var = tk.BooleanVar(master=master, value=False)
+        self.low_var = tk.StringVar(master=master, value="0")
+        self.high_var = tk.StringVar(master=master, value="1")
+        self.source_var = tk.StringVar(master=master, value="scan")
+        self._sources: list[tuple[str, str]] = [("base", "scan")]
+        self._lasso: dict = {"plane": None, "pts": [], "poly": False, "pressed": False, "dragged": False, "erase": False}
+        self._outline_sink: Optional[Callable[[Optional[str], list, bool], None]] = None
         self.frame = ttk.Frame(parent)
         two_columns(self.frame)
-        ttk.Label(self.frame, text="Brush").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
-        top = ttk.Frame(self.frame)
-        top.grid(row=0, column=1, sticky="ew")
-        top.columnconfigure(10, weight=1)
-        self._brush = ttk.Spinbox(top, from_=1, to=99, width=3, textvariable=self.brush_var)
-        self._brush.grid(row=0, column=0)
-        ttk.Label(top, text="Colour").grid(row=0, column=1, padx=(6, 2))
-        self.color_button = tk.Button(top, width=2, relief=tk.RAISED, command=self.choose_color, state="disabled")
-        self.color_button.grid(row=0, column=2)
-        self._undo_btn = icon_button(top, "undo", "Undo", self.undo)
+        # row 0: the tool buttons (the Segment tool box adds them) and Undo at the right end
+        self.tool_row = ttk.Frame(self.frame)
+        self.tool_row.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.tool_row.columnconfigure(10, weight=1)
+        self._undo_btn = icon_button(self.tool_row, "undo", "Undo", self.undo)
         self._undo_btn.grid(row=0, column=11, sticky="e")
+        # row 1: brush shape and the label colour
+        ttk.Label(self.frame, text="Brush").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
+        shape_row = ttk.Frame(self.frame)
+        shape_row.grid(row=1, column=1, sticky="ew", pady=(ROW_GAP, 0))
+        shape_row.columnconfigure(10, weight=1)
+        self._shape = ttk.Combobox(
+            shape_row, values=BRUSH_SHAPES, textvariable=self.shape_var, width=7, state="readonly"
+        )
+        self._shape.grid(row=0, column=0)
+        ttk.Label(shape_row, text="Colour").grid(row=0, column=1, padx=(6, 2))
+        self.color_button = tk.Button(shape_row, width=2, relief=tk.RAISED, command=self.choose_color, state="disabled")
+        self.color_button.grid(row=0, column=2)
+        # row 2: size slider and number entry (1..99)
+        ttk.Label(self.frame, text="Size").grid(row=2, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
+        size_row = ttk.Frame(self.frame)
+        size_row.grid(row=2, column=1, sticky="ew", pady=(ROW_GAP, 0))
+        size_row.columnconfigure(0, weight=1)
+        self._scale = ttk.Scale(size_row, from_=1, to=BRUSH_MAX, orient=tk.HORIZONTAL, command=self._on_scale)
+        self._scale.grid(row=0, column=0, sticky="ew", padx=(0, COL_GAP))
+        self._brush = ttk.Spinbox(size_row, from_=1, to=BRUSH_MAX, width=3, textvariable=self.brush_var)
+        self._brush.grid(row=0, column=1)
+        self.brush_var.trace_add("write", self._on_brush_var)
+        self._on_brush_var()
+        self._load_prefs()
+        for var in (self.brush_var, self.shape_var, self.three_d_var, self.thr_var, self.low_var, self.high_var):
+            var.trace_add("write", self._save_prefs)
+        # row 3: 3-D brush and threshold switches; row 4: threshold range, pick and source
+        opt_row = ttk.Frame(self.frame)
+        opt_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        self._three_d = ttk.Checkbutton(opt_row, text="3D brush", variable=self.three_d_var)
+        self._three_d.grid(row=0, column=0, sticky="w")
+        self._thr_check = ttk.Checkbutton(opt_row, text="Threshold", variable=self.thr_var)
+        self._thr_check.grid(row=0, column=1, sticky="w", padx=(COL_GAP, 0))
+        thr_row = ttk.Frame(self.frame)
+        thr_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        thr_row.columnconfigure(5, weight=1)
+        ttk.Label(thr_row, text="Low").grid(row=0, column=0, padx=(0, 2))
+        self._low = ttk.Entry(thr_row, width=7, textvariable=self.low_var)
+        self._low.grid(row=0, column=1)
+        ttk.Label(thr_row, text="High").grid(row=0, column=2, padx=(6, 2))
+        self._high = ttk.Entry(thr_row, width=7, textvariable=self.high_var)
+        self._high.grid(row=0, column=3)
+        self._pick = ttk.Button(thr_row, text="Pick", width=5, command=self.pick_threshold)
+        self._pick.grid(row=0, column=4, padx=(6, 0))
+        self._source = ttk.Combobox(thr_row, textvariable=self.source_var, width=10, state="readonly", values=("scan",))
+        self._source.grid(row=0, column=5, sticky="e", padx=(6, 0))
         # the button row of the section (Add Remove Rename, then Plot and Save label...) sits under the table
         self.bar = ttk.Frame(self.frame)
         self._save = icon_button(self.bar, "save", "Save label...", self.save)
@@ -65,18 +119,122 @@ class PaintTool:
     def active(self) -> bool:
         return self._drawing
 
-    def set_drawing(self, on: bool) -> None:
-        """Drawing on or off; turning it off ends any stroke."""
+    def set_drawing(self, on: bool, tool: Optional[str] = None) -> None:
+        """Drawing on or off (``tool``: brush, eraser or fill); turning it off ends any stroke."""
         on = bool(on)
         if self._drawing and not on:
             self.cancel()
         self._drawing = on
+        if tool in ("brush", "eraser", "fill", "lasso"):
+            self.tool = tool
+        if self.tool != "lasso" or not on:
+            self.cancel_lasso()
+
+    def prefs(self) -> dict:
+        return {"shape": self.brush_shape(), "size": self.brush_size(), "three_d": bool(self.three_d_var.get()),
+                "threshold": bool(self.thr_var.get()), "low": str(self.low_var.get()), "high": str(self.high_var.get())}
+
+    def _load_prefs(self) -> None:
+        getter = getattr(self._callbacks, "paint_prefs", None)
+        if not callable(getter):
+            return
+        try:
+            p = dict(getter() or {})
+        except Exception:
+            return
+        try:
+            if p.get("shape") in BRUSH_SHAPES:
+                self.shape_var.set(p["shape"])
+            if isinstance(p.get("size"), (int, float)) and not isinstance(p.get("size"), bool):
+                self.brush_var.set(min(BRUSH_MAX, max(1, int(p["size"]))))
+            if isinstance(p.get("three_d"), bool):
+                self.three_d_var.set(p["three_d"])
+            if isinstance(p.get("threshold"), bool):
+                self.thr_var.set(p["threshold"])
+            for key, var in (("low", self.low_var), ("high", self.high_var)):
+                if p.get(key) is not None:
+                    var.set(str(p[key]))
+        except (tk.TclError, ValueError):
+            pass
+
+    def _save_prefs(self, *_args) -> None:
+        handler = getattr(self._callbacks, "on_paint_prefs_change", None)
+        if callable(handler):
+            try:
+                handler(self.prefs())
+            except Exception:
+                pass
 
     def brush_size(self) -> int:
         try:
-            return max(1, int(self.brush_var.get()))
+            return min(BRUSH_MAX, max(1, int(self.brush_var.get())))
         except (tk.TclError, ValueError):
             return 1
+
+    def brush_shape(self) -> str:
+        shape = str(self.shape_var.get())
+        return shape if shape in BRUSH_SHAPES else "disc"
+
+    def adjust_brush(self, delta: int) -> int:
+        """Grow (delta > 0) or shrink the brush by ``delta`` within 1..99; returns the new size."""
+        size = min(BRUSH_MAX, max(1, self.brush_size() + int(delta)))
+        self.brush_var.set(size)
+        return size
+
+    def _on_scale(self, value: str) -> None:
+        size = min(BRUSH_MAX, max(1, int(round(float(value)))))
+        if size != self.brush_size():
+            self.brush_var.set(size)
+
+    def _on_brush_var(self, *_args) -> None:
+        try:
+            self._scale.set(self.brush_size())
+        except tk.TclError:
+            pass
+
+    def threshold(self) -> Optional[tuple]:
+        """``(low, high, source)`` when the threshold switch is on and the entries are numbers, else None."""
+        if not bool(self.thr_var.get()):
+            return None
+        try:
+            low, high = float(self.low_var.get()), float(self.high_var.get())
+        except (tk.TclError, ValueError):
+            return None
+        if not (low <= high):
+            return None
+        return (low, high, self.source_id())
+
+    def source_id(self) -> str:
+        name = str(self.source_var.get())
+        for sid, label in self._sources:
+            if label == name:
+                return sid
+        return "base"
+
+    def pick_threshold(self) -> None:
+        """Pick-from-crosshair: the source's value at the crosshair becomes both low and high (widen by hand)."""
+        handler = getattr(self._callbacks, "viewer_threshold_pick", None)
+        value = handler(self.source_id()) if callable(handler) else None
+        if value is None:
+            return
+        text = f"{value:.6g}"
+        low, high = None, None
+        try:
+            low, high = float(self.low_var.get()), float(self.high_var.get())
+        except (tk.TclError, ValueError):
+            pass
+        if low is None or high is None or not (low <= high) or not (low <= value <= high):
+            self.low_var.set(text)
+            self.high_var.set(text)
+        else:  # a value inside the range: it becomes the new lower bound if nearer to it, else the upper
+            if value - low <= high - value:
+                self.low_var.set(text)
+            else:
+                self.high_var.set(text)
+
+    def set_outline_sink(self, sink: Optional[Callable[[Optional[str], list, bool], None]]) -> None:
+        """``sink(plane, points, closed)`` draws the lasso outline; ``plane`` None clears it."""
+        self._outline_sink = sink
 
     def set_off(self) -> None:
         self.cancel()
@@ -92,7 +250,17 @@ class PaintTool:
             if self._on_activate is not None:
                 self._on_activate()
         self._refresh_table(enabled)
+        self._sources = list(state.get("sources") or [("base", "scan")])
+        self._source.configure(values=[name for _sid, name in self._sources])
+        if str(self.source_var.get()) not in [name for _sid, name in self._sources]:
+            self.source_var.set(self._sources[0][1])
+        edit = "normal" if enabled else "disabled"
+        for w in (self._three_d, self._thr_check, self._pick, self._low, self._high):
+            w.configure(state=edit)
+        self._source.configure(state="readonly" if enabled else "disabled")
         self._brush.configure(state="normal" if enabled else "disabled")
+        self._scale.configure(state="normal" if enabled else "disabled")
+        self._shape.configure(state="readonly" if enabled else "disabled")
         self._undo_btn.configure(state="normal" if state.get("can_undo") else "disabled")
         self._save.configure(state="normal" if state.get("can_save") else "disabled")
         self._import.configure(state="normal" if enabled else "disabled")
@@ -129,20 +297,112 @@ class PaintTool:
         handler = getattr(self._callbacks, "on_viewer_paint_press", None)
         if not self._drawing or not callable(handler):
             return False
-        return bool(handler(plane, row, col, "erase" if erase else "paint", self.brush_size()))
+        if self.tool == "lasso":
+            return self._lasso_press(plane, row, col, erase)
+        if self.tool == "fill":
+            mode = "fill_erase" if erase else "fill"
+        else:
+            mode = "erase" if (erase or self.tool == "eraser") else "paint"
+        three_d = bool(self.three_d_var.get()) and not mode.startswith("fill")
+        thr = self.threshold() if mode == "paint" else None
+        started = bool(handler(plane, row, col, mode, self.brush_size(), self.brush_shape(),
+                               three_d=three_d, threshold=thr))
+        if mode.startswith("fill"):
+            self._refresh_table(bool(self._rows))  # voxel counts changed
+            self.refresh_undo()
+        return started
+
+    def refresh_undo(self) -> None:
+        getter = getattr(self._callbacks, "viewer_paint_state", None)
+        state = getter() if callable(getter) else {}
+        self._undo_btn.configure(state="normal" if state.get("can_undo") else "disabled")
+
+    # ----- lasso / polygon -----
+
+    def lasso_points(self) -> list[tuple[float, float]]:
+        """The outline drawn so far (view image row, col)."""
+        return list(self._lasso["pts"])
+
+    @property
+    def polygon_open(self) -> bool:
+        return bool(self._lasso["poly"])
+
+    def _lasso_draw(self, closed: bool = False) -> None:
+        if self._outline_sink is not None:
+            lasso = self._lasso
+            self._outline_sink(lasso["plane"] if lasso["pts"] else None, list(lasso["pts"]), closed)
+
+    def _lasso_press(self, plane: str, row: float, col: float, erase: bool) -> bool:
+        lasso = self._lasso
+        if lasso["poly"] and lasso["plane"] == plane:
+            lasso["pts"].append((float(row), float(col)))  # click-by-click polygon: one more vertex
+            lasso["pressed"] = False
+            self._lasso_draw()
+            return False
+        lasso.update(plane=plane, pts=[(float(row), float(col))], poly=False, pressed=True, dragged=False, erase=bool(erase))
+        self._lasso_draw()
+        return True  # the pointer owns the stroke until release
+
+    def _lasso_move(self, plane: str, row: float, col: float) -> None:
+        lasso = self._lasso
+        if not lasso["pressed"] or lasso["plane"] != plane:
+            return
+        r0, c0 = lasso["pts"][0]
+        if not lasso["dragged"] and (abs(row - r0) >= LASSO_MIN_DRAG or abs(col - c0) >= LASSO_MIN_DRAG):
+            lasso["dragged"] = True
+        if lasso["dragged"]:
+            last = lasso["pts"][-1]
+            if (row, col) != last:
+                lasso["pts"].append((float(row), float(col)))
+            self._lasso_draw()
+
+    def _lasso_release(self) -> None:
+        lasso = self._lasso
+        if not lasso["pressed"]:
+            return
+        lasso["pressed"] = False
+        if lasso["dragged"]:
+            self.close_lasso()  # a free-hand drag closes on release
+        else:
+            lasso["poly"] = True  # a plain click starts a polygon; double-click closes it
+            self._lasso_draw()
+
+    def close_lasso(self) -> int:
+        """Close the outline in progress and fill its inside into the active index; returns voxels changed."""
+        lasso = self._lasso
+        pts, plane, erase = list(lasso["pts"]), lasso["plane"], bool(lasso["erase"])
+        self.cancel_lasso()
+        handler = getattr(self._callbacks, "on_viewer_paint_polygon", None)
+        if plane is None or len(pts) < 3 or not callable(handler):
+            return 0
+        n = int(handler(plane, pts, erase) or 0)
+        self._refresh_table(bool(self._rows))
+        self.refresh_undo()
+        return n
+
+    def cancel_lasso(self) -> None:
+        self._lasso.update(plane=None, pts=[], poly=False, pressed=False, dragged=False)
+        self._lasso_draw()
 
     def move(self, plane: str, row: float, col: float) -> None:
+        if self._drawing and self.tool == "lasso":
+            self._lasso_move(plane, row, col)
+            return
         handler = getattr(self._callbacks, "on_viewer_paint_move", None)
         if self._drawing and callable(handler):
             handler(plane, row, col)
 
     def release(self) -> None:
+        if self.tool == "lasso":
+            self._lasso_release()
+            return
         handler = getattr(self._callbacks, "on_viewer_paint_release", None)
         if callable(handler):
             handler()
         self._refresh_table(bool(self._rows))  # voxel counts changed
 
     def cancel(self) -> None:
+        self.cancel_lasso()
         handler = getattr(self._callbacks, "on_viewer_paint_cancel", None)
         if callable(handler):
             handler()
@@ -198,7 +458,7 @@ class PaintTool:
         self._swatches: list[tk.PhotoImage] = []
         self._quiet = False
         box = ttk.Frame(self.frame)
-        box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        box.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         box.columnconfigure(0, weight=1)
         cols = ("index", "name", "voxels", "visible")
         self.table = ttk.Treeview(box, columns=cols, show="tree headings", height=5, selectmode="browse")
@@ -213,12 +473,12 @@ class PaintTool:
                 anchor="w" if col == "name" else "e", stretch=(col == "name"),
             )
         self.table.grid(row=0, column=0, sticky="ew")
-        self.empty_label = ttk.Label(box, text="No label indices", anchor="center", foreground="gray50")
+        self.empty_label = ttk.Label(box, text="No label indices", anchor="center", style=empty_hint_style(self.table))
         self.empty_label.grid(row=0, column=0, sticky="nsew", pady=(24, 0))  # inside the empty list, under the headings
         self.table.bind("<ButtonRelease-1>", self._on_table_click)
         self.table.bind("<Double-Button-1>", self._on_table_double)
         self.table.bind("<<TreeviewSelect>>", self._on_table_select)
-        self.bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        self.bar.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self.add_button = icon_button(self.bar, "plus", "Add", self.add_index)
         self.remove_button = icon_button(self.bar, "minus", "Remove", self.remove_index)
         self.rename_button = icon_button(self.bar, "rename", "Rename", self.rename_index)

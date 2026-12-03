@@ -1,167 +1,530 @@
 from __future__ import annotations
 
+import re
 import tkinter as tk
 from tkinter import ttk
-from typing import Callable
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from .status_panel import StatusPanel
+
+# Column key -> (heading, default width, anchor). The ID lives in the tree column (#0) so that recos can
+# fold under their scan.
+COLUMNS: dict[str, tuple[str, int, str]] = {
+    "protocol": ("Protocol", 110, "w"),
+    "method": ("Method", 80, "w"),
+    "reco": ("Reco", 34, "w"),
+    "frames": ("Frames", 56, "e"),
+    "matrix": ("Matrix", 90, "w"),
+    "tr": ("TR", 64, "e"),
+    "time": ("Acq. time", 120, "w"),
+}
+DEFAULT_COLUMNS = ("protocol", "method")
+TOGGLE_COLUMNS = ("reco", "frames", "matrix", "tr", "time")
+ID_WIDTH = 52
+NO_RECO_TIP = "No reconstructed data"
+
+
+def _sid_of(iid: str) -> int:
+    """Scan id of a scan row (``s2``) or of one of its placeholder rows (``s2p0``)."""
+    return int(iid[1:].split("p")[0])
+
+
+def _scan_iid(sid: int) -> str:
+    return f"s{int(sid)}"
+
+
+class _RowTip:
+    """Hover tooltip for one tree cell (the full method name)."""
+
+    def __init__(self, tree: ttk.Treeview, text_at: Callable[[int, int], str], delay_ms: int = 500) -> None:
+        self.tree = tree
+        self.text_at = text_at
+        self.delay = delay_ms
+        self._after: Optional[str] = None
+        self._tip: Optional[tk.Toplevel] = None
+        self._key: Any = None
+        tree.bind("<Motion>", self._motion, add="+")
+        tree.bind("<Leave>", self._hide, add="+")
+        tree.bind("<ButtonPress>", self._hide, add="+")
+
+    def _motion(self, event: Any) -> None:
+        text = self.text_at(event.x, event.y)
+        key = (self.tree.identify_row(event.y), text)
+        if key == self._key:
+            return
+        self._hide()
+        self._key = key
+        if text:
+            self._after = self.tree.after(self.delay, lambda: self._show(text, event.x_root, event.y_root))
+
+    def _show(self, text: str, x: int, y: int) -> None:
+        self._after = None
+        try:
+            tip = tk.Toplevel(self.tree)
+            tip.wm_overrideredirect(True)
+            tip.wm_geometry(f"+{x + 12}+{y + 14}")
+            tk.Label(tip, text=text, background="#ffffe0", relief="solid", borderwidth=1, padx=4).pack()
+            self._tip = tip
+        except tk.TclError:
+            self._tip = None
+
+    def _hide(self, _event: object = None) -> None:
+        if self._after is not None:
+            try:
+                self.tree.after_cancel(self._after)
+            except tk.TclError:
+                pass
+            self._after = None
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
+        self._key = None
 
 
 class Sidebar(ttk.Frame):
-    """Sidebar widget that lists scans and recos and emits selection callbacks."""
+    """Scan tree (recos as child rows) with optional columns, and the Status panel below it."""
+
     def __init__(
         self,
         master: tk.Misc,
         *,
         on_select_scan: Callable[[int], None],
         on_select_reco: Callable[[int], None],
+        get_prefs: Optional[Callable[[], Mapping[str, Any]]] = None,
+        on_prefs_change: Optional[Callable[[dict], None]] = None,
+        on_use_underlay: Optional[Callable[[int, int], None]] = None,
     ) -> None:
-        """Build the sidebar UI and wire selection callbacks."""
         super().__init__(master, padding=(0, 0, 8, 0))
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)  # expand scan list area
-        self.rowconfigure(4, weight=1)  # expand reco list area
+        self.rowconfigure(0, weight=1)
 
-        self._on_select_scan = on_select_scan  # scan selection callback
-        self._on_select_reco = on_select_reco  # reco selection callback
-        self._scan_ids: list[int] = []  # listbox index -> scan id
-        self._reco_ids: list[int] = []  # listbox index -> reco id
+        self._on_select_scan = on_select_scan
+        self._on_select_reco = on_select_reco
+        self._on_prefs_change = on_prefs_change
+        self._on_use_underlay = on_use_underlay
+        self._scan_ids: list[int] = []
+        self._disabled: set[int] = set()
+        self._recos: dict[int, list[tuple[int, str]]] = {}
+        self._method_full: dict[str, str] = {}
+        self._current_scan: Optional[int] = None
+        self._current_reco: Optional[int] = None
+        self._block: Optional[tk.Frame] = None
+        self._block_sid: Optional[int] = None
+        self._yfirst = "0.0"
+        self._block_tree: Optional[ttk.Treeview] = None
+        self._known_sel: tuple[str, ...] = ()
+        prefs: Mapping[str, Any] = {}
+        if callable(get_prefs):
+            try:
+                prefs = dict(get_prefs() or {})
+            except Exception:
+                prefs = {}
+        cols = [c for c in prefs.get("columns", []) if c in TOGGLE_COLUMNS] if isinstance(prefs.get("columns"), list) else []
+        if prefs.get("reco") is not False:  # the Reco column is on by default
+            cols.append("reco")
+        self._shown_optional: list[str] = [c for c in TOGGLE_COLUMNS if c in cols]
+        widths = prefs.get("widths", {})
+        self._widths: dict[str, int] = {}
+        if isinstance(widths, dict):
+            for k, v in widths.items():
+                if (k in COLUMNS or k == "id") and isinstance(v, (int, float)) and int(v) > 10:
+                    self._widths[str(k)] = int(v)
 
-        self._scan_label_var = tk.StringVar(master=self, value="Scans (0)")  # scan count label
-        self._reco_label_var = tk.StringVar(master=self, value="Recos (0)")  # reco count label
-        self._scan_selected_var = tk.StringVar(master=self, value="Selected: -")  # scan selection text
-        self._reco_selected_var = tk.StringVar(master=self, value="Selected: -")  # reco selection text
-
-        def _auto_scrollbar(sb: ttk.Scrollbar) -> Callable[[float, float], None]:
-            def _handler(first: float, last: float) -> None:
-                try:
-                    sb.set(first, last)
-                    if float(first) <= 0.0 and float(last) >= 1.0:
-                        sb.grid_remove()
-                    else:
-                        sb.grid()
-                except Exception:
-                    pass
-            return _handler
-
-        # Scan listbox (top)
-        ttk.Label(self, textvariable=self._scan_label_var).grid(row=0, column=0, sticky="w", pady=(0, 4))  # top label
-        scans_box = ttk.Frame(self)
-        scans_box.grid(row=1, column=0, sticky="nsew")
-        scans_box.columnconfigure(0, weight=1)  # allow listbox to expand
-        scans_box.rowconfigure(0, weight=1)
-        scans_box.rowconfigure(1, weight=0)
-
-        self._scan_listbox = tk.Listbox(scans_box, width=20, height=18, exportselection=False)  # scan list
-        self._scan_listbox.grid(row=0, column=0, sticky="nsew")
-        self._scan_listbox.bind("<<ListboxSelect>>", self._handle_scan_select)
-
-        scan_scroll_y = ttk.Scrollbar(scans_box, orient="vertical", command=self._scan_listbox.yview)
-        scan_scroll_y.grid(row=0, column=1, sticky="ns")
-        scan_scroll_x = ttk.Scrollbar(scans_box, orient="horizontal", command=self._scan_listbox.xview)
-        scan_scroll_x.grid(row=1, column=0, sticky="ew")
-        self._scan_listbox.configure(
-            yscrollcommand=_auto_scrollbar(scan_scroll_y),
-            xscrollcommand=_auto_scrollbar(scan_scroll_x),
+        box = ttk.Frame(self)
+        box.grid(row=0, column=0, sticky="nsew")
+        box.columnconfigure(0, weight=1)
+        box.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(
+            box, columns=tuple(COLUMNS), show="tree headings", selectmode="browse", height=14
         )
-
-        ttk.Label(self, textvariable=self._scan_selected_var).grid(row=2, column=0, sticky="w", pady=(4, 8))  # selection text
-        
-        # Reco listbox (bottom)
-        ttk.Label(self, textvariable=self._reco_label_var).grid(row=3, column=0, sticky="w", pady=(0, 4))  # middle label
-        recos_box = ttk.Frame(self)
-        recos_box.grid(row=4, column=0, sticky="nsew")
-        recos_box.columnconfigure(0, weight=1)  # allow listbox to expand
-        recos_box.rowconfigure(0, weight=1)
-        recos_box.rowconfigure(1, weight=0)
-
-        self._reco_listbox = tk.Listbox(recos_box, width=20, height=8, exportselection=False)  # reco list
-        self._reco_listbox.grid(row=0, column=0, sticky="nsew")
-        self._reco_listbox.bind("<<ListboxSelect>>", self._handle_reco_select)
-
-        reco_scroll_y = ttk.Scrollbar(recos_box, orient="vertical", command=self._reco_listbox.yview)
-        reco_scroll_y.grid(row=0, column=1, sticky="ns")
-        reco_scroll_x = ttk.Scrollbar(recos_box, orient="horizontal", command=self._reco_listbox.xview)
-        reco_scroll_x.grid(row=1, column=0, sticky="ew")
-        self._reco_listbox.configure(
-            yscrollcommand=_auto_scrollbar(reco_scroll_y),
-            xscrollcommand=_auto_scrollbar(reco_scroll_x),
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        self._sb_y = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self._sb_y.grid(row=0, column=1, sticky="ns")
+        self._sb_x = ttk.Scrollbar(box, orient="horizontal", command=self.tree.xview)
+        self._sb_x.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(
+            yscrollcommand=self._yscroll, xscrollcommand=self._auto(self._sb_x)
         )
+        self.tree.heading("#0", text="ID", anchor="center")
+        self.tree.column("#0", width=self._widths.get("id", ID_WIDTH), minwidth=36, anchor="e", stretch=False)
+        for key, (title, width, anchor) in COLUMNS.items():
+            self.tree.heading(key, text=title, anchor=anchor)
+            self.tree.column(key, width=self._widths.get(key, width), minwidth=30, anchor=anchor, stretch=False)
+        self._apply_columns()
 
-        ttk.Label(self, textvariable=self._reco_selected_var).grid(row=5, column=0, sticky="w", pady=(4, 0))  # selection text
+        self.tree.bind("<<TreeviewSelect>>", self._handle_select)
+        self.tree.bind("<Button-3>", self._on_right_click)
+        self.tree.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.tree.bind("<<TreeviewOpen>>", self._on_tree_open, add="+")
+        self.tree.bind("<<TreeviewClose>>", self.hide_reco_block, add="+")
+        self.tree.bind("<Escape>", self.hide_reco_block, add="+")
+        self.winfo_toplevel().bind("<Escape>", self.hide_reco_block, add="+")
+        self.tree.bind("<MouseWheel>", self.hide_reco_block, add="+")
+        self.tree.bind("<Button-4>", self.hide_reco_block, add="+")
+        self.tree.bind("<Button-5>", self.hide_reco_block, add="+")
+        self.tree.bind("<Configure>", self.hide_reco_block, add="+")
+        self._col_vars: dict[str, tk.BooleanVar] = {}
+        self._menu = tk.Menu(self, tearoff=False)
+        for key in TOGGLE_COLUMNS:
+            var = tk.BooleanVar(master=self, value=key in self._shown_optional)
+            self._col_vars[key] = var
+            self._menu.add_checkbutton(
+                label=COLUMNS[key][0], variable=var, command=lambda k=key: self.set_column_shown(k, self._col_vars[k].get())
+            )
+        self._row_menu = tk.Menu(self, tearoff=False)
+        self._row_menu.add_command(label="Use as underlay", command=self._use_underlay)
+        self._row_target: tuple[Optional[int], Optional[int]] = (None, None)
+        self.tree.tag_configure("disabled", foreground="#9a9a9a")
+        self._tip = _RowTip(self.tree, self.tooltip_at)
 
-    def set_scan_list(self, scan_ids: list[tuple[int, str]] | list[int]) -> None:
-        """Replace the scan list with IDs or (id, label) pairs and reset selection."""
-        self._scan_listbox.delete(0, "end")
+        self.status_panel = StatusPanel(self)
+        self.status_panel.grid(row=1, column=0, sticky="ew")
+
+    # -- helpers
+    @staticmethod
+    def _auto(sb: ttk.Scrollbar) -> Callable[[str, str], None]:
+        def _handler(first: str, last: str) -> None:
+            try:
+                sb.set(first, last)
+                if float(first) <= 0.0 and float(last) >= 1.0:
+                    sb.grid_remove()
+                else:
+                    sb.grid()
+            except Exception:
+                pass
+        return _handler
+
+    def _yscroll(self, first: str, last: str) -> None:
+        self._auto(self._sb_y)(first, last)
+        if first != self._yfirst:  # a real scroll, not a repeated report
+            self._yfirst = first
+            self.hide_reco_block()
+
+    def _apply_columns(self) -> None:
+        self.hide_reco_block()
+        self.tree.configure(displaycolumns=list(DEFAULT_COLUMNS) + list(self._shown_optional))
+
+    def shown_columns(self) -> list[str]:
+        """Column keys now displayed after the ID column."""
+        return list(DEFAULT_COLUMNS) + list(self._shown_optional)
+
+    def set_column_shown(self, key: str, shown: bool) -> None:
+        if key not in TOGGLE_COLUMNS:
+            return
+        if shown and key not in self._shown_optional:
+            self._shown_optional.append(key)
+        elif not shown and key in self._shown_optional:
+            self._shown_optional.remove(key)
+        self._shown_optional = [c for c in TOGGLE_COLUMNS if c in self._shown_optional]
+        if key in self._col_vars:
+            self._col_vars[key].set(key in self._shown_optional)
+        self._apply_columns()
+        self._save_prefs()
+
+    def column_widths(self) -> dict[str, int]:
+        out = {"id": int(self.tree.column("#0", "width"))}
+        for key in COLUMNS:
+            out[key] = int(self.tree.column(key, "width"))
+        return out
+
+    def prefs(self) -> dict:
+        return {
+            "columns": [c for c in self._shown_optional if c != "reco"],
+            "reco": "reco" in self._shown_optional,
+            "widths": self.column_widths(),
+        }
+
+    def _save_prefs(self) -> None:
+        if callable(self._on_prefs_change):
+            try:
+                self._on_prefs_change(self.prefs())
+            except Exception:
+                pass
+
+    def row_ids(self, iid: str) -> tuple[Optional[int], Optional[int]]:
+        """(scan id, reco id) of a tree row; a scan row gives its first reco."""
+        if re.fullmatch(r"s\d+r\d+", str(iid)):
+            return self.block_row_ids(iid)
+        if not iid or not self.tree.exists(iid):
+            return (None, None)
+        sid = _sid_of(iid)
+        if sid in self._disabled:
+            return (None, None)
+        recos = self._recos.get(sid, [])
+        return (sid, recos[0][0] if recos else 1)
+
+    def block_row_ids(self, iid: str) -> tuple[Optional[int], Optional[int]]:
+        """(scan id, reco id) of a reco block row (iid ``s<scan>r<reco>``)."""
+        m = re.fullmatch(r"s(\d+)r(\d+)", str(iid))
+        return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+    def _use_underlay(self) -> None:
+        sid, rid = self._row_target
+        if sid is not None and callable(self._on_use_underlay):
+            self._on_use_underlay(int(sid), int(rid if rid is not None else 1))
+
+    def _on_right_click(self, event: Any) -> Optional[str]:
+        region = self.tree.identify_region(event.x, event.y)
+        if region in ("tree", "cell"):
+            iid = self.tree.identify_row(event.y)
+            if not iid:
+                return None
+            self._row_target = self.row_ids(iid)
+            if self._row_target[0] is None:
+                return "break"
+            try:
+                self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
+                self._row_menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                self._row_menu.grab_release()
+            return "break"
+        if region != "heading":
+            return None
+        try:
+            self._menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._menu.grab_release()
+        return "break"
+
+    def _on_release(self, event: Any) -> None:
+        region = self.tree.identify_region(event.x, event.y)
+        if region == "separator":
+            self._save_prefs()
+        elif region in ("tree", "cell") and self._block is None:
+            iid = self.tree.identify_row(event.y)
+            if iid and _sid_of(iid) not in self._disabled and tuple(self.tree.selection()) == (iid,):
+                self.show_reco_block(_sid_of(iid))  # a click on the selected scan reopens the block
+
+    def tooltip_at(self, x: int, y: int) -> str:
+        """Full method name when (x, y) is over a Method cell, else an empty string."""
+        iid = self.tree.identify_row(y)
+        if not iid:
+            return ""
+        if iid in self._disabled_iids():
+            return NO_RECO_TIP
+        if self.tree.identify_column(x) != self._display_column_id("method"):
+            return ""
+        return self._method_full.get(iid, "")
+
+    def _disabled_iids(self) -> set[str]:
+        return {_scan_iid(s) for s in self._disabled}
+
+    def is_disabled(self, scan_id: int) -> bool:
+        """True for a scan row without reconstructed data (grey, not selectable)."""
+        return int(scan_id) in self._disabled
+
+    def _display_column_id(self, key: str) -> str:
+        cols = self.shown_columns()
+        return f"#{cols.index(key) + 1}" if key in cols else ""
+
+    # -- content
+    def set_scan_list(self, scans: Sequence[Any]) -> None:
+        """Replace the tree. Items: ``int``, ``(id, label)`` or a row mapping.
+
+        A mapping has ``id`` and optional ``protocol``, ``method``, ``method_full``, ``frames``, ``matrix``,
+        ``tr``, ``time`` and ``recos`` (a list of ``(reco id, type)``). ``disabled: True`` makes a grey row that
+        cannot be selected (a scan without reconstructed data).
+        """
+        self.tree.delete(*self.tree.get_children(""))
         self._scan_ids = []
-        for item in scan_ids:
-            if isinstance(item, tuple):
-                sid, label = item
+        self._disabled = set()
+        self._recos = {}
+        self._method_full = {}
+        self._current_scan = None
+        self._current_reco = None
+        self.hide_reco_block()
+        self._known_sel = ()
+        for item in scans:
+            if isinstance(item, Mapping):
+                row = dict(item)
+            elif isinstance(item, tuple):
+                row = {"id": int(item[0]), "protocol": str(item[1])}
             else:
-                sid, label = int(item), str(item)
-            self._scan_ids.append(int(sid))
-            self._scan_listbox.insert("end", label)
-        self._scan_label_var.set(f"Scans ({len(self._scan_ids)})")
-        self._scan_selected_var.set("Selected: -")
+                row = {"id": int(item), "protocol": ""}
+            sid = int(row["id"])
+            iid = _scan_iid(sid)
+            if row.get("disabled"):
+                self._disabled.add(sid)
+                self.tree.insert(
+                    "", "end", iid=iid, text=str(sid), open=False, tags=("disabled",),
+                    values=(str(row.get("protocol", "-")), "", "", "", "", "", ""),
+                )
+                continue
+            self._scan_ids.append(sid)
+            method = str(row.get("method", ""))
+            self.tree.insert(
+                "", "end", iid=iid, text=str(sid), open=False,
+                values=(
+                    str(row.get("protocol", "")), method, "", str(row.get("frames", "-")),
+                    str(row.get("matrix", "-")), str(row.get("tr", "-")), str(row.get("time", "-")),
+                ),
+            )
+            self._method_full[iid] = str(row.get("method_full", method))
+            recos = [(int(r), str(t)) for r, t in row.get("recos", [])]
+            if recos:
+                self._set_recos(sid, recos)
 
-    def set_reco_list(self, reco_ids: list[tuple[int, str]] | list[int]) -> None:
-        """Replace the reco list with IDs or (id, label) pairs and reset selection."""
-        self._reco_listbox.delete(0, "end")
-        self._reco_ids = []
-        for item in reco_ids:
-            if isinstance(item, tuple):
-                rid, label = item
-            else:
-                rid, label = int(item), str(item)
-            self._reco_ids.append(int(rid))
-            self._reco_listbox.insert("end", label)
-        self._reco_label_var.set(f"Recos ({len(self._reco_ids)})")
-        self._reco_selected_var.set("Selected: -")
+    def _set_recos(self, sid: int, recos: Sequence[tuple[int, str]]) -> None:
+        iid = _scan_iid(sid)
+        if not self.tree.exists(iid):
+            return
+        self._recos[sid] = list(recos)
+        self.tree.set(iid, "reco", ", ".join(str(r) for r, _t in recos))
+        self.tree.delete(*self.tree.get_children(iid))
+        if len(recos) > 1:  # empty placeholder rows: Tk draws the arrow and the open gap fits the block
+            for k in range(len(recos)):
+                self.tree.insert(iid, "end", iid=f"{iid}p{k}", text="", values=("",) * len(COLUMNS))
+
+    def set_reco_list(self, recos: Sequence[Any]) -> None:
+        """Set the recos of the selected scan when the tree does not already hold them."""
+        sid = self._current_scan
+        if sid is None:
+            return
+        norm = [(int(r[0]), str(r[1])) if isinstance(r, tuple) else (int(r), str(r)) for r in recos]
+        if not norm or self._recos.get(sid) == norm:
+            return
+        self._set_recos(sid, norm)
+
+    def reco_ids(self, scan_id: int) -> list[int]:
+        return [r for r, _t in self._recos.get(int(scan_id), [])]
 
     def select_scan_id(self, scan_id: int) -> None:
-        """Programmatically select a scan ID if it exists in the list."""
-        if not self._scan_ids:
+        sid = int(scan_id)
+        if sid not in self._scan_ids:
             return
-        try:
-            idx = self._scan_ids.index(int(scan_id))
-        except ValueError:
-            return
-        self._scan_listbox.selection_clear(0, "end")
-        self._scan_listbox.selection_set(idx)
-        self._scan_listbox.see(idx)
-        self._scan_selected_var.set(f"Selected: {scan_id}")
+        iid = _scan_iid(sid)
+        self.hide_reco_block()
+        self._current_scan = sid
+        self._current_reco = None
+        self._known_sel = (iid,)
+        self.tree.selection_set(iid)
+        self.tree.see(iid)
 
     def select_reco_id(self, reco_id: int) -> None:
-        """Programmatically select a reco ID if it exists in the list."""
-        if not self._reco_ids:
+        """Remember the open reco of the current scan (the scan row stays selected)."""
+        sid = self._current_scan
+        if sid is None or int(reco_id) not in self.reco_ids(sid):
             return
+        self._current_reco = int(reco_id)
+
+    def selected_ids(self) -> tuple[Optional[int], Optional[int]]:
+        """(scan id, reco id) of the selected scan row: the open reco, else the first."""
+        sel = self.tree.selection()
+        if not sel:
+            return (None, None)
+        sid = _sid_of(sel[0])
+        ids = self.reco_ids(sid)
+        if sid == self._current_scan and self._current_reco in ids:
+            return (sid, self._current_reco)
+        return (sid, ids[0] if ids else None)
+
+    def _handle_select(self, _evt: object) -> None:
+        sel = tuple(self.tree.selection())
+        if not sel or sel == self._known_sel:
+            return
+        if "p" in sel[0]:  # a placeholder row is not selectable
+            self.tree.selection_set(_scan_iid(_sid_of(sel[0])))
+            return
+        if _sid_of(sel[0]) in self._disabled:  # no reconstructed data: not selectable
+            if self._known_sel:
+                self.tree.selection_set(self._known_sel)
+            else:
+                self.tree.selection_remove(*sel)
+            return
+        self._known_sel = sel
+        self.hide_reco_block()
+        sid = _sid_of(sel[0])
+        self._current_scan = sid
+        self._current_reco = None
+        self._on_select_scan(sid)  # the controller then selects the first reco
+        self.show_reco_block(sid)
+
+    # -- temporary reco block (scans with 2+ recos)
+    def _on_tree_open(self, _event: object = None) -> None:
+        iid = self.tree.focus()
+        if iid and "p" not in iid and self.tree.exists(iid):
+            self.show_reco_block(_sid_of(iid))
+
+    def reco_block_visible(self) -> bool:
+        return self._block is not None
+
+    def show_reco_block(self, sid: int) -> None:
+        """Show the headerless (reco id, reco type) block just under the scan row; 2+ recos only."""
+        self.hide_reco_block()
+        recos = self._recos.get(int(sid), [])
+        iid = _scan_iid(sid)
+        if len(recos) < 2 or not self.tree.exists(iid):
+            return
+        self.tree.see(iid)
+        self.tree.update_idletasks()
+        box = self.tree.bbox(iid)
+        if not box:
+            return
+        x, y, _w, h = box
+        self.tree.item(iid, open=True)
+        self._block_sid = int(sid)
+        indent = int(self.tree.column("#0", "width"))
+        frame = tk.Frame(self.tree.master, borderwidth=1, relief="solid", background="#808080")
+        bt = ttk.Treeview(frame, columns=("id", "type"), show="", selectmode="browse", height=len(recos))
+        bt.column("id", width=36, anchor="e", stretch=False)
         try:
-            idx = self._reco_ids.index(int(reco_id))
-        except ValueError:
-            return
-        self._reco_listbox.selection_clear(0, "end")
-        self._reco_listbox.selection_set(idx)
-        self._reco_listbox.see(idx)
-        self._reco_selected_var.set(f"Selected: {reco_id}")
+            from tkinter import font as tkfont
 
-    def _handle_scan_select(self, _evt: object) -> None:
-        """Handle scan listbox selection events and invoke callback."""
-        sel = self._scan_listbox.curselection()
-        if not sel:
-            return
-        idx = int(sel[0])
-        if idx < 0 or idx >= len(self._scan_ids):
-            return
-        scan_id = int(self._scan_ids[idx])
-        self._scan_selected_var.set(f"Selected: {scan_id}")
-        self._on_select_scan(scan_id)
+            measure = tkfont.nametofont("TkDefaultFont").measure
+            type_w = max([measure(str(t)) for _r, t in recos] + [40]) + 16
+        except tk.TclError:
+            type_w = 80
+        bt.column("type", width=type_w, anchor="w", stretch=True)
+        for rid, rtype in recos:
+            bt.insert("", "end", iid=f"s{int(sid)}r{int(rid)}", values=(rid, rtype))
+        bt.pack(fill="both", expand=True)
+        bt.bind("<ButtonRelease-1>", self._on_block_click)
+        bt.bind("<Escape>", self.hide_reco_block)
+        bt.bind("<Button-3>", self._on_block_right_click)
+        frame.place(x=indent, y=y + h, width=min(36 + type_w + 4, max(60, int(self.tree.winfo_width()) - indent)))
+        frame.lift()
+        self._block, self._block_tree = frame, bt
 
-    def _handle_reco_select(self, _evt: object) -> None:
-        """Handle reco listbox selection events and invoke callback."""
-        sel = self._reco_listbox.curselection()
-        if not sel:
+    def hide_reco_block(self, _event: object = None) -> None:
+        frame = self._block
+        self._block = self._block_tree = None
+        bsid, self._block_sid = self._block_sid, None
+        if bsid is not None and self.tree.exists(_scan_iid(bsid)):
+            self.tree.item(_scan_iid(bsid), open=False)
+        if frame is not None:
+            try:
+                frame.destroy()
+            except tk.TclError:
+                pass
+
+    def _on_block_click(self, event: Any) -> None:
+        bt, sid = self._block_tree, self._current_scan
+        if bt is None or sid is None:
             return
-        idx = int(sel[0])
-        if idx < 0 or idx >= len(self._reco_ids):
+        rid = self.block_row_ids(bt.identify_row(event.y))[1]
+        if rid is None:
             return
-        reco_id = int(self._reco_ids[idx])
-        self._reco_selected_var.set(f"Selected: {reco_id}")
-        self._on_select_reco(reco_id)
+        self.hide_reco_block()
+        self._current_reco = int(rid)
+        self._on_select_reco(int(rid))
+
+    def _on_block_right_click(self, event: Any) -> Optional[str]:
+        bt = self._block_tree
+        if bt is None:
+            return None
+        row = bt.identify_row(event.y)
+        if not row:
+            return None
+        self._row_target = self.block_row_ids(row)
+        try:
+            self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
+            self._row_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._row_menu.grab_release()
+        return "break"
+
+    def set_status_rows(self, rows: Sequence[Any]) -> None:
+        self.status_panel.set_rows(rows)

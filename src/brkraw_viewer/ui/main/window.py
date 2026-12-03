@@ -11,6 +11,7 @@ from brkraw_viewer.app.protocols import MainCallbacks, ViewerView
 from .top import TopBar
 from .subject_bar import SubjectBar
 from .sidebar import Sidebar
+from .nifti_navigator import NiftiNavigator
 from .tabs import TabsArea
 from .status import StatusBar
 from brkraw_viewer.ui.windows.task_progress import TaskProgressWindow
@@ -54,6 +55,8 @@ class MainWindow(ttk.Frame):
             on_open_archive=self._cb.on_open_archive,
             on_refresh=self._cb.on_refresh,
             on_open_registry=self._cb.on_open_registry,
+            on_open_nifti_folder=getattr(self._cb, "on_open_nifti_folder", None),
+            on_open_nifti_file=getattr(self._cb, "on_open_nifti_file", None),
         )
         self.top.pack(side="top", fill="x")
 
@@ -64,6 +67,7 @@ class MainWindow(ttk.Frame):
             subject_id_var=self._subject_id_var,
             study_date_var=self._study_date_var,
             on_open_study_info=self._cb.on_open_study_info,
+            callbacks=self._cb,
         )
         self.subject.pack(side="top", fill="x")
 
@@ -86,7 +90,11 @@ class MainWindow(ttk.Frame):
             paned,
             on_select_scan=self._cb.on_select_scan,
             on_select_reco=self._cb.on_select_reco,
+            get_prefs=getattr(self._cb, "scan_list_prefs", None),
+            on_prefs_change=getattr(self._cb, "on_scan_list_prefs_change", None),
+            on_use_underlay=getattr(self._cb, "on_use_as_underlay", None),
         )
+        self.nifti_nav: Optional[NiftiNavigator] = None
         self.tabs = TabsArea(paned, callbacks=self._cb)
 
         from brkraw_viewer.ui.tabs.registry import iter_tabs
@@ -97,6 +105,46 @@ class MainWindow(ttk.Frame):
 
         paned.add(self.sidebar, weight=0)
         paned.add(self.tabs, weight=1)
+        self._paned = paned
+        self._restore_sidebar_width()
+        paned.bind("<ButtonRelease-1>", self._save_sidebar_width, add="+")
+
+    def _scan_list_prefs(self) -> dict:
+        getter = getattr(self._cb, "scan_list_prefs", None)
+        try:
+            return dict(getter() or {}) if callable(getter) else {}
+        except Exception:
+            return {}
+
+    def _restore_sidebar_width(self) -> None:
+        width = self._scan_list_prefs().get("sidebar_width")
+        if not isinstance(width, (int, float)) or int(width) < 120:
+            return
+
+        def _apply() -> None:
+            try:
+                self._paned.sashpos(0, int(width))
+            except tk.TclError:
+                pass
+
+        self.after_idle(_apply)
+
+    def sidebar_width(self) -> int:
+        try:
+            return int(self._paned.sashpos(0))
+        except tk.TclError:
+            return int(self.sidebar.winfo_width())
+
+    def _save_sidebar_width(self, _event: object = None) -> None:
+        handler = getattr(self._cb, "on_scan_list_prefs_change", None)
+        if not callable(handler):
+            return
+        prefs = self.sidebar.prefs()
+        prefs["sidebar_width"] = self.sidebar_width()
+        try:
+            handler(prefs)
+        except Exception:
+            pass
 
     def _bind_close(self) -> None:
         root = self.winfo_toplevel()
@@ -272,7 +320,87 @@ class MainWindow(ttk.Frame):
         self._subject_id_var.set(subject_id)
         self._study_date_var.set(study_date)
 
-    def set_scan_list(self, scan_ids: Sequence[tuple[int, str]]) -> None:
+    def set_viewer_status_rows(self, rows: Sequence[Any]) -> None:
+        self.sidebar.set_status_rows(rows)
+        if self.nifti_nav is not None:
+            self.nifti_nav.set_status_rows(rows)
+
+    # -- NIfTI mode: the file navigator takes the scan tree's place (spec section I)
+    def prompt_open_nifti_folder(self) -> Optional[Path]:
+        path_str = filedialog.askdirectory(title="Select a folder with NIfTI files")
+        return Path(path_str) if path_str else None
+
+    def prompt_open_nifti_file(self) -> Optional[Path]:
+        path_str = filedialog.askopenfilename(
+            title="Select a NIfTI file",
+            filetypes=[("NIfTI", "*.nii *.nii.gz"), ("All files", "*")],
+        )
+        return Path(path_str) if path_str else None
+
+    def show_nifti_navigator(self, tree: Any, select: Optional[str] = None) -> None:
+        """Replace the scan tree by the file navigator of ``tree`` (a ``niftiinfo.TreeNode``); keep the sash."""
+        try:
+            width = int(self._paned.sashpos(0))
+        except tk.TclError:
+            width = 0
+        if self.nifti_nav is None:
+            cb = self._cb
+            self.nifti_nav = NiftiNavigator(
+                self._paned,
+                on_select=getattr(cb, "on_nifti_select", lambda p: None),
+                on_open=getattr(cb, "on_nifti_select", None),
+                on_add_image=getattr(cb, "on_nifti_add_image", None),
+                on_add_label=getattr(cb, "on_nifti_add_label", None),
+                on_use_underlay=getattr(cb, "on_nifti_use_underlay", None),
+                get_prefs=getattr(cb, "nifti_list_prefs", None),
+                on_prefs_change=getattr(cb, "on_nifti_list_prefs_change", None),
+            )
+            try:
+                self._paned.forget(self.sidebar)
+            except tk.TclError:
+                pass
+            self._paned.insert(0, self.nifti_nav, weight=0)
+            if width > 120:
+                self.after_idle(lambda: self._set_sash(width))
+        self.nifti_nav.set_tree(tree, select)
+
+    def hide_nifti_navigator(self) -> None:
+        if self.nifti_nav is None:
+            return
+        try:
+            width = int(self._paned.sashpos(0))
+        except tk.TclError:
+            width = 0
+        try:
+            self._paned.forget(self.nifti_nav)
+        except tk.TclError:
+            pass
+        self.nifti_nav.destroy()
+        self.nifti_nav = None
+        self._paned.insert(0, self.sidebar, weight=0)
+        if width > 120:
+            self.after_idle(lambda: self._set_sash(width))
+
+    def _set_sash(self, width: int) -> None:
+        try:
+            self._paned.sashpos(0, int(width))
+        except tk.TclError:
+            pass
+
+    def nifti_navigator_active(self) -> bool:
+        return self.nifti_nav is not None
+
+    def set_nifti_selected(self, path: str) -> None:
+        if self.nifti_nav is not None:
+            self.nifti_nav.select_path(path, notify=False)
+
+    def set_viewer_space_locked(self, locked: bool, tooltip: str = "") -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_space_locked"):
+            target.set_space_locked(locked, tooltip)
+
+    def set_scan_list(self, scan_ids: Sequence[Any]) -> None:
         self.sidebar.set_scan_list(list(scan_ids))
 
     def set_reco_list(self, reco_ids: Sequence[tuple[int, str]] | Sequence[int]) -> None:
@@ -300,6 +428,9 @@ class MainWindow(ttk.Frame):
 
     def set_tabs_enabled(self, enabled: bool, *, external: bool = False) -> None:
         self.tabs.set_tabs_enabled(enabled, external=external)
+        target = getattr(self.tabs.get_tab("Extensions"), "_tab_instance", None)
+        if target is not None and hasattr(target, "set_data_open"):
+            target.set_data_open(bool(enabled or external))
 
     def get_selected_tab(self) -> Optional[str]:
         return self.tabs.get_selected_title()
@@ -326,6 +457,18 @@ class MainWindow(ttk.Frame):
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "set_search_results"):
             target.set_search_results(rows, truncated=truncated)
+
+    def set_viewer_smooth(self, smooth: bool) -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_smooth"):
+            target.set_smooth(smooth)
+
+    def set_viewer_crosshair_style(self, style: dict | None) -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_crosshair_style"):
+            target.set_crosshair_style(style)
 
     def set_viewer_views(
         self,
@@ -420,12 +563,10 @@ class MainWindow(ttk.Frame):
             target.set_controls_enabled(enabled)
 
     def set_viewer_hook_state(self, hook_name: str, enabled: bool, hook_args: Optional[dict], *, allow_toggle: bool = True) -> None:
-        tab = self.tabs.get_tab("Viewer")
-        target = getattr(tab, "_tab_instance", None)
-        if target is not None and hasattr(target, "set_hook_state"):
-            target.set_hook_state(hook_name, enabled, allow_toggle=allow_toggle)
-        if target is not None and hasattr(target, "set_hook_args"):
-            target.set_hook_args(hook_args)
+        # One hook state: the top bar owns the controls, the Convert tab shows the same state read-only.
+        self.subject.set_hook_state(hook_name, enabled, allow_toggle=allow_toggle)
+        self.subject.set_hook_args(hook_args)
+        self.set_convert_hook_state(hook_name, enabled, hook_args)
 
     def set_convert_hook_state(self, hook_name: str, enabled: bool, hook_args: Optional[dict]) -> None:
         tab = self.tabs.get_tab("Convert")

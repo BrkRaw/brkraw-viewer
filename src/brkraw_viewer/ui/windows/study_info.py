@@ -139,26 +139,10 @@ def _format_study_date(value: Any) -> str:
         return text
 
 
-def _center_window(win: tk.Toplevel, parent: tk.Misc) -> None:
+def _center_window(win, parent) -> None:
+    from brkraw_viewer.ui.components.popup import place_popup
+
     try:
-        win.update_idletasks()
-    except Exception:
-        return
-    try:
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        px = parent.winfo_rootx()
-        py = parent.winfo_rooty()
-    except Exception:
-        return
-    try:
-        ww = win.winfo_reqwidth()
-        wh = win.winfo_reqheight()
-    except Exception:
-        return
-    x = px + max(int((pw - ww) / 2), 0)
-    y = py + max(int((ph - wh) / 2), 0)
-    try:
-        win.geometry(f"+{x}+{y}")
+        place_popup(win, parent)
     except Exception:
         pass

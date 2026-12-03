@@ -31,34 +31,20 @@ def _drag(gui, start=(5, 4), end=(12, 14), shape="square"):
     assert gui.pump(lambda: gui.ctrl.roi_timecourse() is not None)
 
 
-def test_value_is_a_label_next_to_a_plot_button_in_the_roi_box(gui):
+def test_value_readout_is_gone_and_plot_sits_in_the_tool_row(gui):
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
     box = tab.top.tool_box
-    assert isinstance(box.value_label, ttk.Label) and not isinstance(box.value_label, ttk.Button)
+    assert not hasattr(box, "value_var") and not hasattr(box, "value_label")
     assert str(box.plot_button.cget("text")) == "Plot"
-    assert box.value_label.master is box.plot_button.master  # same row
-    assert int(box.value_label.grid_info()["row"]) == int(box.plot_button.grid_info()["row"]) == 0
-    assert "Value" not in tab.top.sections  # the old Value section and its button are gone
-    assert not any(
-        isinstance(w, ttk.Button) and str(w.cget("textvariable")) == str(box.value_var) for w in _walk(tab.top)
-    )
-    assert box.value_var.get() not in ("", "-")
-
-
-def test_value_readout_is_the_crosshair_value_in_every_mode(gui):
-    box, ctrl = gui.box, gui.ctrl
+    assert box.plot_button.master is box.delete_button.master  # one row with the tools
+    assert "Value" not in tab.top.sections
+    assert not any(isinstance(w, ttk.Label) and str(w.cget("text")) == "Value" for w in _walk(box))
     crosshair = gui.idx()
-    value = box.value_var.get()
-    box.selection_check.invoke()
+    box.all_tool_buttons["square"].invoke()
     gui.root.update()
-    assert box.value_var.get() == value
-    gui.stroke((5, 4), (12, 14))  # a drag in Selection
-    assert gui.pump(lambda: ctrl.roi_timecourse() is not None)
-    assert gui.idx() == crosshair and box.value_var.get() == value
-    _new_layer(gui)
-    box.segment.paint_check.invoke()
-    gui.root.update()
-    assert box.value_var.get() == value and gui.idx() == crosshair
+    gui.stroke((5, 4), (12, 14))  # a drag in a ROI tool
+    assert gui.pump(lambda: gui.ctrl.roi_timecourse() is not None)
+    assert gui.idx() == crosshair
 
 
 def test_selection_is_sticky_until_another_mode_or_esc(gui):
@@ -69,27 +55,64 @@ def test_selection_is_sticky_until_another_mode_or_esc(gui):
     assert gui.pump(lambda: len(gui.ctrl.rois()) == 2)
     gui.key("<Escape>")
     assert box.mode == "crosshair" and len(gui.ctrl.rois()) == 2
-    box.selection_check.invoke()
-    box.selection_check.invoke()  # picking another mode also ends it
+    box.all_tool_buttons["square"].invoke()
+    box.all_tool_buttons["crosshair"].invoke()  # picking another tool also ends it
     gui.root.update()
     assert box.mode == "crosshair" and len(gui.ctrl.rois()) == 2
 
 
-def test_plot_button_follows_mode_and_what_there_is_to_plot(gui):
-    box = gui.box
+def test_plot_follows_the_list_selection_and_its_enabled_state(gui):
+    box, ctrl = gui.box, gui.ctrl
     assert box.mode == "crosshair" and box.plot_enabled()  # 4D data: the voxel has a timecourse
-    box.selection_check.invoke()
+    assert box.plot_button.tooltip.text == "Plot voxel timecourse"
+    box.all_tool_buttons["square"].invoke()
     gui.root.update()
-    assert not box.plot_enabled()  # Selection without a ROI: nothing to plot
+    assert box.plot_enabled()  # the target follows the list, not the tool: still the voxel
     gui.stroke((5, 4), (12, 14))
-    assert gui.pump(box.plot_enabled)
-    _new_layer(gui)
-    box.segment.paint_check.invoke()
+    assert gui.pump(lambda: gui.ctrl.roi_timecourse() is not None)
+    assert box.plot_enabled() and "R1" in box.plot_button.tooltip.text  # the new ROI is selected
+    box.plot_button.invoke()
     gui.root.update()
-    assert str(box.segment.plot_button.cget("state")) == "normal"  # Segment tool: the label plot (Section F)
-    box.segment.paint_check.invoke()  # painting off
+    assert ctrl._roi["win"] is not None and ctrl._timecourse_window is None  # ROI plot, not the voxel plot
+    box.all_tool_buttons["crosshair"].invoke()
+    assert box.plot_enabled() and "R1" in box.plot_button.tooltip.text  # still the ROI: the tool does not matter
+    assert box.clear_selection() and not box.clear_selection()  # deselect: the voxel plot is back
+    gui.root.update()
+    assert [r["active"] for r in box.roi_rows()] == [False] and box.plot_enabled()
+    assert box.plot_button.tooltip.text == "Plot voxel timecourse"
+    box.plot_button.invoke()
+    gui.root.update()
+    assert ctrl._timecourse_window is not None and ctrl._timecourse_window.winfo_exists()
+    box.set_voxel_plot(False)  # no voxel timecourse (3D data) and no selected ROI: nothing to plot
+    assert not box.plot_enabled()
+    box.select_roi("R1")
     gui.root.update()
     assert box.plot_enabled()
+    _new_layer(gui)
+    box.all_tool_buttons["brush"].invoke()
+    gui.root.update()
+    assert str(box.segment.plot_button.cget("state")) == "normal"  # Segment tool: the label plot (Section F)
+
+
+def test_clicking_the_selected_row_and_esc_deselect_the_roi(gui):
+    box = gui.box
+    _drag(gui)
+    gui.root.update()
+    assert [r["active"] for r in box.roi_rows()] == [True]
+    gui.root.update()
+    x, y, w, h = box.tree.bbox("R1", "id")
+    assert box.tree.identify_column(x + w // 2) != "#0"  # the id cell, not the colour swatch
+    box.tree.event_generate("<ButtonPress-1>", x=x + w // 2, y=y + h // 2)
+    box.tree.event_generate("<ButtonRelease-1>", x=x + w // 2, y=y + h // 2)
+    gui.root.update()
+    assert [r["active"] for r in box.roi_rows()] == [False] and len(gui.ctrl.rois()) == 1
+    box.select_roi("R1")
+    gui.root.update()
+    assert box.mode == "selection"
+    gui.key("<Escape>")  # first Esc: back to the crosshair tool, the ROI stays selected
+    assert box.mode == "crosshair" and [r["active"] for r in box.roi_rows()] == [True]
+    gui.key("<Escape>")  # second Esc clears the selection
+    assert [r["active"] for r in box.roi_rows()] == [False]
 
 
 def test_plot_in_crosshair_mode_opens_the_voxel_timecourse(gui):

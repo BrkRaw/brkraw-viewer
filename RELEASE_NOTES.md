@@ -1,6 +1,8 @@
-# Release v0.5.0b9
+# Release v0.5.0rc1
 
-Date: 2026-12-02
+Date: 2026-12-03
+
+This is the release candidate for 0.5.0.
 
 Requires brkraw >=0.6.1rc3,<0.7
 
@@ -11,6 +13,10 @@ Summary
 - niseg in the Plugins tab catalog; the Plugins tab works in the macOS and Windows installs.
 - Per-layer opacity slider and a compact right side panel.
 - The release workflow also starts the macOS installer build.
+- Batch 2: NIfTI mode with a file navigator, scan tree with optional columns and a Status panel, one Layer box
+  (colormap, histogram range, opacity) for base, underlay and layers, underlay as a layer row, Segment tools
+  (brush, eraser, fill, lasso, 3D and threshold), Hook in the top bar, Config tab as a settings form,
+  install of extensions in the Extensions tab (the Plugins tab is removed).
 
 New features
 
@@ -19,9 +25,34 @@ New features
 - Compact side panel (WI-0246): icon buttons with tooltips for the Layers row and the paint and ROI tools, and a compact default width. See docs/user/viewer.md.
 - Plugins tab in installers (WI-0248, WI-0249): it uses the installer's bundled uv (`BRKRAW_UV`) and says what to do when neither uv nor pip is available. See docs/user/plugins.md.
 - macOS installer (WI-0235): the release workflow also starts the macOS installer build.
+- NIfTI mode (WI-0274): Load > Folder (NIfTI)... and File (NIfTI: .nii, .nii.gz)...; a file navigator replaces the scan tree, images are aligned in world (RAS) space by their own affine, and the Space is fixed to subject RAS while a NIfTI is shown. Files can be added as image layers, label layers (with `dseg.tsv` or sidecar names and colours) or underlay. See docs/user/viewer.md.
+- Scan tree and Status panel (WI-0273): recos fold under their scan, optional Frames, Matrix, TR and Acq. time columns, a Status panel under the tree.
+- Reco column and reco block (WI-0302): the scan tree has a Reco column listing the reco ids of each scan. A scan with one reco opens directly and has no arrow. Selecting a scan with two or more recos opens its first reco and shows a temporary block under the row at once, with one headerless line per reco (reco id, type); the row has an arrow, and clicking the arrow also opens or closes the block. Click a reco to open it; Esc, a click on another row or scrolling closes the block; right-click a reco for **Use as underlay**. See docs/user/viewer.md.
+- Scans without data (WI-0302): in a folder dataset, a scan without reconstructed data is listed as a grey row that cannot be opened; its tooltip is 'No reconstructed data'. See docs/user/viewer.md.
+- Layer box (WI-0271): one Layer frame for the base, the underlay and image layers with colormap and preview, histogram range with presets, opacity, and label tables loaded from ITK-SNAP, FreeSurfer, BIDS dseg.tsv, Slicer ctbl and JSON files.
+- Underlay as a layer row (WI-0272): chosen from the Layers + menu (scan or NIfTI), the Window bar is removed (the range is in the Layer frame).
+- Segment tools (WI-0266, WI-0267): brush, eraser, fill and lasso buttons in one tool group with the ROI tools, brush shape and size, 3D brush and threshold painting.
+- Hook in the top bar (WI-0268): one hook state shared with the Convert tab; Apply is on by default when the scan has a hook.
+- Display style (WI-0269, WI-0270): crosshair width, style and gap; the RGB indicator is on only for declared colour data; one `DisplayStyle` model and `set_display_style` path for every style change (see docs/dev/viewer-api.md).
+- Config tab as a settings form (WI-0276): sections, search, typed fields, Save, Backup, Reset and Edit as YAML; extensions add fields through `settings_schema`.
+- Extensions tab install (WI-0275): the + button opens the Plugin manager (`open_plugin_manager`); the Plugins tab is removed.
+- Volume TR (WI-0153): the repetition time is taken from the scan time and cycles, as in brkraw convert.
+- Compact ROI tool and Orientation RESET (WI-0265).
+- Hook Apply play icon: **Apply** is a play-icon toggle (tooltip "Apply hook") in the top bar. See docs/user/viewer.md.
+- Layers list columns: the visibility box is in its own column (narrow, first) and the name is in a separate Name column; click the box to show or hide the layer, click the name to select it. See docs/user/viewer.md.
+- Hook slot (WI-0294): the Hook is a slot of its own, separated from Study Date, with a fixed width kept for a later hook list; a long hook name ends in an ellipsis and the full name is shown as a tooltip. See docs/user/viewer.md.
+- ROI list headings: the ROI list keeps its column headings when it holds no ROIs. See docs/user/viewer.md.
+- Empty lists: an empty ROI list and an empty Segment table keep a white body with the hint inside it. See docs/user/viewer.md.
+- Hook gear menu: **Hook options...** and **Install hooks...** (opens the Plugin manager on hook packages). See docs/user/viewer.md.
+- Frames column: the real frame count from the Shape dimensions beyond the first three.
+- Config output preview: the Output section shows the file name the layout entries give for the selected scan.
+- Saved brush options: shape, size, 3D brush and threshold are restored at the next start.
+- NIfTI navigator columns: Frames, Voxel and TR can be switched on or off from the header; choice and widths are kept.
 
 Changes
 
+- Plugins tab (WI-0275): the Plugins tab of the earlier entries above is replaced by the + button of the Extensions tab, and the Opacity slider is in the Layer frame of the Layers box (WI-0271).
+- Window bar (WI-0272): removed; set the range in the Layer frame. The right-drag window and level of the views is not available.
 - Base row (WI-0247): the check box of the base (scan) row is disabled because the base image is always drawn; its opacity is set in the Underlay dialog, which opens next to the main window.
 - Extensions window (WI-0237): the Plugins... button is removed; use the Plugins tab.
 

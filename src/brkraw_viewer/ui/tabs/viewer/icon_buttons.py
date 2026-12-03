@@ -42,6 +42,29 @@ def _rects(kind: str) -> list[tuple[int, int, int, int]]:
     elif kind == "undo":  # an arrow turning left
         r += [(2, 6, 11, 8), (10, 6, 12, 10), (9, 9, 12, 11)]
         r += [(2 + i, 6 - i, 3 + i, 7 + i) for i in range(1, 4)]
+    elif kind == "crosshair":  # a cross with a gap in the middle
+        r += [(6, 1, 7, 5), (6, 8, 7, n - 1), (1, 6, 5, 7), (8, 6, n - 1, 7)]
+    elif kind == "square":  # an outlined square
+        r += [(2, 2, n - 2, 3), (2, n - 3, n - 2, n - 2), (2, 2, 3, n - 2), (n - 3, 2, n - 2, n - 2)]
+    elif kind == "circle":  # an outlined circle
+        r += [(4, 1, 9, 2), (4, n - 2, 9, n - 1), (1, 4, 2, 9), (n - 2, 4, n - 1, 9)]
+        r += [(2, 2, 4, 4), (9, 2, 11, 4), (2, 9, 4, 11), (9, 9, 11, 11)]
+    elif kind == "gear":  # a ring with four teeth
+        r += [(3, 3, 10, 5), (3, 8, 10, 10), (3, 3, 5, 10), (8, 3, 10, 10)]
+        r += [(5, 1, 8, 3), (5, 10, 8, 12), (1, 5, 3, 8), (10, 5, 12, 8)]
+    elif kind == "brush":  # a brush: handle and a thick tip
+        r += [(1 + i, 10 - i, 3 + i, 12 - i) for i in range(0, 5)]
+        r += [(6, 3, 11, 8), (8, 1, 12, 5)]
+    elif kind == "eraser":  # a slanted block with a base line
+        r += [(2 + i, 8 - i, 8 + i, 10 - i) for i in range(0, 4)]
+        r += [(5, 3, 11, 4), (1, n - 2, n - 1, n - 1)]
+    elif kind == "fill":  # a bucket with a drop
+        r += [(2, 5, 10, 11), (4, 3, 8, 5), (10, 8, 12, 11), (11, 11, 12, 12)]
+    elif kind == "lasso":  # a loop with a tail
+        r += [(4, 1, 9, 2), (2, 2, 4, 3), (9, 2, 11, 3), (1, 3, 2, 6), (11, 3, 12, 6)]
+        r += [(2, 6, 4, 7), (9, 6, 11, 7), (4, 7, 9, 8), (6, 8, 8, 11), (5, 11, 7, 12)]
+    elif kind == "play":  # a right-pointing triangle
+        r += [(3, 1 + i, 3 + (i + 1 if i < 6 else 12 - i), 2 + i) for i in range(0, 11)]
     elif kind == "delete":  # a cross
         r += [(1 + i, 1 + i, 3 + i, 3 + i) for i in range(0, 10)]
         r += [(10 - i, 1 + i, 12 - i, 3 + i) for i in range(0, 10)]
@@ -79,3 +102,36 @@ def icon_row(parent: tk.Misc, buttons: Sequence[tk.Misc], *, gap: int = COL_GAP 
     for idx, btn in enumerate(buttons, start=1):
         btn.grid(row=0, column=idx, sticky="ns", padx=(0 if idx == 1 else gap, 0))
         parent.columnconfigure(idx, weight=0)
+
+
+def icon_toggle(
+    parent: tk.Misc, kind: str, tip: str, *, variable: tk.Variable, value: str, command: Optional[Callable[[], None]]
+) -> ttk.Radiobutton:
+    """A small square icon toggle (a toolbutton radio): pressed while ``variable`` equals ``value``."""
+    normal = make_icon(parent, kind, _NORMAL)
+    disabled = make_icon(parent, kind, _DISABLED)
+    btn = ttk.Radiobutton(
+        parent, text=tip, image=(normal, "disabled", disabled), compound="image", style="Toolbutton",
+        variable=variable, value=value, command=command, width=2,
+    )
+    btn._icons = (normal, disabled)  # type: ignore[attr-defined]
+    btn.tooltip = Tooltip(btn, tip)  # type: ignore[attr-defined]
+    return btn
+
+
+def icon_check(
+    parent: tk.Misc, kind: str, tip: str, *, variable: tk.Variable, command: Optional[Callable[[], None]],
+    state: str = "normal",
+) -> ttk.Checkbutton:
+    """A small square icon toggle button (a toolbutton check): pressed while ``variable`` is true."""
+    normal = make_icon(parent, kind, _NORMAL)
+    disabled = make_icon(parent, kind, _DISABLED)
+    btn = ttk.Checkbutton(
+        parent, text=tip, image=(normal, "disabled", disabled), compound="image", style="Toolbutton",
+        variable=variable, command=command, width=2,
+    )
+    btn._icons = (normal, disabled)  # type: ignore[attr-defined]
+    btn.tooltip = Tooltip(btn, tip)  # type: ignore[attr-defined]
+    if state != "normal":
+        btn.configure(state=state)
+    return btn

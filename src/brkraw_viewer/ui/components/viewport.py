@@ -19,6 +19,14 @@ ClickCallback = Callable[[int, int], None]
 ZoomCallback = Callable[[float, Optional[Tuple[int, int]]], None]
 ScrollCallback = Callable[[int], None]
 
+from brkraw_viewer.core.crosshair import (  # noqa: E402
+    CROSSHAIR_DASH,
+    CROSSHAIR_GAP_PX,
+    DEFAULT_CROSSHAIR_STYLE,
+    _hex,
+    normalize_crosshair_style,
+)
+
 
 @dataclass(frozen=True)
 class OverlaySpec:
@@ -207,6 +215,8 @@ class ViewportCanvas(ttk.Frame):
         # the layer core, already sampled on this slice by the controller.
         self._last_layers: List[Tuple[np.ndarray, np.ndarray]] = []
         self._show_crosshair: bool = False
+        self._crosshair_style: dict = dict(DEFAULT_CROSSHAIR_STYLE)
+        self._smooth = False
         self._crosshair_rc: Optional[Tuple[int, int]] = None
         self._show_colorbar: bool = False
         self._allow_upsample: bool = True
@@ -507,6 +517,57 @@ class ViewportCanvas(ttk.Frame):
             self._canvas.tag_raise(self._brush_preview_img_id)
         except Exception:
             pass
+
+    def set_smooth(self, smooth: bool) -> None:
+        """Draw the image with linear (True) or nearest (False) interpolation when it is scaled."""
+        smooth = bool(smooth)
+        if smooth == self._smooth:
+            return
+        self._smooth = smooth
+        if self._last_base is not None:
+            try:
+                self._render()
+            except Exception:
+                pass
+
+    def clear_lasso_outline(self) -> None:
+        try:
+            self._canvas.delete("lasso")
+        except Exception:
+            pass
+
+    def set_lasso_outline(self, points, *, closed: bool = False, color: str = "#ffcc00") -> None:
+        """Draw the lasso / polygon outline; ``points`` are image (row, col) pixel centres."""
+        self.clear_lasso_outline()
+        state = self._render_state
+        if state is None or not points:
+            return
+        img_h, img_w, ox, oy, tw, th = state
+        if img_h <= 0 or img_w <= 0:
+            return
+        xy: list = []
+        for r, c in points:
+            xy.append(float(ox) + (float(c) + 0.5) * float(tw) / float(img_w))
+            xy.append(float(oy) + (float(img_h - 1) - float(r) + 0.5) * float(th) / float(img_h))
+        if len(xy) < 4:  # one point: a small dot
+            x, y = xy
+            self._canvas.create_oval(x - 2, y - 2, x + 2, y + 2, outline=color, tags=("lasso",))
+            return
+        if closed:
+            xy += xy[:2]
+        self._canvas.create_line(*xy, fill=color, width=1, tags=("lasso",))
+
+    def set_crosshair_style(self, style: Optional[dict]) -> None:
+        """Set the crosshair look (``color`` rgb, ``width`` px, ``style`` solid|dashed|dotted, ``gap``)."""
+        new = normalize_crosshair_style(style)
+        if new == self._crosshair_style:
+            return
+        self._crosshair_style = new
+        if self._show_crosshair and self._last_base is not None:
+            try:
+                self._render()
+            except Exception:
+                pass
 
     def set_view(
         self,
@@ -920,7 +981,7 @@ class ViewportCanvas(ttk.Frame):
         self._pan_offset = (pan_x, pan_y)
 
         resampling = getattr(Image, "Resampling", Image)
-        resample = getattr(resampling, "NEAREST")
+        resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
         pil_img = pil_img.resize((tw, th), resample)
 
         self._tk_img = ImageTk.PhotoImage(pil_img, master=self._canvas)
@@ -1108,6 +1169,17 @@ class ViewportCanvas(ttk.Frame):
         y = oy + (disp_row + 0.5) * th / img_h
         x0, x1 = ox, ox + tw
         y0, y1 = oy, oy + th
-        dash = (2, 4)
-        self._canvas.create_line(x0, y, x1, y, fill="#ffffff", width=1, dash=dash)
-        self._canvas.create_line(x, y0, x, y1, fill="#ffffff", width=1, dash=dash)
+        st = self._crosshair_style
+        opts: dict = {"fill": _hex(st["color"]), "width": int(st["width"])}
+        dash = CROSSHAIR_DASH.get(st["style"])
+        if dash:
+            opts["dash"] = dash
+        gap = float(CROSSHAIR_GAP_PX) if st["gap"] else 0.0
+        if gap > 0:
+            self._canvas.create_line(x0, y, max(x0, x - gap), y, **opts)
+            self._canvas.create_line(min(x1, x + gap), y, x1, y, **opts)
+            self._canvas.create_line(x, y0, x, max(y0, y - gap), **opts)
+            self._canvas.create_line(x, min(y1, y + gap), x, y1, **opts)
+        else:
+            self._canvas.create_line(x0, y, x1, y, **opts)
+            self._canvas.create_line(x, y0, x, y1, **opts)

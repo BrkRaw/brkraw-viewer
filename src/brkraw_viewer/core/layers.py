@@ -17,6 +17,47 @@ EDITABLE_FIELDS = ("name", "visible", "alpha", "cmap", "window", "transparency",
 class LayerError(ValueError):
     pass
 
+STYLE_FIELDS = ("cmap", "window", "alpha", "interpolation")
+
+
+def check_cmap(cmap):
+    if not isinstance(cmap, str) or not cmap:
+        raise LayerError(f"cmap: got {cmap!r}, expected a colormap name (a non-empty str)")
+    return cmap
+
+
+def check_alpha(alpha):
+    try:
+        a = float(alpha)
+    except (TypeError, ValueError):
+        raise LayerError(f"alpha: got {alpha!r}, expected 0.0..1.0") from None
+    if not 0.0 <= a <= 1.0:  # NaN fails here too
+        raise LayerError(f"alpha: got {alpha!r}, expected 0.0..1.0")
+    return a
+
+
+def check_window(window):
+    """None (Auto) or a finite (lo, hi) pair with hi > lo, as floats."""
+    if window is None:
+        return None
+    try:
+        lo, hi = float(window[0]), float(window[1])
+    except Exception:
+        raise LayerError(f"window: got {window!r}, expected None or (min, max) numbers") from None
+    if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+        raise LayerError(f"window: got {window!r}, expected finite (min, max) with max > min")
+    return (lo, hi)
+
+
+def check_interpolation(interpolation):
+    if interpolation not in INTERPOLATIONS:
+        raise LayerError(f"interpolation: got {interpolation!r}, expected one of {sorted(INTERPOLATIONS)}")
+    return interpolation
+
+
+STYLE_CHECKS = {"cmap": check_cmap, "window": check_window, "alpha": check_alpha, "interpolation": check_interpolation}
+
+
 @dataclass(eq=False)  # identity equality: a generated __eq__ would compare the affine arrays
 class Layer:
     id: str
@@ -50,9 +91,9 @@ class Layer:
             raise LayerError(f"source: got {self.source!r}, expected one of {sorted(SOURCES)}")
         if self.frame_policy not in FRAME_POLICIES:
             raise LayerError(f"frame_policy: got {self.frame_policy!r}, expected one of {sorted(FRAME_POLICIES)}")
-        if self.interpolation not in INTERPOLATIONS:
-            raise LayerError(f"interpolation: got {self.interpolation!r}, expected one of {sorted(INTERPOLATIONS)}")
-        
+        check_interpolation(self.interpolation)
+        check_cmap(self.cmap)
+
         try:
             self.shape = tuple(int(n) for n in self.shape)
         except (TypeError, ValueError):
@@ -99,23 +140,10 @@ class Layer:
         if not (0 <= self.fixed_frame < self.frames):
             raise LayerError(f"fixed_frame: got {self.fixed_frame!r}, expected an integer in [0, {self.frames})")
             
-        # Field rules
-        try:
-            self.alpha = float(self.alpha)
-        except (TypeError, ValueError):
-            raise LayerError(f"alpha: got {self.alpha!r}, expected 0.0..1.0")
-        if not (0.0 <= self.alpha <= 1.0):
-            raise LayerError(f"alpha: got {self.alpha!r}, expected 0.0..1.0")
-            
-        if self.window is not None:
-            try:
-                a, b = self.window
-                self.window = (float(a), float(b))
-                if not (np.isfinite(self.window[0]) and np.isfinite(self.window[1]) and self.window[1] > self.window[0]):
-                    raise LayerError(f"window: got {self.window!r}, expected finite (lo, hi) with hi > lo")
-            except (TypeError, ValueError):
-                raise LayerError(f"window: got {self.window!r}, expected finite (lo, hi) with hi > lo")
-                
+        # Field rules: the shared style rules (check_*)
+        self.alpha = check_alpha(self.alpha)
+        self.window = check_window(self.window)
+
         if not isinstance(self.transparency, dict):
             raise LayerError(f"transparency: got {self.transparency!r}, expected a dict")
         if any(k not in TRANSPARENCY_KEYS for k in self.transparency):
@@ -135,6 +163,39 @@ class Layer:
             raise LayerError(f"nbytes: got {self.nbytes!r}, expected an integer")
         if self.nbytes < 0:
             raise LayerError(f"nbytes: got {self.nbytes!r}, expected an integer >= 0")
+
+@dataclass
+class DisplayStyle:
+    """The style fields every drawn image shares: base scan, underlay and image layers.
+
+    ``window`` None means Auto. ``update`` validates every given field before it changes any.
+    """
+    cmap: str = "gray"
+    window: Optional[Tuple[float, float]] = None
+    alpha: float = 1.0
+    interpolation: str = "linear"
+
+    @property
+    def smooth(self) -> bool:
+        return self.interpolation == "linear"
+
+    @smooth.setter
+    def smooth(self, value) -> None:
+        self.interpolation = "linear" if value else "nearest"
+
+    def update(self, **fields) -> "DisplayStyle":
+        unknown = [k for k in fields if k not in STYLE_FIELDS]
+        if unknown:
+            raise LayerError(f"style: got {sorted(unknown)}, expected fields within {sorted(STYLE_FIELDS)}")
+        clean = {k: STYLE_CHECKS[k](v) for k, v in fields.items()}
+        for k, v in clean.items():
+            setattr(self, k, v)
+        return self
+
+    @classmethod
+    def of(cls, layer: "Layer") -> "DisplayStyle":
+        return cls(cmap=layer.cmap, window=layer.window, alpha=layer.alpha, interpolation=layer.interpolation)
+
 
 class LayerStack:
     def __init__(self):
@@ -237,31 +298,15 @@ class LayerStack:
             if layer.kind == "rgb" and key in RGB_IGNORED_FIELDS:
                 raise LayerError(f"field: got {key!r}, expected a field other than {sorted(RGB_IGNORED_FIELDS)} for kind 'rgb' (colour comes from the channels)")
             
-            if key == "alpha":
-                try:
-                    v = float(value)
-                    if not (0.0 <= v <= 1.0): raise LayerError(f"alpha: got {value!r}, expected a number in 0.0..1.0")
-                    normalized[key] = v
-                except (TypeError, ValueError): raise LayerError(f"alpha: got {value!r}, expected a number in 0.0..1.0")
-            elif key == "window":
-                if value is None:
-                    normalized[key] = None
-                else:
-                    try:
-                        a, b = value
-                        v = (float(a), float(b))
-                        if not (np.isfinite(v[0]) and np.isfinite(v[1]) and v[1] > v[0]):
-                            raise LayerError(f"window: got {value!r}, expected None or finite (lo, hi) with hi > lo")
-                        normalized[key] = v
-                    except (TypeError, ValueError): raise LayerError(f"window: got {value!r}, expected None or finite (lo, hi) with hi > lo")
+            if key in STYLE_CHECKS:
+                v = STYLE_CHECKS[key](value)
+                if key == "interpolation" and layer.kind == "label" and v != "nearest":
+                    raise LayerError(f"interpolation: got {value!r}, expected 'nearest' for kind 'label'")
+                normalized[key] = v
             elif key == "transparency":
                 if not isinstance(value, dict): raise LayerError(f"transparency: got {value!r}, expected a dict")
                 if any(k not in TRANSPARENCY_KEYS for k in value): raise LayerError(f"transparency: got {sorted(map(str, value))}, expected keys within {sorted(TRANSPARENCY_KEYS)}")
                 normalized[key] = dict(value)
-            elif key == "interpolation":
-                if value not in INTERPOLATIONS: raise LayerError(f"interpolation: got {value!r}, expected one of {sorted(INTERPOLATIONS)}")
-                if layer.kind == "label" and value != "nearest": raise LayerError(f"interpolation: got {value!r}, expected 'nearest' for kind 'label'")
-                normalized[key] = value
             elif key == "frame_policy":
                 if value not in FRAME_POLICIES: raise LayerError(f"frame_policy: got {value!r}, expected one of {sorted(FRAME_POLICIES)}")
                 normalized[key] = value
@@ -271,10 +316,9 @@ class LayerStack:
                     if not (0 <= v < layer.frames): raise LayerError(f"fixed_frame: got {value!r}, expected an integer in [0, {layer.frames})")
                     normalized[key] = v
                 except (TypeError, ValueError): raise LayerError(f"fixed_frame: got {value!r}, expected an integer in [0, {layer.frames})")
-            elif key in ("name", "cmap"):
+            elif key == "name":
                 if not isinstance(value, str):
-                    if key == "name": raise LayerError(f"name: got {value!r}, expected a str")
-                    raise LayerError(f"cmap: got {value!r}, expected a str")
+                    raise LayerError(f"name: got {value!r}, expected a str")
                 normalized[key] = value
             elif key == "visible":
                 normalized[key] = bool(value)

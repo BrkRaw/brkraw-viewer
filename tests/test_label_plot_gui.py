@@ -29,7 +29,7 @@ def _open(gui, labels=((1, (slice(0, 4), slice(0, 4), slice(0, 2))), (2, (slice(
     lid, data = _new_layer(gui)
     for value, sl in labels:
         data[sl] = value
-    gui.box.segment.paint_check.invoke()
+    gui.box.all_tool_buttons["brush"].invoke()
     gui.root.update()
     assert str(gui.box.segment.plot_button.cget("state")) == "normal"  # the label Plot is in the Segment tool
     gui.box.segment.plot_button.invoke()
@@ -46,10 +46,9 @@ def _drag_roi(gui):
 
 
 def test_plot_in_drawing_opens_one_transient_window_with_a_trace_per_label(gui):
-    value = gui.box.value_var.get()
     crosshair = gui.idx()
     lid, data, win = _open(gui)
-    assert gui.box.value_var.get() == value and gui.idx() == crosshair  # F1
+    assert gui.idx() == crosshair  # F1
     assert str(win.top.transient()) == str(gui.win.winfo_toplevel())  # F3: transient to the main window
     assert [r["value"] for r in win.list_rows()] == [1, 2]
     assert [r["n"] for r in win.list_rows()] == [int((data == 1).sum()), int((data == 2).sum())]
@@ -65,7 +64,7 @@ def test_custom_colour_of_a_label_is_used(gui):
     lid, data = _new_layer(gui)
     data[0:4, 0:4, 0:2] = 1
     assert gui.ctrl.on_viewer_paint_color((10, 20, 30))
-    gui.box.segment.paint_check.invoke()
+    gui.box.all_tool_buttons["brush"].invoke()
     gui.box.segment.plot_button.invoke()
     gui.root.update()
     assert gui.ctrl.label_window().list_rows()[0]["colour"] == "#0a141e"
@@ -78,11 +77,11 @@ def test_entering_drawing_closes_selection_windows_but_keeps_the_rois(gui):
     roi_win = ctrl._roi["win"]
     assert roi_win is not None and roi_win.exists()
     _new_layer(gui)
-    gui.box.segment.paint_check.invoke()
+    gui.box.all_tool_buttons["brush"].invoke()
     gui.root.update()
     assert not roi_win.exists() and ctrl._roi["win"] is None
     assert len(ctrl.rois()) == 1  # F2: the ROI and its outline stay
-    gui.box.selection_check.invoke()
+    gui.box.all_tool_buttons["square"].invoke()
     gui.root.update()
     assert ctrl.plot_roi() and ctrl._roi["win"].exists()  # a ROI window can be reopened
 

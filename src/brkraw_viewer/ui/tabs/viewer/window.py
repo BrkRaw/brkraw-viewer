@@ -6,7 +6,6 @@ from tkinter import ttk
 from .top_panel import ViewerTopPanel
 from .left_panel import ViewerLeftPanel
 from .right_panel import ViewerRightPanel
-from .status_bar import ViewerStatusBar
 
 
 class ViewerTab:
@@ -33,8 +32,13 @@ class ViewerTab:
         self.right = ViewerRightPanel(self.frame, callbacks=self._cb, tool_box=self.top.tool_box)
         self.right.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=(8, 0))
 
-        self.status = ViewerStatusBar(self.frame)
-        self.status.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 8))
+        self.last_status = ""  # the status line moved to the Status panel under the scan tree
+
+    def set_crosshair_style(self, style: dict | None) -> None:
+        self.right.set_crosshair_style(style)
+
+    def set_smooth(self, smooth: bool) -> None:
+        self.right.set_smooth(smooth)
 
     def set_views(
         self,
@@ -69,17 +73,14 @@ class ViewerTab:
     def set_subject_enabled(self, enabled: bool) -> None:
         self.top.set_subject_enabled(enabled)
 
+    def set_space_locked(self, locked: bool, tooltip: str = "") -> None:
+        self.top.set_space_locked(locked, tooltip)
+
     def set_status(self, text: str) -> None:
-        self.status.set_text(text)
+        self.last_status = str(text)
 
     def set_subject_values(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
         self.top.set_subject_values(subject_type, pose_primary, pose_secondary)
-
-    def set_hook_state(self, hook_name: str, enabled: bool, *, allow_toggle: bool = True) -> None:
-        self.top.set_hook_state(hook_name, enabled, allow_toggle=allow_toggle)
-
-    def set_hook_args(self, hook_args: dict | None) -> None:
-        self.top.set_hook_args(hook_args)
 
     def set_rgb_state(self, *, enabled: bool, active: bool) -> None:
         self.top.set_rgb_state(enabled=enabled, active=active)

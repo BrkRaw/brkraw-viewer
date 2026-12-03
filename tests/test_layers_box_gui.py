@@ -22,6 +22,7 @@ from tkinter import messagebox, ttk
 import numpy as np
 import pytest
 
+from brkraw_viewer.core.colormaps import ALL_CMAPS
 from test_paint_tool_gui import _new_layer, gui  # noqa: F401  (fixture: window on a 4D phantom)
 
 
@@ -149,7 +150,7 @@ def test_new_label_layer_adds_and_selects(gui):
     ctrl = gui.ctrl
     before = list(ctrl._layers.ids())
     assert str(gui.layers.new_button.cget("state")) == "normal"
-    gui.layers.new_button.invoke()
+    gui.layers.build_add_menu().invoke(0)
     gui.root.update()
     added = [i for i in ctrl._layers.ids() if i not in before]
     assert len(added) == 1
@@ -158,7 +159,7 @@ def test_new_label_layer_adds_and_selects(gui):
     assert _listed(gui)[0] == lid and gui.layers.selected_layer == lid
     assert gui.layers.tree.selection() == (lid,)
     assert gui.radio_state("paint") == "normal"
-    gui.layers.new_button.invoke()
+    gui.layers.build_add_menu().invoke(0)
     gui.root.update()
     assert len(ctrl._layers.ids()) == len(before) + 2
     assert gui.layers.selected_layer == ctrl._selected_layer_id != lid
@@ -238,20 +239,21 @@ def test_colormap_and_range_apply_to_an_image_layer(gui):
     img = _add_image(gui)
     lab = _add_label(gui)
     base_id = ctrl._layers.ids()[0]
-    for lid in (base_id, lab):  # base, label: the controls are disabled
-        _select(gui, lid)
-        assert _state(box.cmap_combo) == "disabled" and _state(box.apply_button) == "disabled"
-        assert _state(box.min_entry) == "disabled" and _state(box.max_entry) == "disabled"
+    _select(gui, base_id)  # the base scan takes the same controls (spec F)
+    assert _state(box.cmap_combo) == "readonly" and _state(box.min_entry) == "normal"
+    _select(gui, lab)  # a label layer follows its index table: source text, no combo, no range
+    assert not box.cmap_combo.grid_info() and not box.range_frame.grid_info()
+    assert box.source_var.get() == "Label table (Segment tool)"
     _select(gui, img)
-    assert _state(box.cmap_combo) == "readonly" and _state(box.apply_button) == "normal"
+    assert _state(box.cmap_combo) == "readonly"
     assert _state(box.min_entry) == "normal" and _state(box.max_entry) == "normal"
-    assert tuple(box.cmap_combo.cget("values")) == ("gray", "hot", "jet", "red", "green", "blue")
+    assert tuple(box.cmap_combo.cget("values")) == ALL_CMAPS
     assert box.cmap_var.get() == "gray" and box.min_var.get() == box.max_var.get() == ""
 
     box.cmap_var.set("hot")
     box.min_var.set("10")
     box.max_var.set("50.5")
-    box.apply_button.invoke()
+    box.apply_style()
     gui.root.update()
     layer = ctrl._layers.get(img)
     assert layer.cmap == "hot" and layer.window == (10.0, 50.5)
@@ -270,7 +272,7 @@ def test_colormap_and_range_apply_to_an_image_layer(gui):
 
     box.min_var.set("")  # empty Min and Max restore the automatic window
     box.max_var.set("")
-    box.apply_button.invoke()
+    box.apply_style()
     gui.root.update()
     assert ctrl._layers.get(img).window is None and ctrl._layers.get(img).cmap == "blue"
 
@@ -286,7 +288,7 @@ def test_invalid_ranges_change_nothing_and_show_an_error(gui):
     box.cmap_var.set("hot")
     box.min_var.set("3")
     box.max_var.set("9")
-    box.apply_button.invoke()
+    box.apply_style()
     gui.root.update()
     before = (ctrl._layers.get(img).cmap, ctrl._layers.get(img).window)
     assert before == ("hot", (3.0, 9.0))
@@ -294,14 +296,14 @@ def test_invalid_ranges_change_nothing_and_show_an_error(gui):
         box.cmap_var.set("red")
         box.min_var.set(lo)
         box.max_var.set(hi)
-        box.apply_button.invoke()
+        box.apply_style()
         gui.root.update()
         assert (ctrl._layers.get(img).cmap, ctrl._layers.get(img).window) == before, (lo, hi)
         assert box.error_var.get() != "", (lo, hi)
     box.cmap_var.set("hot")
     box.min_var.set("1")
     box.max_var.set("2")
-    box.apply_button.invoke()
+    box.apply_style()
     gui.root.update()
     assert box.error_var.get() == "" and ctrl._layers.get(img).window == (1.0, 2.0)
     with pytest.raises(ValueError, match="cmap: got 'nope', expected one of"):
@@ -342,50 +344,30 @@ def test_the_list_follows_the_layers_api(gui):
 def test_icon_buttons_share_one_row_with_tooltips(gui):
     box = gui.layers
     gui.root.update()
-    buttons = (box.new_button, box.up_button, box.down_button, box.delete_button, box.underlay_button)
+    buttons = (box.new_button, box.up_button, box.down_button, box.delete_button)
     assert len({int(b.grid_info()["row"]) for b in buttons}) == 1
     assert len({b.winfo_y() for b in buttons}) == 1
-    assert all(str(b.cget("compound")) == "image" and str(b.cget("image")) for b in buttons[:4])
-    assert str(box.underlay_button.cget("text")) == "Underlay..."
+    assert all(str(b.cget("compound")) == "image" and str(b.cget("image")) for b in buttons)
 
 
 def test_tree_style_has_no_indent_and_check_column_fits_the_image(gui):
     tree = gui.layers.tree
     assert str(tree.cget("style")) == "Layers.Treeview"
     assert int(str(ttk.Style(tree).lookup("Layers.Treeview", "indent") or 0)) == 0
-    assert int(tree.column("#0", "width")) >= 24
+    assert int(tree.column("#0", "width")) == 13 + 2 * 4
     lid = _add_image(gui)
     gui.root.update()
-    x, y, _w, _h = tree.bbox(lid, "#0")
-    assert x >= 0
-    tree.event_generate("<Button-1>", x=x + 5, y=y + 5)
+    x, y = _elem_x(tree, lid, "image")
+    tree.event_generate("<Button-1>", x=x, y=y)
     gui.root.update()
     assert gui.ctrl._layers.get(lid).visible is False
-
-
-def test_underlay_dialog_is_one_instance_and_button_shows_the_state(gui):
-    box = gui.layers
-    box.underlay_button.invoke()
-    gui.root.update()
-    dlg = box.underlay_dialog
-    assert dlg.wm_state() == "normal"
-    gui.root.update_idletasks()
-    box.underlay_button.invoke()
-    assert [w for w in _walk(box) if isinstance(w, type(dlg))] == [dlg]
-    assert box.underlay_combo.winfo_toplevel() is dlg
-    box._refresh_underlay_text("Scan 7 : something very long indeed")
-    assert str(box.underlay_button.cget("text")).startswith("Underlay: Scan 7")
-    assert len(str(box.underlay_button.cget("text"))) <= len("Underlay: ") + 16
-    box._refresh_underlay_text("none")
-    assert str(box.underlay_button.cget("text")) == "Underlay..."
-    dlg.withdraw()
 
 
 def test_colormap_widgets_live_in_the_control_section(gui):
     top = gui.win.tabs.get_tab("Viewer")._tab_instance.top
     box = gui.layers
     control = top.sections["Control"]
-    for w in (box.cmap_combo, box.apply_button, box.min_entry, box.max_entry):
+    for w in (box.cmap_combo, box.histogram, box.min_entry, box.max_entry):
         assert str(w).startswith(str(control))
         assert not str(w).startswith(str(box) + ".")
     img = _add_image(gui, "scanimg")
@@ -448,36 +430,66 @@ def test_underlay_row_follows_the_underlay_and_hides_it(gui):
     assert "__underlay__" not in _listed(gui)
 
 
-def test_scan_opacity_label_and_tooltip(gui):
-    assert str(gui.layers.underlay_opacity_label.cget("text")) == "Scan opacity"
+def test_scan_opacity_label_is_for_the_underlay_row_only(gui):
+    assert str(gui.layers.opacity_title.cget("text")) == "Opacity"
+    ctrl = gui.ctrl
+    grid = ctrl._display_grid()
+    ctrl._ul_choice = (2, 1)
+    ctrl._install_underlay(np.full(grid.shape, 42.0, np.float32), grid.affine)
+    gui.root.update()
+    _select(gui, "__underlay__")
+    assert str(gui.layers.opacity_title.cget("text")) == "Scan opacity"
+    ctrl.clear_underlay()
+    gui.root.update()
+    assert str(gui.layers.opacity_title.cget("text")) == "Opacity"
 
 
-def test_check_column_follows_a_style_indent_and_box_ends_before_the_name(gui):
+def test_box_has_its_own_narrow_column_without_indicator_space(gui):
+    import tkinter as tk
     from brkraw_viewer.ui.tabs.viewer import layers_box as lb
 
     style = ttk.Style(gui.root)
-    old = style.lookup("Layers.Treeview", "indent")
-    style.configure("Layers.Treeview", indent=20)  # simulates Windows, which ignores indent 0
-    try:
-        import tkinter as tk
+    top = tk.Toplevel(gui.root)
+    box = lb.LayersBox(top, callbacks=gui.layers._callbacks)
+    tree = box.tree
+    assert "name" in tree.cget("columns")
+    layout = str(style.layout("Layers.Treeview.Item"))
+    assert "indicator" not in layout and "Treeitem.text" not in layout and "Treeitem.image" in layout
+    assert lb.check_column_width(box.img_on.width()) == box.img_on.width() + 2 * lb._BOX_PAD
+    assert int(tree.column("#0", "width")) == lb.check_column_width(box.img_on.width())
+    assert not bool(tree.column("#0", "stretch"))
+    tree.insert("", "end", iid="probe", text="", values=("scan (base)", "image", ""), image=box.img_on)
+    box.grid(row=0, column=0)
+    top.update()
+    x, y, w, h = tree.bbox("probe", "#0")
+    cy = y + h // 2
+    img_xs = [x + dx for dx in range(w) if tree.identify("element", x + dx, cy) == "image"]
+    assert img_xs and min(img_xs) - x <= lb._BOX_PAD + 2  # no indicator margin before the box
+    assert tree.identify_column(x + 1) == "#0"
+    nx, ny, nw, nh = tree.bbox("probe", "name")
+    assert nx >= x + w - 1 and str(tree.set("probe", "name")) == "scan (base)"
+    top.destroy()
 
-        top = tk.Toplevel(gui.root)
-        box = lb.LayersBox(top, callbacks=gui.layers._callbacks)
-        tree = box.tree
-        width = int(tree.column("#0", "width"))
-        assert width >= 20 + lb._BOX
-        assert int(tree.column("#0", "minwidth")) == width
-        box._rows = []
-        tree.insert("", "end", iid="probe", text="", values=("scan (base)", "image", ""), image=box.img_on)
-        box.grid(row=0, column=0)
-        top.update()
-        x, _y, w, _h = tree.bbox("probe", "#0")
-        nx, _ny, _nw, _nh = tree.bbox("probe", "name")
-        assert x + w <= nx
-        assert 20 + lb._BOX <= nx - x
-        top.destroy()
-    finally:
-        style.configure("Layers.Treeview", indent=int(str(old or 0)))
+
+def _elem_x(tree, iid, kind):
+    col = "#0" if kind == "image" else "name"
+    x, y, w, h = tree.bbox(iid, col)
+    return x + w // 2, y + h // 2
+
+
+def test_click_on_box_toggles_and_click_on_name_only_selects(gui):
+    lid = _add_image(gui, "named")
+    gui.root.update()
+    tree = gui.layers.tree
+    before = gui.ctrl._layers.get(lid).visible
+    x, y = _elem_x(tree, lid, "text")
+    tree.event_generate("<Button-1>", x=x, y=y)
+    gui.root.update()
+    assert gui.ctrl._layers.get(lid).visible == before
+    x, y = _elem_x(tree, lid, "image")
+    tree.event_generate("<Button-1>", x=x, y=y)
+    gui.root.update()
+    assert gui.ctrl._layers.get(lid).visible != before
 
 
 def test_opacity_scale_is_per_layer_and_in_the_control_section(gui):
@@ -488,8 +500,8 @@ def test_opacity_scale_is_per_layer_and_in_the_control_section(gui):
     assert box.opacity_scale in set(_walk(box._style_parent))
     assert box.cmap_combo in set(_walk(box._style_parent))
 
-    _select(gui, base_id)  # the base has no opacity
-    assert "disabled" in box.opacity_scale.state()
+    _select(gui, base_id)  # the base scan has an opacity too (spec F)
+    assert "disabled" not in box.opacity_scale.state()
     ctrl._layers.update(lab, alpha=0.9)
     gui.root.update()
 
@@ -516,20 +528,19 @@ def test_opacity_scale_is_per_layer_and_in_the_control_section(gui):
 
     _select(gui, img)  # switching back shows the layer's own value
     assert float(box.opacity_var.get()) == pytest.approx(40.0)
-    assert ctrl._layers.get(base_id).alpha == 1.0
+    assert ctrl.state.viewer.style.alpha == 1.0
     _select(gui, base_id)
-    assert "disabled" in box.opacity_scale.state()
     box.opacity_scale.set(10)
+    box._on_opacity_move()
+    box._flush_opacity()
     gui.root.update()
-    assert ctrl._layers.get(base_id).alpha == 1.0
+    assert ctrl.state.viewer.style.alpha == pytest.approx(0.1)
 
 
 def _click_check(gui, iid):
     tree = gui.layers.tree
     tree.update()
-    bbox = tree.bbox(iid, "#0")
-    assert bbox
-    x, y = bbox[0] + 3, bbox[1] + bbox[3] // 2
+    x, y = _elem_x(tree, iid, "image")
     tree.event_generate("<Button-1>", x=x, y=y)
     gui.root.update()
 
@@ -553,31 +564,136 @@ def test_non_base_row_still_toggles_on_check_click(gui):
     assert _img(gui.layers.tree, lid) == str(gui.layers.img_off)
 
 
-def test_underlay_dialog_opens_next_to_the_main_window(gui):
-    box = gui.layers
-    gui.root.geometry("600x440+0+0")
-    gui.root.update()
-    box.underlay_button.invoke()
-    gui.root.update()
-    dlg = box.underlay_dialog
-    assert str(dlg.transient()) == str(gui.root.winfo_toplevel())
-    m = re.search(r"([+-]\d+)([+-]\d+)$", dlg.wm_geometry())
-    x, y = int(m.group(1)), int(m.group(2))
-    w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
-    sw, sh = gui.root.winfo_screenwidth(), gui.root.winfo_screenheight()
-    assert 0 <= x and x + w <= sw and 0 <= y and y + h <= sh
+# ----- spec F: full-width layout, changes apply at once, histogram range, presets, label source -----
 
-    def clamp(px, py):
-        return max(0, min(px, sw - w)), max(0, min(py, sh - h))
+def test_changes_apply_at_once_without_an_apply_button(gui):
+    from types import SimpleNamespace
 
-    btn = box.underlay_button
-    below = clamp(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height() + 2)
-    top = gui.root.winfo_toplevel()
-    centre = clamp(
-        top.winfo_rootx() + (top.winfo_width() - w) // 2,
-        top.winfo_rooty() + (top.winfo_height() - h) // 2,
-    )
-    tol = 6
-    assert any(abs(x - ex) <= tol and abs(y - ey) <= tol for ex, ey in (below, centre)), (
-        (x, y), below, centre)
-    dlg.withdraw()
+    ctrl, box = gui.ctrl, gui.layers
+    assert not hasattr(box, "apply_button")
+    img = _add_image(gui)
+    _select(gui, img)
+    box.cmap_var.set("viridis")  # a selection applies
+    box.cmap_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert ctrl._layers.get(img).cmap == "viridis"
+    assert box._preview_name == "viridis"  # the preview strip follows
+    gui.win.tabs.get_tab("Viewer")._tab_instance.top.sections["Control"].set_expanded(True)  # entries must be mapped
+    gui.root.update()
+    box.min_var.set("4")  # Enter applies
+    box.max_var.set("30")
+    gui.root.focus_force()
+    box.min_entry.focus_force()
+    gui.root.update()
+    box.min_entry.event_generate("<Return>")
+    gui.root.update()
+    assert ctrl._layers.get(img).window == (4.0, 30.0)
+    hist = box.histogram  # a drag applies: the min handle moves to a quarter of the way
+    hist.update()
+    assert hist.window == (4.0, 30.0)
+    lo, hi = hist.span
+    x0, x1 = hist.handle_xs()
+    target = hist.x_for(15.0)
+    hist._on_press(SimpleNamespace(x=x0))
+    hist._on_motion(SimpleNamespace(x=(x0 + target) / 2))
+    hist._on_release(SimpleNamespace(x=target))
+    gui.root.update()
+    new_lo, new_hi = ctrl._layers.get(img).window
+    assert new_lo == pytest.approx(hist.value_for(target), abs=1e-6) and new_hi == pytest.approx(30.0)
+    assert box.min_var.get() == f"{new_lo:g}" and box.max_var.get() == "30"
+    hist._on_press(SimpleNamespace(x=hist.handle_xs()[1]))  # the max handle too
+    hist._on_release(SimpleNamespace(x=hist.x_for(hi)))
+    gui.root.update()
+    assert ctrl._layers.get(img).window[1] == pytest.approx(hi, abs=1e-6)
+
+
+def test_histogram_handles_never_cross_and_are_clamped(gui):
+    from types import SimpleNamespace
+
+    from brkraw_viewer.ui.components.range_slider import HistogramRange
+
+    seen = []
+    h = HistogramRange(gui.root, on_change=lambda a, b: seen.append((a, b)), width=101)
+    try:
+        h.set_data(np.log10(1 + np.arange(10.0)), 0.0, 100.0)
+        h.set_window(20.0, 60.0)
+        h._on_press(SimpleNamespace(x=h.x_for(20.0)))
+        h._on_motion(SimpleNamespace(x=h.x_for(90.0)))  # past the max handle: stops just below it
+        h._on_release(SimpleNamespace(x=h.x_for(90.0)))
+        lo, hi = h.window
+        assert lo < hi == 60.0 and lo > 59.0
+        h._on_press(SimpleNamespace(x=h.x_for(lo)))
+        h._on_release(SimpleNamespace(x=-50))  # off the left end: clamped to the data range
+        assert h.window == (0.0, 60.0)
+        assert seen and all(a < b for a, b in seen)
+    finally:
+        h.destroy()
+
+
+def test_range_presets_and_auto(gui):
+    ctrl, box = gui.ctrl, gui.layers
+    img = _add_image(gui)
+    _select(gui, img)
+    from brkraw_viewer.core.window import WINDOW_PRESETS
+
+    assert tuple(box.preset_combo.cget("values")) == tuple(WINDOW_PRESETS)
+    box.preset_var.set("Full range")
+    box.preset_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    data = np.asarray(ctrl._layer_data[img])
+    assert ctrl._layers.get(img).window == (float(data.min()), float(data.max()))
+    box._on_auto()
+    gui.root.update()
+    assert ctrl._layers.get(img).window is None and box.min_var.get() == box.max_var.get() == ""
+    _select(gui, ctrl._layers.ids()[0])  # the base scan: presets and Auto apply to it too
+    box.preset_var.set("Full range")
+    box.preset_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert ctrl.state.viewer.style.window is not None
+    box._on_auto()
+    gui.root.update()
+    assert ctrl.state.viewer.style.window is None
+
+
+def test_base_colormap_from_the_box_is_rendered(gui):
+    ctrl, box = gui.ctrl, gui.layers
+    base = ctrl._layers.ids()[0]
+    _select(gui, base)
+    box.cmap_var.set("hot")
+    box.cmap_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert ctrl.state.viewer.style.cmap == "hot"
+    plane = gui.win.tabs.get_tab("Viewer")._tab_instance.right._xy._last_base
+    assert plane is not None and plane.ndim == 3 and plane.shape[2] == 3 and plane.dtype == np.uint8
+
+
+def test_label_layer_shows_its_source_and_loads_a_table(gui, tmp_path, monkeypatch):
+    ctrl, box = gui.ctrl, gui.layers
+    lab = _add_label(gui)
+    ctrl._layer_data[lab][:] = 0
+    ctrl._layer_data[lab][1:3, 1:3, :] = 1
+    _select(gui, lab)
+    assert box.source_var.get() == "Label table (Segment tool)"
+    assert box.cmap_source_label.grid_info() and box.lut_button.grid_info()
+    assert not box.cmap_combo.grid_info() and not box.range_frame.grid_info()
+    f = tmp_path / "t_dseg.tsv"
+    f.write_text("index\tname\tcolor\n1\tcortex\t#FF0000\n")
+    from tkinter import filedialog
+
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(f))
+    box.lut_button.invoke()
+    gui.root.update()
+    assert box.source_var.get() == "Custom (t_dseg.tsv)"
+    assert ctrl.label_table(lab)[1]["name"] == "cortex"
+    bad = tmp_path / "bad.txt"
+    bad.write_text("junk\n")
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(bad))
+    box.import_lut()
+    assert box.error_var.get() != "" and box.source_var.get() == "Custom (t_dseg.tsv)"
+    img = _add_image(gui)  # an image layer shows the colormap combo again
+    _select(gui, img)
+    assert box.cmap_combo.grid_info() and box.range_frame.grid_info() and not box.cmap_source_label.grid_info()
+    box.cmap_var.set("labels")  # the automatic table: no range
+    box.cmap_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert ctrl._layers.get(img).cmap == "labels" and not box.range_frame.grid_info()

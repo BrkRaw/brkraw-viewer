@@ -5,7 +5,6 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Optional, Any
 
-from brkraw_viewer.ui.windows.hook_options import HookOptionsDialog, refresh_open_dialog, show_hook_options
 
 class ConvertTab:
     TITLE = "Convert"
@@ -72,10 +71,9 @@ class ConvertTab:
         self._flip_z_check: Optional[ttk.Checkbutton] = None
 
         # hook vars
-        self._hook_enabled_var = tk.BooleanVar(master=parent, value=True)
+        self._hook_enabled_var = tk.BooleanVar(master=parent, value=False)
         self._hook_name_var = tk.StringVar(master=parent, value="None")
         self._hook_args: Optional[dict] = None
-        self._hook_options_dialog: Optional[HookOptionsDialog] = None
 
         self._build()
         self._update_convert_space_controls()
@@ -262,22 +260,13 @@ class ConvertTab:
         self._flip_z_check = ttk.Checkbutton(flip_row, text="Z", variable=self._flip_z_var)
         self._flip_z_check.pack(side=tk.LEFT, padx=(6, 0))
 
+        # The hook state (name, Apply, options) is the one in the top bar; this line only shows it.
         hook_frame = ttk.LabelFrame(convert_left, text="", padding=(6, 6))
         hook_frame.grid(row=7, column=0, sticky="ew", pady=(0, 0))
-        hook_frame.columnconfigure(2, weight=1)
-        ttk.Checkbutton(
-            hook_frame,
-            text="",
-            variable=self._hook_enabled_var,
-            command=self._on_hook_toggle,
-        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
-        ttk.Label(hook_frame, text="Available Hook:").grid(row=0, column=1, sticky="w")
-        ttk.Label(hook_frame, textvariable=self._hook_name_var).grid(row=0, column=2, sticky="w", padx=(6, 0))
-        ttk.Button(
-            hook_frame,
-            text="Edit Options",
-            command=self._open_hook_options,
-        ).grid(row=0, column=3, sticky="e", padx=(8, 0))
+        self._hook_line_var = tk.StringVar(master=self.frame, value="")
+        self._hook_line = ttk.Label(hook_frame, textvariable=self._hook_line_var)
+        self._hook_line.grid(row=0, column=0, sticky="w")
+        self._refresh_hook_line()
 
         actions = ttk.Frame(convert_left)
         actions.grid(row=8, column=0, sticky="ew", pady=(10, 0))
@@ -561,23 +550,6 @@ class ConvertTab:
         if callable(handler):
             handler(self._output_dir_var.get())
 
-    def _open_hook_options(self) -> None:
-        hook_name = (self._hook_name_var.get() or "").strip()
-
-        def _apply(values: dict) -> None:
-            self._hook_args = dict(values)
-            handler = getattr(self._cb, "on_convert_hook_options_apply", None)
-            if callable(handler):
-                handler(hook_name, self._hook_args)
-
-        show_hook_options(
-            self,
-            self.frame,
-            hook_name=hook_name,
-            hook_args=self._hook_args,
-            on_apply=_apply,
-        )
-
     def _on_convert(self) -> None:
         handler = getattr(self._cb, "on_convert_submit", None)
         if not callable(handler):
@@ -601,17 +573,22 @@ class ConvertTab:
             use_viewer_orientation=self._use_viewer_orientation_var.get(),
         )
 
-    def _on_hook_toggle(self) -> None:
-        handler = getattr(self._cb, "on_convert_hook_toggle", None)
-        if callable(handler):
-            handler(self._hook_enabled_var.get())
+    def _refresh_hook_line(self) -> None:
+        name = (self._hook_name_var.get() or "").strip()
+        if not name or name == "None":
+            text = "Hook: none for this scan"
+        elif self._hook_enabled_var.get():
+            text = f"Hook: {name} (applied; set in the top bar)"
+        else:
+            text = f"Hook: {name} (not applied; set in the top bar)"
+        self._hook_line_var.set(text)
 
     def set_hook_state(self, hook_name: str, enabled: bool, hook_args: Optional[dict]) -> None:
+        """Show the top-bar hook state (read-only); the values here are what Convert submits."""
         self._hook_name_var.set(hook_name or "None")
         self._hook_enabled_var.set(bool(enabled))
         self._hook_args = dict(hook_args) if isinstance(hook_args, dict) else None
-        # an open Hook Options window shows what was applied, also when it was applied in the Viewer tab
-        refresh_open_dialog(self, (hook_name or "").strip(), self._hook_args)
+        self._refresh_hook_line()
 
     def set_layout_fields(
         self,

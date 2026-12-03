@@ -66,6 +66,9 @@ class LabelEditor:
         self.max_undo_bytes = int(max_undo_bytes)
         self.shape = shape
         self.brush_size = 1
+        self.three_d = False  # the brush also spans neighbouring slices (sphere / cube)
+        self._threshold: Optional[Tuple[float, float]] = None
+        self._threshold_source: Optional[np.ndarray] = None
         self._mode = "paint"
         self._label = 1
         self._undo: List[Tuple[np.ndarray, np.ndarray]] = []
@@ -97,6 +100,11 @@ class LabelEditor:
             raise ValueError(f"label: got {value!r}, expected an integer > 0")
         self._label = int(value)
 
+    def set_shape(self, shape: str) -> None:
+        if shape not in BRUSH_SHAPES:
+            raise ValueError(f"shape: got {shape!r}, expected one of {list(BRUSH_SHAPES)}")
+        self.shape = shape
+
     def set_brush(self, size: int) -> None:
         try:
             ok = not isinstance(size, bool) and int(size) == size and int(size) >= 1
@@ -105,6 +113,35 @@ class LabelEditor:
         if not ok:
             raise ValueError(f"brush_size: got {size!r}, expected an integer >= 1")
         self.brush_size = int(size)
+
+    def set_three_d(self, on: bool) -> None:
+        """3-D brush on or off; the size is then a diameter in voxels along every axis."""
+        self.three_d = bool(on)
+
+    def set_threshold(self, low: float, high: float, source: np.ndarray) -> None:
+        """Paint only voxels whose ``source`` intensity lies in [low, high] (paint mode only).
+
+        ``source`` has the shape of the label array (one intensity per label voxel).
+        """
+        try:
+            lo, hi = float(low), float(high)
+        except (TypeError, ValueError):
+            raise ValueError(f"threshold: got {(low, high)!r}, expected two numbers") from None
+        if not (np.isfinite(lo) and np.isfinite(hi)) or lo > hi:
+            raise ValueError(f"threshold: got {(low, high)!r}, expected finite low <= high")
+        src = np.asarray(source)
+        if src.shape != self.data.shape:
+            raise ValueError(f"threshold source: got shape {src.shape}, expected {self.data.shape}")
+        self._threshold = (lo, hi)
+        self._threshold_source = src
+
+    def clear_threshold(self) -> None:
+        self._threshold = None
+        self._threshold_source = None
+
+    @property
+    def threshold(self) -> Optional[Tuple[float, float]]:
+        return self._threshold
 
     # -- painting ---------------------------------------------------------
     def _value(self) -> int:
@@ -124,31 +161,44 @@ class LabelEditor:
     def _dab(self, axis: int, index: int, row: int, col: int, value: int) -> Optional[BBox]:
         ra, ca = self._slice_dims(axis)
         h, w = self.data.shape[ra], self.data.shape[ca]
+        n = self.data.shape[axis]
         index = int(index)
-        if not (0 <= index < self.data.shape[axis]) or not (0 <= row < h) or not (0 <= col < w):
+        if not (0 <= index < n) or not (0 <= row < h) or not (0 <= col < w):
             return None
         size = self.brush_size
         half_lo = (size - 1) // 2
         half_hi = size // 2
         r0, r1 = max(0, row - half_lo), min(h - 1, row + half_hi)
         c0, c1 = max(0, col - half_lo), min(w - 1, col + half_hi)
-        yy, xx = np.ogrid[r0 : r1 + 1, c0 : c1 + 1]
+        if self.three_d:
+            i0, i1 = max(0, index - half_lo), min(n - 1, index + half_hi)
+        else:
+            i0 = i1 = index
+        ii, yy, xx = np.ogrid[i0 : i1 + 1, r0 : r1 + 1, c0 : c1 + 1]
         if self.shape == "square" or size == 1:
-            mask = np.ones((r1 - r0 + 1, c1 - c0 + 1), dtype=bool)
+            mask = np.ones((i1 - i0 + 1, r1 - r0 + 1, c1 - c0 + 1), dtype=bool)
         else:
             eff_r = min(half_lo, half_hi)
-            mask = (yy - row) ** 2 + (xx - col) ** 2 <= eff_r * eff_r
-        sel: List[object] = [index, index, index]
-        sel[ra] = slice(r0, r1 + 1)
-        sel[ca] = slice(c0, c1 + 1)
-        sub = self.data[tuple(sel)]
+            d2 = (yy - row) ** 2 + (xx - col) ** 2
+            if self.three_d:
+                d2 = d2 + (ii - index) ** 2
+            mask = d2 <= eff_r * eff_r
+        order = [axis, ra, ca]  # mask axes are (slice, row, col); the array wants its own axis order
+        mask = mask.transpose([order.index(a) for a in range(3)])
+        starts = [0, 0, 0]
+        starts[axis], starts[ra], starts[ca] = i0, r0, c0
+        sel = [slice(0, 0)] * 3
+        sel[axis], sel[ra], sel[ca] = slice(i0, i1 + 1), slice(r0, r1 + 1), slice(c0, c1 + 1)
+        sel_t = tuple(sel)
+        sub = self.data[sel_t]
+        if self._threshold is not None and self._mode == "paint" and self._threshold_source is not None:
+            lo, hi = self._threshold
+            src = self._threshold_source[sel_t]
+            mask = mask & (src >= lo) & (src <= hi)  # NaN fails both
         changed = mask & (sub != value)
-        rr, cc = np.nonzero(changed)
-        if rr.size:
-            coords: List[object] = [index, index, index]
-            coords[ra] = rr + r0
-            coords[ca] = cc + c0
-            key = tuple(coords)
+        nz = np.nonzero(changed)
+        if nz[0].size:
+            key = tuple(nz[a] + starts[a] for a in range(3))
             flat = np.ravel_multi_index(key, self.data.shape)
             old = self.data[key].copy()
             self.data[key] = value
@@ -185,6 +235,123 @@ class LabelEditor:
                 for r, c in iter_line_rc(ra, ca, rb, cb):
                     box = _union(box, self._dab(axis, index, r, c, value))
             return box
+
+        return self._run(go)
+
+    def fill(self, axis: int, index: int, row: float, col: float) -> int:
+        """2D flood fill (4-connected) of the region around (row, col) in one slice.
+
+        The region is every voxel connected to the seed that holds the seed's value; it is set to the
+        active label (0 in erase mode). One undo step. Returns how many voxels changed (0 when the seed
+        is outside the slice or already holds the value).
+        """
+        value = self._value()
+        ra, ca = self._slice_dims(axis)
+        r, c = int(round(row)), int(round(col))
+        h, w = self.data.shape[ra], self.data.shape[ca]
+        index = int(index)
+        if not (0 <= index < self.data.shape[axis]) or not (0 <= r < h) or not (0 <= c < w):
+            return 0
+        sel: List[object] = [index, index, index]
+        sel[ra] = slice(None)
+        sel[ca] = slice(None)
+        plane = self.data[tuple(sel)]
+        seed = plane[r, c]
+        if seed == value:
+            return 0
+        same = plane == seed
+        region = np.zeros((h, w), dtype=bool)
+        stack = [(r, c)]
+        while stack:
+            y, x = stack.pop()
+            if region[y, x] or not same[y, x]:
+                continue
+            lo = x
+            while lo > 0 and same[y, lo - 1] and not region[y, lo - 1]:
+                lo -= 1
+            hi = x
+            while hi < w - 1 and same[y, hi + 1] and not region[y, hi + 1]:
+                hi += 1
+            region[y, lo : hi + 1] = True
+            for ny in (y - 1, y + 1):
+                if 0 <= ny < h:
+                    open_ = same[ny, lo : hi + 1] & ~region[ny, lo : hi + 1]
+                    prev = False
+                    for k, flag in enumerate(open_):
+                        if flag and not prev:
+                            stack.append((ny, lo + k))
+                        prev = bool(flag)
+        rr, cc = np.nonzero(region)
+        coords: List[object] = [index, index, index]
+        coords[ra] = rr
+        coords[ca] = cc
+        key = tuple(coords)
+
+        def go() -> int:
+            flat = np.ravel_multi_index(key, self.data.shape)
+            old = self.data[key].copy()
+            self.data[key] = value
+            if self._active is not None:
+                self._active.append((flat, old))
+            return int(rr.size)
+
+        return self._run(go)
+
+    def fill_polygon(self, axis: int, index: int, points: Sequence[Tuple[float, float]]) -> int:
+        """Fill the inside of a closed outline (``points`` as (row, col), at least 3) in one slice.
+
+        Even-odd rule on voxel centres; the outline's own voxels count as inside. The value is the
+        active label (0 in erase mode); the brush size, 3-D option and threshold do not apply.
+        One undo step. Returns how many voxels changed.
+        """
+        value = self._value()
+        ra, ca = self._slice_dims(axis)
+        index = int(index)
+        if not (0 <= index < self.data.shape[axis]):
+            return 0
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+        if pts.shape[0] < 3 or not np.all(np.isfinite(pts)):
+            raise ValueError(f"points: got {pts.shape[0]} finite point(s), expected at least 3")
+        h, w = self.data.shape[ra], self.data.shape[ca]
+        r0 = max(0, int(np.floor(pts[:, 0].min())))
+        r1 = min(h - 1, int(np.ceil(pts[:, 0].max())))
+        c0 = max(0, int(np.floor(pts[:, 1].min())))
+        c1 = min(w - 1, int(np.ceil(pts[:, 1].max())))
+        if r1 < r0 or c1 < c0:
+            return 0
+        yy, xx = np.mgrid[r0 : r1 + 1, c0 : c1 + 1]
+        inside = np.zeros(yy.shape, dtype=bool)
+        nxt = np.roll(pts, -1, axis=0)
+        for (ya, xa), (yb, xb) in zip(pts, nxt):
+            if ya == yb:
+                continue
+            cross = (ya > yy) != (yb > yy)
+            xcut = (xb - xa) * (yy - ya) / (yb - ya) + xa
+            inside ^= cross & (xx < xcut)
+        closed = np.vstack([pts, pts[:1]])
+        for (ya, xa), (yb, xb) in zip(closed[:-1], closed[1:]):  # the outline itself
+            for r, c in iter_line_rc(round(ya), round(xa), round(yb), round(xb)):
+                if r0 <= r <= r1 and c0 <= c <= c1:
+                    inside[r - r0, c - c0] = True
+        sel: List[object] = [index, index, index]
+        sel[ra] = slice(r0, r1 + 1)
+        sel[ca] = slice(c0, c1 + 1)
+        sub = self.data[tuple(sel)]
+        rr, cc = np.nonzero(inside & (sub != value))
+        if rr.size == 0:
+            return 0
+        coords: List[object] = [index, index, index]
+        coords[ra] = rr + r0
+        coords[ca] = cc + c0
+        key = tuple(coords)
+
+        def go() -> int:
+            flat = np.ravel_multi_index(key, self.data.shape)
+            old = self.data[key].copy()
+            self.data[key] = value
+            if self._active is not None:
+                self._active.append((flat, old))
+            return int(rr.size)
 
         return self._run(go)
 

@@ -98,18 +98,10 @@ class Gui:
     def radio(self, text):
         return find_roi_radio(self.right, text)
 
-    def _set_selection(self, on):
-        box = self.right._tool_box
-        if bool(box.selection_var.get()) != on:
-            box.selection_check.invoke()
-
     def choose(self, text):
         """"Off" is the Crosshair mode; "Square" / "Circle" are Selection with that shape."""
-        if text == "Off":
-            self._set_selection(False)
-        else:
-            self._set_selection(True)
-            self.radio(text).invoke()
+        box = self.right._tool_box
+        box.tool_buttons["crosshair" if text == "Off" else text.lower()].invoke()
         self.root.update()
 
     def xy_of(self, plane, row, col):
@@ -227,10 +219,10 @@ def test_s3_open_dataset_select_scan_11_and_switch_roi_tool(real):
     _open_scan(g)
     for text in ("Square", "Circle"):
         g.choose(text)
-        assert g.right._tool_box.selection_var.get(), "Selection not selected"
+        assert g.right._tool_box.radio_mode == "selection", "Selection not selected"
         assert g.radio(text).instate(["selected"]), f"ROI shape {text!r} not selected"
     g.choose("Off")
-    assert not g.right._tool_box.selection_var.get()
+    assert g.right._tool_box.radio_mode == "crosshair"
 
 
 def _assert_mask_in_drag_bounds(g, tool, mask):

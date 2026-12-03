@@ -18,8 +18,10 @@ class PluginManagerPanel(ttk.Frame):
         runner: svc.Runner = svc.subprocess_runner,
         on_changed: Optional[Callable[[str, str], None]] = None,
         lazy: bool = False,
+        kinds: Optional[List[str]] = None,
     ) -> None:
         super().__init__(parent)
+        self._kinds = list(kinds) if kinds else None
         self._runner = runner
         self._on_changed = on_changed
         self.win = self
@@ -74,6 +76,10 @@ class PluginManagerPanel(ttk.Frame):
     def refresh(self) -> None:
         self._catalog, _src = svc.load_catalog(svc.configured_catalog_url(), extra=svc.configured_extra_entries())
         self._installed = svc.discover_installed(catalog=self._catalog)
+        if self._kinds:
+            wanted = set(self._kinds)
+            self._catalog = [e for e in self._catalog if wanted & set(e.kinds)]
+            self._installed = [p for p in self._installed if wanted & set(p.kinds)]
         self._inst.delete(*self._inst.get_children())
         for p in self._installed:
             self._inst.insert("", "end", iid=p.name, text=p.name,
@@ -204,3 +210,20 @@ class PluginManagerWindow:
         self.win.rowconfigure(0, weight=1)
         self.panel = PluginManagerPanel(self.win, runner=runner, on_changed=on_changed)
         self.panel.grid(row=0, column=0, sticky="nsew")
+
+
+def open_plugin_manager(
+    parent: tk.Misc,
+    on_changed: Optional[Callable[[str, str], None]] = None,
+    kinds: Optional[List[str]] = None,
+    runner: svc.Runner = svc.subprocess_runner,
+) -> tk.Toplevel:
+    """Open the one plugin manager window, optionally filtered by plugin kind."""
+    win = tk.Toplevel(parent)
+    win.title("Plugin manager")
+    win.columnconfigure(0, weight=1)
+    win.rowconfigure(0, weight=1)
+    panel = PluginManagerPanel(win, runner=runner, on_changed=on_changed, kinds=kinds)
+    panel.grid(row=0, column=0, sticky="nsew")
+    setattr(win, "panel", panel)
+    return win

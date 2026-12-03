@@ -4,19 +4,19 @@ Viewer extensions (brkraw-fmri, brkraw-backup, brkraw-dti, brkraw-mrs, brkraw-bi
 
 ## Open it
 
-The **Plugins** tab of the main window lists the installed plugins and a catalog of known ones. The Extensions window has no **Plugins...** button; use the **Plugins** tab.
+Open the **Extensions** tab and press the **+** button next to the extension list (or **Install**, shown when no extension is installed). The Plugin manager window lists the installed viewer extensions and a catalog of known ones. The main window has no Plugins tab. In the Config tab, **Manage packages...** in the Packages section opens the same window for CLI plugins.
 
 ## Actions
 
 - Install a catalog plugin, update an installed one, or remove it.
 - Install by name: type a package name (for example `brkraw-dti`) to install a plugin that is not in the catalog.
 - The installer is uv when available, otherwise pip, and it acts on the running environment. The exact command is shown before it runs.
-- In the Windows and macOS installer builds the tab uses the uv bundled with the installer. The viewer finds it through the `BRKRAW_UV` environment variable (set it to the path of uv if uv is installed elsewhere). When neither uv nor pip is available, the tab says so and tells you what to do instead of failing silently.
-- After an install, the extension list in the Extensions tab refreshes by itself, so a newly installed extension can be chosen at once. Updating or removing an extension that is already loaded needs a restart of the viewer; the tab says so.
+- In the Windows and macOS installer builds the window uses the uv bundled with the installer. The viewer finds it through the `BRKRAW_UV` environment variable (set it to the path of uv if uv is installed elsewhere). When neither uv nor pip is available, the window says so and tells you what to do instead of failing silently.
+- After an install, the extension list in the Extensions tab refreshes by itself, so a newly installed extension can be chosen at once. Updating or removing an extension that is already loaded needs a restart of the viewer; the window says so.
 
 ## niseg
 
-niseg (neural-network segmentation) is in the catalog. Select it in the Plugins tab and press Install; its dependency torch is installed together with niseg, so the first install is large and can take several minutes.
+niseg (neural-network segmentation) is in the catalog. Select it in the Plugin manager and press Install; its dependency torch is installed together with niseg, so the first install is large and can take several minutes.
 
 ## Catalog
 

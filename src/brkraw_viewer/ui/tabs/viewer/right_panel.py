@@ -5,7 +5,6 @@ from tkinter import ttk, messagebox
 from typing import Optional
 
 from brkraw_viewer.core.roi import RoiDrag, plane_axis
-from brkraw_viewer.core.window import WINDOW_PRESETS
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
 from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 
@@ -76,6 +75,7 @@ class ViewerRightPanel(ttk.Frame):
         self._stroke_button: Optional[int] = None
         self._tool_box = tool_box if tool_box is not None else RoiToolBox(self, callbacks=callbacks)
         self._paint = self._tool_box.paint
+        self._paint.set_outline_sink(self._draw_outline)
         self._tool_box.set_listener(self._on_tool_mode)
 
         viewer_host = ttk.Frame(self)
@@ -121,8 +121,14 @@ class ViewerRightPanel(ttk.Frame):
                 vp.bind_canvas(f"<ButtonRelease-{n}>", lambda e, p=plane, n=n: self._on_tool_release(p, e, n))
             for n in erase_buttons:
                 vp.bind_canvas(f"<Double-ButtonPress-{n}>", lambda e, p=plane, n=n: self._on_window_reset(p, n))
+            vp.bind_canvas("<Double-ButtonPress-1>", lambda e, p=plane: self._on_tool_double(p, e))
             vp.bind_canvas("<Escape>", lambda _e: self._on_tool_escape())
             vp.bind_canvas("<Control-z>", lambda _e: self._paint.undo())
+            vp.bind_canvas("<bracketleft>", lambda _e: self._on_brush_key(-1))  # [ shrinks the brush
+            vp.bind_canvas("<bracketright>", lambda _e: self._on_brush_key(1))  # ] grows it
+            vp.bind_canvas("<Motion>", lambda e, p=plane: self._on_brush_cursor(p, e))
+            vp.bind_canvas("<Leave>", lambda _e, p=plane: self._views[p].clear_brush_preview())
+            vp.bind_canvas("<Enter>", lambda _e, p=plane: self._focus_canvas(p))
 
         bottom_bar = ttk.Frame(self)
         bottom_bar.grid(row=2, column=0, sticky="ew", pady=(6, 0))
@@ -154,7 +160,7 @@ class ViewerRightPanel(ttk.Frame):
         )
         sp_row.pack(side=tk.LEFT)
 
-        self._build_window_controls(bottom_bar)
+        self._win_drag: Optional[dict] = None  # the canvas window drag (the Window bar is gone, spec G)
 
         self._slicepack_box = slicepack_box
         self._frame_box = frame_inner
@@ -167,72 +173,9 @@ class ViewerRightPanel(ttk.Frame):
 
     # ----- window / level of the base image -----
 
-    def _build_window_controls(self, bottom_bar: ttk.Frame) -> None:
-        self._win_min_var = tk.StringVar(master=self, value="")
-        self._win_max_var = tk.StringVar(master=self, value="")
-        self._win_preset_var = tk.StringVar(master=self, value=next(iter(WINDOW_PRESETS)))
-        self._win_drag: Optional[dict] = None
-        row = ttk.Frame(self)
-        row.grid(row=3, column=0, sticky="ew", pady=(4, 0))
-        ttk.Label(row, text="Window").pack(side=tk.LEFT, padx=(0, 4))
-        self._win_min_entry = ttk.Entry(row, textvariable=self._win_min_var, width=9)
-        self._win_min_entry.pack(side=tk.LEFT)
-        self._win_min_scale = tk.Scale(
-            row, from_=0.0, to=1.0, resolution=0.0, orient=tk.HORIZONTAL, showvalue=False, length=110,
-            command=lambda v: self._on_window_scale(),
-        )
-        self._win_min_scale.pack(side=tk.LEFT, padx=(2, 6))
-        self._win_max_entry = ttk.Entry(row, textvariable=self._win_max_var, width=9)
-        self._win_max_entry.pack(side=tk.LEFT)
-        self._win_max_scale = tk.Scale(
-            row, from_=0.0, to=1.0, resolution=0.0, orient=tk.HORIZONTAL, showvalue=False, length=110,
-            command=lambda v: self._on_window_scale(),
-        )
-        self._win_max_scale.pack(side=tk.LEFT, padx=(2, 6))
-        for entry in (self._win_min_entry, self._win_max_entry):
-            entry.bind("<Return>", lambda _e: self._on_window_entry())
-            entry.bind("<FocusOut>", lambda _e: self._on_window_entry())
-        combo = ttk.Combobox(
-            row, textvariable=self._win_preset_var, values=list(WINDOW_PRESETS), state="readonly", width=13
-        )
-        combo.pack(side=tk.LEFT, padx=(0, 4))
-        combo.bind("<<ComboboxSelected>>", lambda _e: self._on_window_preset())
-        ttk.Button(row, text="Auto", width=5, command=self._on_window_auto).pack(side=tk.LEFT)
-        self._win_span = (0.0, 1.0)
-
     def set_window(self, vmin: float, vmax: float, lo: float, hi: float, *, auto: bool = True) -> None:
-        """Show the window in use (vmin, vmax) over the data range (lo, hi)."""
-        self._suspend_callbacks = True
-        try:
-            self._win_span = (float(lo), float(hi))
-            for scale in (self._win_min_scale, self._win_max_scale):
-                scale.configure(from_=float(lo), to=float(hi), resolution=(float(hi) - float(lo)) / 500.0)
-            self._win_min_scale.set(float(vmin))
-            self._win_max_scale.set(float(vmax))
-            self._win_min_var.set(f"{float(vmin):.6g}")
-            self._win_max_var.set(f"{float(vmax):.6g}")
-            if auto:
-                self._win_preset_var.set(next(iter(WINDOW_PRESETS)))
-        finally:
-            self._suspend_callbacks = False
-
-    def _send_window(self, vmin: object, vmax: object) -> None:
-        if self._suspend_callbacks:
-            return
-        handler = getattr(self._callbacks, "on_viewer_window_change", None)
-        if callable(handler):
-            handler(vmin, vmax)
-
-    def _on_window_entry(self) -> None:
-        self._send_window(self._win_min_var.get(), self._win_max_var.get())
-
-    def _on_window_scale(self) -> None:
-        self._send_window(self._win_min_scale.get(), self._win_max_scale.get())
-
-    def _on_window_preset(self) -> None:
-        handler = getattr(self._callbacks, "on_viewer_window_preset", None)
-        if callable(handler):
-            handler(self._win_preset_var.get())
+        """Kept for the controller's push; the range now lives in the Layer box (spec G removed the Window bar)."""
+        return None
 
     def _on_window_auto(self) -> None:
         handler = getattr(self._callbacks, "on_viewer_window_reset", None)
@@ -348,6 +291,9 @@ class ViewerRightPanel(ttk.Frame):
             self._cancel_roi_drag()  # leaving Selection drops a drag in progress (ROIs stay)
         if mode != "drawing":
             self._stroke_button = None  # the box already ended any stroke
+            for vp in self._views.values():
+                vp.clear_brush_preview()
+                vp.clear_lasso_outline()
         self._roi_drag.set_tool(tool)
         self._roi_tool_var.set(tool)
         self._sync_click_enabled()
@@ -379,6 +325,20 @@ class ViewerRightPanel(ttk.Frame):
             except Exception:
                 pass
 
+    def _on_tool_double(self, plane: str, event) -> None:
+        """Second press of a double-click: closes an open lasso polygon, else acts as a plain press."""
+        if self._tool_box.mode == "drawing" and self._paint.tool == "lasso" and self._paint.polygon_open:
+            self._paint.close_lasso()
+            return
+        self._on_tool_press(plane, event, 1)
+
+    def _draw_outline(self, plane: Optional[str], points: list, closed: bool) -> None:
+        for name, vp in self._views.items():
+            if plane is not None and name == plane and points:
+                vp.set_lasso_outline(points, closed=closed)
+            else:
+                vp.clear_lasso_outline()
+
     def _on_tool_move(self, plane: str, event, button: int = 1) -> None:
         mode = self._tool_box.mode
         if self._window_button(button):
@@ -407,12 +367,49 @@ class ViewerRightPanel(ttk.Frame):
             self._stroke_button = None
             self._paint.release()
 
+    def _focus_canvas(self, plane: str) -> None:
+        """Keys ([ ] Esc Ctrl+Z) go to the view the pointer is over while a paint tool is pressed."""
+        if self._tool_box.mode == "drawing":
+            try:
+                self._views[plane]._canvas.focus_set()
+            except Exception:
+                pass
+
+    def _on_brush_key(self, delta: int) -> None:
+        if self._tool_box.mode == "drawing" and self._paint.tool not in ("fill", "lasso"):
+            self._paint.adjust_brush(delta)
+            self._refresh_brush_cursor()
+
+    def _on_brush_cursor(self, plane: str, event) -> None:
+        """The brush outline follows the pointer (the exact voxel footprint of the brush)."""
+        self._last_brush_event = (plane, event)
+        if self._tool_box.mode != "drawing" or self._paint.tool in ("fill", "lasso"):
+            self._views[plane].clear_brush_preview()
+            return
+        rc = self._roi_rc(plane, event)
+        if rc is None:
+            self._views[plane].clear_brush_preview()
+            return
+        size = 1 if self._paint.tool == "fill" else self._paint.brush_size()
+        self._views[plane].set_brush_preview(
+            rc[0], rc[1], size=size, shape="circle" if self._paint.brush_shape() == "disc" else "square",
+            color="#ff5050" if self._paint.tool == "eraser" else "#ffcc00",
+        )
+
+    def _refresh_brush_cursor(self) -> None:
+        last = getattr(self, "_last_brush_event", None)
+        if last is not None:
+            self._on_brush_cursor(*last)
+
     def _on_tool_escape(self) -> None:
         if self._tool_box.mode == "drawing":
             self._stroke_button = None
             self._paint.cancel()
+            self._tool_box.set_tool("crosshair")  # Esc leaves the paint tool for the crosshair
         elif self._tool_box.mode == "selection":
-            self._on_roi_escape()  # Esc ends the sticky Selection mode
+            self._on_roi_escape()  # Esc ends the sticky ROI drag tool
+        else:
+            self._tool_box.clear_selection()  # Esc in Crosshair deselects the ROI (the voxel plot is reachable again)
 
     def _roi_rc(self, plane: str, event):
         return self._views[plane].canvas_to_image(int(event.x), int(event.y))
@@ -606,6 +603,14 @@ class ViewerRightPanel(ttk.Frame):
             self._slicepack_var.set(int(slicepack))
         finally:
             self._suspend_callbacks = False
+
+    def set_crosshair_style(self, style: Optional[dict]) -> None:
+        for vp in (self._xz, self._xy, self._zy):
+            vp.set_crosshair_style(style)
+
+    def set_smooth(self, smooth: bool) -> None:
+        for vp in (self._xz, self._xy, self._zy):
+            vp.set_smooth(smooth)
 
     def set_views(
         self,

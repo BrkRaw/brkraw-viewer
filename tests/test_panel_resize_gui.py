@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+from tkinter import ttk
+
 from brkraw_viewer.app.controller import viewer as viewer_module
 from brkraw_viewer.ui.tabs.viewer.layout import MIN_PANEL_WIDTH
 from brkraw_viewer.ui.tabs.viewer.top_panel import ViewerTopPanel
@@ -38,7 +40,7 @@ def test_unfolding_a_section_leaves_the_width_unchanged(gui):
     panel = _panel(gui)
     width = panel.winfo_width()
     assert width >= MIN_PANEL_WIDTH
-    for name in ("Segment tool", "Hook", "Control"):
+    for name in ("Segment tool", "Control"):
         panel.sections[name].set_expanded(True)
         _settle(gui)
         assert panel.winfo_width() == width, name
@@ -163,7 +165,7 @@ def _col0_width(frame) -> int:
 def test_one_shared_label_column(gui):
     panel = _panel(gui)
     _expand_all(gui, panel)
-    frames = [panel.orientation_frame, panel.tool_box, panel.segment_box.paint.frame, panel.hook_frame, panel.control_frame]
+    frames = [panel.orientation_frame, panel.tool_box, panel.segment_box.paint.frame, panel.control_frame]
     widths = [_col0_width(f) for f in frames]
     assert len(set(widths)) == 1 and widths[0] > 20, widths
 
@@ -192,22 +194,35 @@ def test_segment_buttons_one_right_aligned_row_of_equal_width(gui):
 def test_roi_and_orientation_buttons_right_aligned(gui):
     panel = _panel(gui)
     _expand_all(gui, panel)
-    for button in (panel.tool_box.delete_button, panel._reset_button, panel._hook_options_button):
+    for button in (panel.tool_box.delete_button, panel._reset_button):
         row = button.master
         assert row.winfo_width() - (button.winfo_x() + button.winfo_width()) <= 1, button
     plot = panel.tool_box.plot_button
-    assert plot.master.winfo_width() - (plot.winfo_x() + plot.winfo_width()) <= 1
+    assert plot.master is panel.tool_box.delete_button.master and plot.winfo_x() < panel.tool_box.delete_button.winfo_x()
     assert int(panel.tool_box.tree.cget("height")) == 4
 
 
-def test_selection_and_shape_share_one_row(gui):
+def test_roi_tools_and_plot_share_one_row(gui):
     panel = _panel(gui)
+    _expand_all(gui, panel)
     box = panel.tool_box
-    box.selection_check.invoke()
     _settle(gui)
-    assert box.shape_row.winfo_ismapped()
-    assert abs(box.selection_check.winfo_rooty() - box.shape_row.winfo_rooty()) <= 8
-    assert box.selection_check.winfo_rootx() < box.shape_row.winfo_rootx()
+    ys = {b.winfo_rooty() for b in (*box.tool_buttons.values(), box.plot_button, box.delete_button)}
+    assert max(ys) - min(ys) <= 2
+
+
+def test_reset_sits_on_the_flip_row(gui):
+    panel = _panel(gui)
+    _expand_all(gui, panel)
+    _settle(gui)
+    reset = panel._reset_button
+    flips = [w for w in reset.master.winfo_children() if isinstance(w, ttk.Checkbutton)]
+    assert [str(w.cget("text")) for w in flips] == ["X", "Y", "Z"]
+    assert reset.master is flips[0].master  # the Flip row holds the three checks and RESET
+    assert reset.winfo_rootx() > max(w.winfo_rootx() for w in flips)  # RESET at the right end
+    assert abs(reset.winfo_rooty() - flips[0].winfo_rooty()) <= 8
+    assert int(reset.master.grid_info()["row"]) == 3  # no separate button row below Flip
+    assert not [w for w in panel.orientation_frame.grid_slaves(row=4)]
 
 
 def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
@@ -224,8 +239,8 @@ def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
     assert "e" in sticky and "w" in sticky
     assert scale.winfo_x() + scale.winfo_width() >= zoom_box.winfo_width() - 2
     assert scale.winfo_width() > entry.winfo_width()
-    # Crosshair and RGB share one row
-    assert panel._rgb_check.master.winfo_children()[0].winfo_rooty() == panel._rgb_check.winfo_rooty()
+    # the RGB indicator is hidden until the data is RGB
+    assert not panel._rgb_check.winfo_ismapped()
 
 
 def test_sections_are_framed_cards(gui):
@@ -233,7 +248,7 @@ def test_sections_are_framed_cards(gui):
     for name, sec in panel.sections.items():
         assert sec.header.master is sec, name  # the header sits inside the card's border
         assert str(sec.winfo_class()) == "TLabelframe", name
-    sec = panel.sections["Hook"]
+    sec = panel.sections["Control"]
     sec.set_expanded(False)
     _settle(gui)
     assert sec.header.winfo_ismapped() and sec.header.winfo_rooty() >= sec.winfo_rooty()
@@ -300,3 +315,11 @@ def test_tool_buttons_are_icons_with_tooltips(gui):
     assert len({b.winfo_width() for b in row}) == 1
     bar = seg.paint.bar
     assert bar.winfo_width() - (row[-1].winfo_x() + row[-1].winfo_width()) <= 1
+
+
+def test_reset_button_still_calls_the_subject_reset(gui, monkeypatch):
+    panel = _panel(gui)
+    calls = []
+    monkeypatch.setattr(gui.ctrl, "on_viewer_subject_reset", lambda: calls.append(1), raising=False)
+    panel._reset_button.invoke()
+    assert calls == [1]

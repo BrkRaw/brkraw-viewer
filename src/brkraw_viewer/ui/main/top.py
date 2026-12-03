@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from typing import Optional
 from tkinter import ttk
 from brkraw_viewer.ui.assets import load_icon
 from brkraw_viewer.ui.components.icon_button import IconButton
@@ -17,6 +18,8 @@ class TopBar(ttk.Frame):
         on_open_archive: Command,
         on_refresh: Command,
         on_open_registry: Command,
+        on_open_nifti_folder: Optional[Command] = None,
+        on_open_nifti_file: Optional[Command] = None,
     ) -> None:
         super().__init__(master, padding=(10, 10, 10, 6))
 
@@ -30,6 +33,12 @@ class TopBar(ttk.Frame):
         load_menu = tk.Menu(load_button, tearoff=False)
         load_menu.add_command(label="Folder (Study)...", command=on_open_folder)
         load_menu.add_command(label="Archive File (.zip/.PvDatasets)...", command=on_open_archive)
+        if on_open_nifti_folder is not None:
+            load_menu.add_separator()
+            load_menu.add_command(label="Folder (NIfTI)...", command=on_open_nifti_folder)
+        if on_open_nifti_file is not None:
+            load_menu.add_command(label="File (NIfTI: .nii, .nii.gz)...", command=on_open_nifti_file)
+        self.load_menu = load_menu
         load_button.configure(menu=load_menu)
         load_button.pack(side="left", padx=(0, 6))
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from brkraw_viewer.app.controller import ViewerController
 from brkraw_viewer.app.services import plugins as svc
+from brkraw_viewer.ui.windows.plugin_manager import open_plugin_manager
 
 
 def _states(win):
@@ -22,6 +23,8 @@ def _titles(win):
 
 
 class _Hook:
+    needs_data = False
+
     def __init__(self, name):
         self.name = name
 
@@ -48,13 +51,96 @@ def _pump(root, cond, timeout=5.0):
     return cond()
 
 
-def test_plugins_tab_order_and_state(tk_roots):
+def test_tab_order_and_state(tk_roots):
     root, win = _make(tk_roots)
     titles = _titles(win)
-    assert titles.index("Extensions") + 1 == titles.index("Plugins") == titles.index("Config") - 1
+    assert "Plugins" not in titles
+    assert titles.index("Extensions") < titles.index("Addons") < titles.index("Config")
     st = _states(win)
-    assert st["Plugins"] == "normal" and st["Config"] == "normal" and st["Viewer"] == "normal"
-    assert st["Extensions"] == "disabled"
+    assert st["Config"] == "normal" and st["Viewer"] == "normal" and st["Extensions"] == "normal"
+    root.deiconify()
+    root.update()
+    x, y = _tab_xy(win, "Addons")
+    if (x, y) != (0, 0):
+        assert win.tabs.tab_tooltip_at(x, y) == "rules, specs, layouts"
+    else:
+        # geometry unavailable under this display: map the tab title directly
+        win.tabs._tab_title_at = lambda _x, _y: "Addons"
+        assert win.tabs.tab_tooltip_at(1, 1) == "rules, specs, layouts"
+    tk_roots.destroy(root)
+
+
+def _tab_xy(win, title):
+    nb = win.tabs.notebook
+    win.update()
+    for i, t in enumerate(nb.tabs()):
+        if str(nb.tab(t, "text")) == title:
+            box = nb.bbox(i)
+            if not box:
+                return 0, 0
+            bx, by, bw, bh = box
+            return bx + bw // 2, by + bh // 2
+    raise AssertionError(title)
+
+
+def test_extension_needs_data_gating(tk_roots, monkeypatch):
+    import brkraw_viewer.ui.tabs.extensions.window as extwin
+
+    class H(_Hook):
+        needs_data = True
+
+    class Free(_Hook):
+        needs_data = False
+
+    monkeypatch.setattr(extwin, "load_viewer_hooks", lambda: [H("Needs"), Free("Free")])
+    extwin.ExtensionsTab._last_selected = None
+    root, win = _make(tk_roots)
+    ext = win.tabs.get_tab("Extensions")._tab_instance
+    assert ext.disabled_entries() == ["Needs"]
+    ext._extensions_combo.set("Needs")
+    ext._on_extension_selected()
+    assert ext._extensions_combo.get() == "None"
+    ext._extensions_combo.set("Free")
+    ext._on_extension_selected()
+    assert ext._extensions_combo.get() == "Free"
+    ext.set_data_open(True)
+    assert ext.disabled_entries() == []
+    ext._extensions_combo.set("Needs")
+    ext._on_extension_selected()
+    assert ext._extensions_combo.get() == "Needs"
+    ext.set_data_open(False)
+    assert ext._extensions_combo.get() == "None"
+    extwin.ExtensionsTab._last_selected = None
+    tk_roots.destroy(root)
+
+
+def test_empty_state_and_manager_filter(tk_roots, monkeypatch):
+    import brkraw_viewer.ui.tabs.extensions.window as extwin
+    from brkraw_viewer.ui.windows.plugin_manager import open_plugin_manager
+
+    monkeypatch.setattr(extwin, "load_viewer_hooks", lambda: [])
+    entries = [
+        svc.CatalogEntry(name="ext", pypi="ext", kinds=["viewer-extension"]),
+        svc.CatalogEntry(name="conv", pypi="conv", kinds=["converter-hook"]),
+    ]
+    monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: (entries, "x"))
+    monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: [])
+    root, win = _make(tk_roots)
+    ext = win.tabs.get_tab("Extensions")._tab_instance
+    texts = []
+
+    def walk(w):
+        for c in w.winfo_children():
+            try:
+                texts.append(str(c.cget("text")))
+            except Exception:
+                pass
+            walk(c)
+
+    walk(ext.frame)
+    assert "No extensions installed" in texts and "Install" in texts and "+" in texts and "reload" in texts
+    mgr = open_plugin_manager(root, kinds=["viewer-extension"])
+    assert list(mgr.panel._avail.get_children()) == ["ext"]
     tk_roots.destroy(root)
 
 
@@ -70,8 +156,8 @@ def _install_flow(tk_roots, monkeypatch, action, loaded):
     root, win = _make(tk_roots)
     ext = win.tabs.get_tab("Extensions")._tab_instance
     assert list(ext._extensions_combo.cget("values")) == ["None"]
-    plug = win.tabs.get_tab("Plugins")._tab_instance
-    panel = plug.panel
+    mgr = open_plugin_manager(root, on_changed=ext._manager_changed, kinds=["viewer-extension"])
+    panel = mgr.panel
     ran = []
 
     def runner(cmd, emit):
@@ -145,7 +231,7 @@ def _niseg_panel(tk_roots, monkeypatch, installed):
     monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: inst)
     monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **k: True)
     root, win = _make(tk_roots)
-    panel = win.tabs.get_tab("Plugins")._tab_instance.panel
+    panel = open_plugin_manager(root, on_changed=win.tabs.get_tab("Extensions")._tab_instance._manager_changed).panel
     ran = []
 
     def runner(cmd, emit):

@@ -1,7 +1,7 @@
 """GUI test of the foldable side panel of the Viewer tab (real ``MainWindow``, Xvfb, BRKRAW_VIEWER_SMOKE=1).
 
 - ``CollapsibleSection`` toggles its body;
-- default fold state: Orientation and ROI tool open, Hook and Control folded;
+- default fold state: Orientation and ROI tool open, Control folded;
 - folding the panel and restoring it keeps widget identity and variable values;
 - the ROI tool box and the Layers box still work after a fold / unfold cycle;
 - the panel scrolls when the boxes are taller than the window.
@@ -52,7 +52,7 @@ def test_default_fold_state(gui):
     panel = _panel(gui)
     open_now = {name: sec.expanded for name, sec in panel.sections.items()}
     assert open_now == {
-        "Orientation": True, "ROI tool": True, "Segment tool": False, "Hook": False, "Control": False}
+        "Orientation": True, "ROI tool": True, "Segment tool": False, "Control": False}
     for name, sec in panel.sections.items():
         assert sec.body.winfo_ismapped() == open_now[name], name
     assert panel.panel_open
@@ -103,7 +103,7 @@ def test_roi_tool_and_layers_work_after_fold_cycle(gui):
     gui.box.set_mode("selection")
     gui.root.update()
     assert gui.box.mode == "selection"
-    gui.box.selection_check.invoke()
+    gui.box.tool_buttons["crosshair"].invoke()
     assert gui.box.mode == "crosshair"
     before = _listed(gui)
     lid = _add_image(gui)
@@ -136,7 +136,7 @@ def test_fold_runs_the_viewport_refit(gui):
         gui.root.mainloop()
         gui.root.update()
 
-    panel.sections["Hook"].toggle()
+    panel.sections["Control"].toggle()
     _settle()
     assert len(calls) >= 1
     panel.toggle_panel()
@@ -182,7 +182,7 @@ def _fit_check(panel, root):
 
 def test_section_order_and_layers_pinned(gui):
     panel = _panel(gui)
-    assert list(panel.sections) == ["Orientation", "ROI tool", "Segment tool", "Hook", "Control"]
+    assert list(panel.sections) == ["Orientation", "ROI tool", "Segment tool", "Control"]
     rows = [int(sec.grid_info()["row"]) for sec in panel.sections.values()]
     assert rows == sorted(rows)
     # Layers sits below the scrolling sections, outside the scroll region

@@ -6,6 +6,7 @@ from tkinter import ttk
 from typing import Any, Dict, Optional
 
 from brkraw_viewer.app.services.hooks import load_viewer_hooks
+from brkraw_viewer.ui.components.tooltip import Tooltip
 
 logger = logging.getLogger("brkraw.viewer")
 
@@ -28,6 +29,8 @@ class ExtensionsTab:
         self._extensions_combo: Optional[ttk.Combobox] = None
         self._extensions_container: Optional[ttk.Frame] = None
         self._extensions_current_widget: Optional[tk.Widget] = None
+        self._data_open = False
+        self._tooltip: Optional[Tooltip] = None
 
         setattr(self.frame, "_tab_instance", self)
         self._build()
@@ -41,6 +44,44 @@ class ExtensionsTab:
                 name = getattr(hook, "name", None) or getattr(hook, "tab_title", None) or "Extension"
                 available[str(name)] = hook
         return available
+
+    @staticmethod
+    def _needs_data(hook: Any) -> bool:
+        return bool(getattr(hook, "needs_data", True))
+
+    def disabled_entries(self) -> list:
+        """Entries that need a dataset while none is open (shown disabled with a tooltip)."""
+        if self._data_open:
+            return []
+        return sorted(n for n, h in self._extensions_hooks.items() if self._needs_data(h))
+
+    def set_data_open(self, is_open: bool) -> None:
+        """Enable or disable data-dependent entries as a dataset is opened or closed."""
+        self._data_open = bool(is_open)
+        if self._tooltip is not None:
+            self._tooltip.text = "" if self._data_open else "Open a dataset first"
+        combo = self._extensions_combo
+        if combo is not None and combo.get() in self.disabled_entries():
+            combo.set("None")
+            self._select_extension("None")
+
+    def _open_manager(self) -> None:
+        from brkraw_viewer.ui.windows.plugin_manager import open_plugin_manager
+
+        open_plugin_manager(self.frame, on_changed=self._manager_changed, kinds=["viewer-extension"])
+
+    def _manager_changed(self, action: str, msg: str) -> None:
+        cb = getattr(self._cb, "on_extensions_changed", None)
+        if callable(cb):
+            cb()
+        else:
+            self.reload_extensions()
+
+    def _show_empty(self, container: ttk.Frame) -> None:
+        box = ttk.Frame(container)
+        box.grid(row=0, column=0, sticky="nw", padx=6, pady=6)
+        ttk.Label(box, text="No extensions installed", anchor="w").grid(row=0, column=0, sticky="w")
+        ttk.Button(box, text="Install", command=self._open_manager).grid(row=1, column=0, sticky="w", pady=(6, 0))
 
     def reload_extensions(self) -> None:
         """Re-read the extension entry points and rebuild the list; keep the selection if it still exists."""
@@ -63,9 +104,7 @@ class ExtensionsTab:
         combo.set("None")
         self._select_extension("None")
         if not available:
-            ttk.Label(container, text="No extensions available.", anchor="w").grid(
-                row=0, column=0, sticky="nw", padx=6, pady=6
-            )
+            self._show_empty(container)
 
     def _build(self) -> None:
         available = self._collect_hooks()
@@ -87,6 +126,9 @@ class ExtensionsTab:
             width=30,
         )
         combo.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Button(header, text="+", width=3, command=self._open_manager).grid(row=0, column=2, padx=(6, 0))
+        ttk.Button(header, text="reload", command=self.reload_extensions).grid(row=0, column=3, padx=(4, 0))
+        self._tooltip = Tooltip(combo, "Open a dataset first")
         combo.set("None")
         combo.bind("<<ComboboxSelected>>", self._on_extension_selected)
         self._extensions_combo = combo
@@ -102,13 +144,11 @@ class ExtensionsTab:
             pass
 
         if not available:
-            ttk.Label(container, text="No extensions available.", anchor="w").grid(
-                row=0, column=0, sticky="nw", padx=6, pady=6
-            )
+            self._show_empty(container)
             return
 
         self._extensions_hooks = available
-        if ExtensionsTab._last_selected in available:
+        if ExtensionsTab._last_selected in available and ExtensionsTab._last_selected not in self.disabled_entries():
             combo.set(ExtensionsTab._last_selected)
             self._select_extension(ExtensionsTab._last_selected)
 
@@ -116,6 +156,9 @@ class ExtensionsTab:
         if self._extensions_container is None or self._extensions_combo is None:
             return
         name = self._extensions_combo.get()
+        if name in self.disabled_entries():
+            self._extensions_combo.set("None")
+            name = "None"
         self._select_extension(name)
 
     def _select_extension(self, name: str) -> None:

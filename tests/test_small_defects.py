@@ -30,7 +30,7 @@ from brkraw_viewer.ui.main import window as main_window
 from brkraw_viewer.ui.tabs.addons import window as addons_window
 from brkraw_viewer.ui.tabs.addons.window import AddonsTab
 from brkraw_viewer.ui.tabs.convert.window import ConvertTab
-from brkraw_viewer.ui.tabs.viewer.top_panel import ViewerTopPanel
+from brkraw_viewer.ui.main.subject_bar import SubjectBar
 from brkraw_viewer.ui.windows import hook_options
 
 MB = 1024 * 1024
@@ -157,35 +157,26 @@ def test_hook_that_cannot_be_found_is_reported(fake_tk, monkeypatch):
         raise KeyError(name)
 
     monkeypatch.setattr(hook_options.converter_core, "resolve_hook", _boom)
-    ViewerTopPanel._open_hook_options(_panel(), SimpleNamespace())
+    SubjectBar._open_hook_options(_panel(), SimpleNamespace())
     assert fake_tk.windows == []
     assert "sordino" in _said(fake_tk)
 
 
 def test_hook_without_options_is_reported(fake_tk, monkeypatch):
     monkeypatch.setattr(hook_options.converter_core, "resolve_hook", lambda name: {"get_dataobj": lambda scan: None})
-    ViewerTopPanel._open_hook_options(_panel(), SimpleNamespace())
+    SubjectBar._open_hook_options(_panel(), SimpleNamespace())
     assert fake_tk.windows == []
     assert "no options" in _said(fake_tk).lower()
 
 
 def test_scan_without_a_hook_is_reported_in_both_tabs(fake_tk):
-    ViewerTopPanel._open_hook_options(_panel(hook_name="None"), SimpleNamespace())
-    assert "no converter hook" in _said(fake_tk).lower()
-    fake_tk.box.reset_mock()
-    ConvertTab._open_hook_options(_convert_tab(hook_name=""))
+    SubjectBar._open_hook_options(_panel(hook_name="None"), SimpleNamespace())
     assert "no converter hook" in _said(fake_tk).lower()
     assert fake_tk.windows == []
 
 
-def test_convert_tab_reports_a_missing_hook_too(fake_tk, monkeypatch):
-    monkeypatch.setattr(hook_options.converter_core, "resolve_hook", lambda name: (_ for _ in ()).throw(KeyError(name)))
-    ConvertTab._open_hook_options(_convert_tab())
-    assert "sordino" in _said(fake_tk)
-
-
 def test_a_working_hook_still_opens_without_a_message(fake_tk):
-    ViewerTopPanel._open_hook_options(_panel(), SimpleNamespace())
+    SubjectBar._open_hook_options(_panel(), SimpleNamespace())
     assert len(fake_tk.windows) == 1
     assert not fake_tk.box.showinfo.called
 
@@ -512,19 +503,10 @@ def _vars(panel):
 
 def test_viewer_options_window_shows_what_the_convert_tab_applied(fake_tk):
     panel = _panel(hook_args={"alpha": 5})
-    ViewerTopPanel._open_hook_options(panel, SimpleNamespace())
+    SubjectBar._open_hook_options(panel, SimpleNamespace())
     assert _vars(panel)["alpha"] == "5"
-    ViewerTopPanel.set_hook_args(panel, {"alpha": 8, "beta": "y"})  # the controller, after an Apply elsewhere
+    SubjectBar.set_hook_args(panel, {"alpha": 8, "beta": "y"})  # the controller, after an Apply elsewhere
     assert _vars(panel) == {"alpha": "8", "beta": "y"}
-    assert len(fake_tk.windows) == 1
-
-
-def test_convert_options_window_shows_what_the_viewer_tab_applied(fake_tk):
-    tab = _convert_tab(hook_args={"alpha": 5})
-    ConvertTab._open_hook_options(tab)
-    assert tab._hook_options_dialog._vars["alpha"].get() == "5"
-    ConvertTab.set_hook_state(tab, "sordino", True, {"alpha": 11})
-    assert tab._hook_options_dialog._vars["alpha"].get() == "11"
     assert len(fake_tk.windows) == 1
 
 
@@ -532,30 +514,30 @@ def test_apply_in_the_same_tab_does_not_rebuild_the_form(fake_tk):
     panel = _panel(hook_args={"alpha": 5})
     got = []
     callbacks = SimpleNamespace(on_hook_options_apply=lambda name, values: got.append(values))
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     dialog = panel._hook_options_dialog
     dialog._vars["alpha"].set("4")
     dialog._apply()
     var_before = dialog._vars["alpha"]
-    ViewerTopPanel.set_hook_args(panel, got[-1])  # the controller echoes the applied values back
+    SubjectBar.set_hook_args(panel, got[-1])  # the controller echoes the applied values back
     assert dialog._vars["alpha"] is var_before  # nothing re-rendered, a typed value is not lost
     assert dialog._vars["alpha"].get() == "4"
 
 
 def test_a_closed_options_window_is_not_reopened_by_a_refresh(fake_tk):
     panel = _panel(hook_args={"alpha": 5})
-    ViewerTopPanel._open_hook_options(panel, SimpleNamespace())
+    SubjectBar._open_hook_options(panel, SimpleNamespace())
     panel._hook_options_dialog._close()
     fake_tk.windows[0].deiconify.reset_mock()
-    ViewerTopPanel.set_hook_args(panel, {"alpha": 8})
+    SubjectBar.set_hook_args(panel, {"alpha": 8})
     assert not fake_tk.windows[0].deiconify.called
-    ViewerTopPanel._open_hook_options(panel, SimpleNamespace())  # opened again: shows the new value
+    SubjectBar._open_hook_options(panel, SimpleNamespace())  # opened again: shows the new value
     assert _vars(panel)["alpha"] == "8"
 
 
 def test_without_an_options_window_nothing_happens(fake_tk):
     panel = _panel(hook_args=None)
-    ViewerTopPanel.set_hook_args(panel, {"alpha": 8})
+    SubjectBar.set_hook_args(panel, {"alpha": 8})
     assert panel._hook_args == {"alpha": 8} and fake_tk.windows == []
 
 

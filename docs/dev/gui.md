@@ -24,15 +24,40 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
 
 ## Code layout
 
-- `brkraw_viewer/app/controller/` contains the application controller
-  (`viewer.py`) and the dataset controller (`dataset.py`).
+- `brkraw_viewer/app/controller/` contains the application controller (`viewer.py`), the dataset
+  controller (`dataset.py`), and mixins of `ViewerController`: `underlay.py` (underlay and image layers),
+  `nifti_mode.py` (NIfTI mode), the style panel path and `viewer_api.py` / `layers_api.py` (the extension APIs).
+- `brkraw_viewer/core/` has the display-independent parts: `layers.py` (`Layer`, `LayerStack` and
+  `DisplayStyle`, the one style model: `cmap`, `window`, `alpha`, `interpolation`), `resample.py`, `underlay.py`,
+  `niftiinfo.py`, `labelio.py`, `labeltable.py`, `lutfiles.py`, `crosshair.py` and `histogram.py`.
 - `brkraw_viewer/app/services/` and `app/workers/` contain integration services
   (config, registry, hook discovery, worker manager) and the background worker
   with its request/result types and shared-memory helpers.
-- `brkraw_viewer/ui/main/` and `ui/tabs/` contain the Tk window and tab UI;
-  `ui/windows/` has the registry, study info, hook options and worker log windows.
-- `brkraw_viewer/ui/components/` has the reusable viewport and plot widgets. It also
-  contains `label_painter.py`, a standalone helper that no tab uses yet.
+- `brkraw_viewer/ui/main/` and `ui/tabs/` contain the Tk window and tab UI: `main/sidebar.py` (scan tree),
+  `main/status_panel.py`, `main/nifti_navigator.py` (file navigator of the NIfTI mode), `main/subject_bar.py` (top bar with the hook
+  controls), and in `tabs/viewer/` the side panel (`top_panel.py`, `roi_tool_box.py`, `segment_tool_box.py`, `paint_tool.py`,
+  `layers_box.py`). `tabs/config/settings_form.py` is the Config tab form; `tabs/extensions/` is the Extensions tab.
+  `ui/windows/` has the registry, study info, hook options, worker log windows and the plugin manager
+  (`plugin_manager.py`, opened with `open_plugin_manager`).
+- `brkraw_viewer/ui/components/` has the reusable viewport and plot widgets, the histogram range and popup helper.
+  It also contains `label_painter.py`, a standalone helper that no tab uses yet.
+
+## Style, settings and NIfTI mode
+
+- **Display style.** Every change of colormap, range, opacity or interpolation goes through
+  `ViewerController.set_display_style(target, **fields)` with `target` `"base"`, `"underlay"` or a layer id; the fields
+  are validated by the `DisplayStyle` rules before any applies. Do not set these on the layers directly. See
+  [Viewer API](viewer-api.md#display-style).
+- **Settings form.** The Config tab builds its fields from `builtin_fields()` and from `settings_schema` of extensions,
+  hooks and CLI plugins (format in [Viewer API](viewer-api.md#settings-schema-config-tab)); keys with no definition
+  are shown under "Not documented". Save keeps the comments and unknown keys of `config.yaml`; **Edit as YAML...** is under the "..." menu.
+- **Plugin manager.** `open_plugin_manager(parent, on_changed, kinds)` opens the one Plugin manager window; there is no Plugins tab.
+  The Extensions tab opens it with `kinds=["viewer-extension"]` and the Config tab's Packages section with `["cli"]`.
+- **NIfTI mode.** `NiftiModeMixin` (`app/controller/nifti_mode.py`): `open_nifti_folder`, `open_nifti_file`, `nifti_show`,
+  `add_nifti_layer` and `add_nifti_label_layer`; `nifti_mode` is true while a folder is open. World space is RAS mm: a NIfTI
+  maps to world by its sform (when `sform_code > 0`, else the qform) and a scan by its `subject_ras` affine; nothing is resampled.
+  While a NIfTI is part of the view `space_locked()` is true and the Space is fixed to `subject_ras`. The view protocol
+  (`app/protocols.py`) carries `prompt_open_nifti_folder`, `prompt_open_nifti_file`, `show_nifti_navigator` and `hide_nifti_navigator`.
 
 Keep shared visualization behavior in the Viewer and modality-specific panels
 in optional Viewer hooks. Protect behavior with tests before splitting a large
@@ -91,10 +116,11 @@ The Tk parts of the ROI tool are covered by the GUI checklist test above
 (`tests/test_checklist_gui.py`); the drag logic, plane mapping and controller wiring
 also have synthetic tests (`tests/test_roi_tool.py`). Check by hand with a 4D scan:
 
-- The ROI tool box (Crosshair / Selection / Drawing) sits in the side panel; Crosshair by default,
+- The ROI tool box (the crosshair, square and circle tool buttons) sits in the side panel; Crosshair by default,
   and clicking a view moves the crosshair. The side panel (right of the views) stacks foldable
-  sections, top to bottom: Orientation, ROI tool, Hook, Value, Control, and Layers
-  (`ui/components/collapsible.py`; the panel is `ViewerTopPanel`, also named `ViewerSidePanel`).
+  sections, top to bottom: Orientation, ROI tool, Segment tool, Control, and Layers
+  (`ui/components/collapsible.py`; the panel is `ViewerTopPanel`, also named `ViewerSidePanel`). The Segment tool
+  buttons (brush, eraser, fill, lasso) join the same exclusive tool group.
 - In Selection (Square or Circle), a click does not move the crosshair; dragging draws the outline in
   that view only, and it follows the pointer; zoom (Shift + wheel) keeps it on the same pixels.
 - Release: the mode returns to Crosshair, outline stays, the Timecourse window shows "ROI mean (shape, N voxels)".
