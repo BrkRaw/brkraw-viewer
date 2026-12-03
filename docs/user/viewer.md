@@ -24,9 +24,8 @@ always shown; right-click the list header to switch the optional columns **Frame
 dimensions beyond the first three (1 for a 3D shape). Column widths and the chosen columns are kept in the viewer
 settings. Hover a method to see its full name. Right-click a scan or reco row and choose **Use as
 underlay** to use it as the [underlay](#underlay). The Reco column (reco ids) shows which reconstructions a scan has. A scan with one reco opens directly and has no
-arrow. Selecting a scan with two or more recos opens its first reco and shows a temporary block under the row at once, a
-headerless list with one line per reco (reco id, type); the row has an arrow, and clicking the arrow also opens or closes the block.
-Click a reco in the block to open it; press Esc, click another row or scroll to close the block. Right-click a reco
+arrow. Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
+Click a reco in the block to open it; press Esc or click another row to close the block. Right-click a reco
 in the block and choose **Use as underlay** to use it as the underlay. In a folder dataset, a scan without
 reconstructed data is listed as a grey row that cannot be opened; its tooltip is "No reconstructed data".
 Below the tree, the **Status panel** lists name/value rows for the

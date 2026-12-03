@@ -76,17 +76,22 @@ def test_scan_selection_and_reco_block(tk_roots):
         assert calls[-1] == ("scan", 2) and sb.selected_ids() == (2, 1) and sb.reco_block_visible()
         assert sb.tree.item("s2", "open")  # arrow open while the block shows
         bt = sb._block_tree
-        assert bt.cget("show") == () or str(bt.cget("show")) == ""
+        assert [str(x) for x in root.tk.splitlist(str(bt.cget("show")))] == ["headings"] or [str(x) for x in bt.cget("show")] == ["headings"]
+        assert [bt.heading(c, "text") for c in ("reco", "type")] == ["Reco", "Type"]
+        assert int(sb._block.cget("borderwidth")) == 0
         assert [bt.item(i, "values") for i in bt.get_children("")] == [("1", "Image"), ("2", "Phase")]
-        # placed just under the scan row, indented by the ID column
-        row = sb.tree.bbox("s2")
-        assert sb._block.winfo_y() == row[1] + row[3] and sb._block.winfo_x() == int(sb.tree.column("#0", "width"))
+        # spans the tree width over spacer rows just under the scan row; the next scan is pushed down
+        row, sp0, below = sb.tree.bbox("s2"), sb.tree.bbox("s2p0"), sb.tree.bbox("s3")
+        assert sb._block.winfo_y() == row[1] + row[3] == sp0[1] and sb._block.winfo_x() == 0
+        assert sb._block.winfo_width() == sb.tree.winfo_width()
+        assert sb._block.winfo_height() == 3 * row[3] and below[1] == sp0[1] + 3 * row[3]
+        assert sb.tree.exists("s2p2")
         bt.update_idletasks()
         bx, by, _bw, bh = bt.bbox("s2r2")
         bt.event_generate("<ButtonRelease-1>", x=bx + 5, y=by + bh // 2)
         root.update()
         assert calls[-1] == ("reco", 2) and sb.selected_ids() == (2, 2) and not sb.reco_block_visible()
-        assert not sb.tree.item("s2", "open")  # closed again
+        assert not sb.tree.item("s2", "open") and not sb.tree.exists("s2p2")  # closed again, spacer removed
         # the arrow toggles the block
         sb.tree.focus("s2")
         sb.tree.item("s2", open=True)

@@ -162,10 +162,7 @@ class Sidebar(ttk.Frame):
         self.tree.bind("<<TreeviewClose>>", self.hide_reco_block, add="+")
         self.tree.bind("<Escape>", self.hide_reco_block, add="+")
         self.winfo_toplevel().bind("<Escape>", self.hide_reco_block, add="+")
-        self.tree.bind("<MouseWheel>", self.hide_reco_block, add="+")
-        self.tree.bind("<Button-4>", self.hide_reco_block, add="+")
-        self.tree.bind("<Button-5>", self.hide_reco_block, add="+")
-        self.tree.bind("<Configure>", self.hide_reco_block, add="+")
+        self.tree.bind("<Configure>", self._place_block, add="+")
         self._col_vars: dict[str, tk.BooleanVar] = {}
         self._menu = tk.Menu(self, tearoff=False)
         for key in TOGGLE_COLUMNS:
@@ -201,7 +198,7 @@ class Sidebar(ttk.Frame):
         self._auto(self._sb_y)(first, last)
         if first != self._yfirst:  # a real scroll, not a repeated report
             self._yfirst = first
-            self.hide_reco_block()
+        self._place_block()
 
     def _apply_columns(self) -> None:
         self.hide_reco_block()
@@ -452,41 +449,64 @@ class Sidebar(ttk.Frame):
         return self._block is not None
 
     def show_reco_block(self, sid: int) -> None:
-        """Show the headerless (reco id, reco type) block just under the scan row; 2+ recos only."""
+        """Show the (Reco, Type) block under the scan row, in place of spacer rows that push the rows below down."""
         self.hide_reco_block()
         recos = self._recos.get(int(sid), [])
         iid = _scan_iid(sid)
         if len(recos) < 2 or not self.tree.exists(iid):
             return
+        n = len(recos)
         self.tree.see(iid)
         self.tree.update_idletasks()
-        box = self.tree.bbox(iid)
-        if not box:
+        if not self.tree.bbox(iid):
             return
-        x, y, _w, h = box
+        if not self.tree.exists(f"{iid}p{n}"):  # n permanent placeholders plus one: n recos and the heading
+            self.tree.insert(iid, "end", iid=f"{iid}p{n}", text="", values=("",) * len(COLUMNS))
         self.tree.item(iid, open=True)
         self._block_sid = int(sid)
-        indent = int(self.tree.column("#0", "width"))
-        frame = tk.Frame(self.tree.master, borderwidth=1, relief="solid", background="#808080")
-        bt = ttk.Treeview(frame, columns=("id", "type"), show="", selectmode="browse", height=len(recos))
-        bt.column("id", width=36, anchor="e", stretch=False)
+        style = ttk.Style(self)
         try:
-            from tkinter import font as tkfont
-
-            measure = tkfont.nametofont("TkDefaultFont").measure
-            type_w = max([measure(str(t)) for _r, t in recos] + [40]) + 16
+            style.layout("RecoBlock.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+            style.configure("RecoBlock.Treeview", borderwidth=0, relief="flat")
         except tk.TclError:
-            type_w = 80
-        bt.column("type", width=type_w, anchor="w", stretch=True)
+            pass
+        bg = style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background") or "white"
+        frame = tk.Frame(self.tree.master, borderwidth=0, highlightthickness=0, background=bg)
+        bt = ttk.Treeview(
+            frame, columns=("reco", "type"), show="headings", selectmode="browse", height=n, style="RecoBlock.Treeview"
+        )
+        bt.heading("reco", text="Reco", anchor="e")
+        bt.heading("type", text="Type", anchor="w")
+        bt.column("reco", width=int(self.tree.column("#0", "width")), anchor="e", stretch=False)
+        bt.column("type", width=80, anchor="w", stretch=True)
         for rid, rtype in recos:
             bt.insert("", "end", iid=f"s{int(sid)}r{int(rid)}", values=(rid, rtype))
         bt.pack(fill="both", expand=True)
         bt.bind("<ButtonRelease-1>", self._on_block_click)
         bt.bind("<Escape>", self.hide_reco_block)
         bt.bind("<Button-3>", self._on_block_right_click)
-        frame.place(x=indent, y=y + h, width=min(36 + type_w + 4, max(60, int(self.tree.winfo_width()) - indent)))
-        frame.lift()
         self._block, self._block_tree = frame, bt
+        self._place_block()
+
+    def _place_block(self, _event: object = None) -> None:
+        """Put the block over the spacer rows (full tree width); hide it while they are scrolled out of view."""
+        frame, sid = self._block, self._block_sid
+        if frame is None or sid is None:
+            return
+        recos = self._recos.get(sid, [])
+        iid = _scan_iid(sid)
+        n = len(recos)
+        try:
+            first = self.tree.bbox(f"{iid}p0")
+            last = self.tree.bbox(f"{iid}p{n}")
+            if not first or not last:
+                frame.place_forget()
+                return
+            h = int(first[3])
+            frame.place(x=0, y=int(first[1]), width=int(self.tree.winfo_width()), height=(n + 1) * h)
+            frame.lift()
+        except tk.TclError:
+            pass
 
     def hide_reco_block(self, _event: object = None) -> None:
         frame = self._block
@@ -494,6 +514,9 @@ class Sidebar(ttk.Frame):
         bsid, self._block_sid = self._block_sid, None
         if bsid is not None and self.tree.exists(_scan_iid(bsid)):
             self.tree.item(_scan_iid(bsid), open=False)
+            extra = f"{_scan_iid(bsid)}p{len(self._recos.get(bsid, []))}"
+            if self.tree.exists(extra):
+                self.tree.delete(extra)
         if frame is not None:
             try:
                 frame.destroy()
