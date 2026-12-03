@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from brkraw_viewer.core.layers import DisplayStyle
+
 
 __all__ = [
     "DatasetState",
@@ -41,7 +43,18 @@ class ViewerState:
     subject_pose: Optional[str] = None
     extra_indices: list[int] = field(default_factory=list)
     hook_locked: bool = False
-    window: Optional[tuple[float, float]] = None  # user (vmin, vmax) of the base image; None = Auto
+    # the base scan's style (cmap/window/alpha/interpolation), the same model as the underlay and the layers;
+    # style.window is the user (vmin, vmax) of the base image, None = Auto
+    style: DisplayStyle = field(default_factory=lambda: DisplayStyle(cmap="gray", alpha=1.0, interpolation="nearest"))
+
+    @property
+    def window(self) -> Optional[tuple[float, float]]:
+        """Read-through alias of ``style.window`` (kept for existing callers)."""
+        return self.style.window
+
+    @window.setter
+    def window(self, value: Optional[tuple[float, float]]) -> None:
+        self.style.update(window=value)
 
 
 @dataclass

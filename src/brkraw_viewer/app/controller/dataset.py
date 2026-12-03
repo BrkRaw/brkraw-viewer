@@ -45,6 +45,60 @@ def _flatten_values(values: dict, prefix: str = "") -> Dict[str, object]:
     return flat
 
 
+def strip_bruker_prefix(method: str) -> str:
+    """``Bruker:FLASH`` -> ``FLASH``; other prefixes are kept."""
+    text = str(method)
+    return text[len("Bruker:"):] if text.startswith("Bruker:") else text
+
+
+def _matrix_text(shape: object) -> str:
+    try:
+        vals = list(shape)  # type: ignore[call-overload]
+    except TypeError:
+        return "-"
+    return " x ".join(str(int(v)) if float(v) == int(v) else str(v) for v in vals) if vals else "-"
+
+
+def _tr_text(value: object) -> str:
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    try:
+        return f"{float(value):g}" if value is not None else "-"  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "-"
+
+
+def _frames_text(info: dict) -> str:
+    """Real frame count: the product of the Shape dims beyond the first three (1 for a 3D shape)."""
+    shape = info.get("Shape")
+    try:
+        dims = [int(v) for v in list(shape)]  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return "-"
+    if len(dims) < 3:
+        return "-"
+    n = 1
+    for d in dims[3:]:
+        n *= max(d, 1)
+    return str(n)
+
+
+def _acqp_protocol_name(path: Path) -> str:
+    """ACQ_protocol_name of an acqp file, ``"-"`` when it cannot be read."""
+    try:
+        lines = path.read_text(encoding="latin-1", errors="replace").splitlines()
+        for i, line in enumerate(lines):
+            if line.startswith("##$ACQ_protocol_name="):
+                value = line.split("=", 1)[1].strip()
+                if value.startswith("("):  # array header: the text is on the next line
+                    value = lines[i + 1].strip() if i + 1 < len(lines) else ""
+                value = value.strip().strip("<>").strip()
+                return value or "-"
+    except Exception:
+        pass
+    return "-"
+
+
 @dataclass(frozen=True)
 class DatasetSummary:
     path: Path
@@ -110,6 +164,76 @@ class DatasetController:
             method = _format_value(info.get("Method", "")).strip()
             entries.append((scan_id, f"E{scan_id:03d} - {protocol} ({method})"))
         return entries
+
+    def scan_rows(self) -> list[dict]:
+        """One mapping per scan for the scan tree: id, protocol, method (shown and full), frames, matrix, tr,
+        time and recos ``[(reco id, type)]``. Missing values are ``"-"``."""
+        if self._loader is None or self._scan_info is None:
+            return []
+        rows: list[dict] = []
+        for scan_id, info in self._scan_info.items():
+            sid = int(scan_id)
+            full = _format_value(info.get("Method", "")).strip()
+            rows.append(
+                {
+                    "id": sid,
+                    "protocol": _format_value(info.get("Protocol", "N/A")),
+                    "method": strip_bruker_prefix(full),
+                    "method_full": full,
+                    "frames": _frames_text(info),
+                    "matrix": _matrix_text(info.get("Shape")),
+                    "tr": _tr_text(info.get("TR (ms)")),
+                    "time": self._acq_time_text(sid),
+                    "recos": self.reco_rows(sid),
+                }
+            )
+        rows.extend(self._disabled_scan_rows({int(r["id"]) for r in rows}))
+        rows.sort(key=lambda r: int(r["id"]))
+        return rows
+
+    def _disabled_scan_rows(self, listed: set[int]) -> list[dict]:
+        """Scan folders of a folder dataset that brkraw does not list (acqp present, no reconstructed data)."""
+        out: list[dict] = []
+        root = self._summary.path if self._summary is not None else None
+        try:
+            if root is None or not Path(root).is_dir():
+                return out
+            children = list(Path(root).iterdir())
+        except Exception:
+            return out
+        for child in children:
+            try:
+                if not (child.name.isdigit() and child.is_dir() and (child / "acqp").is_file()):
+                    continue
+                sid = int(child.name)
+                if sid in listed:
+                    continue
+                out.append({"id": sid, "protocol": _acqp_protocol_name(child / "acqp"), "disabled": True})
+            except Exception:
+                continue
+        return out
+
+    def reco_rows(self, scan_id: int) -> list[tuple[int, str]]:
+        """``(reco id, type)`` pairs of one scan."""
+        out: list[tuple[int, str]] = []
+        if self._scan_info is None:
+            return out
+        try:
+            recos = cast(dict, self._scan_info[scan_id].get("Reco(s)", {}))
+        except Exception:
+            return out
+        for reco_id, reco_info in recos.items():
+            out.append((int(reco_id), _format_value(cast(dict, reco_info).get("Type", "N/A"))))
+        return out
+
+    def _acq_time_text(self, scan_id: int) -> str:
+        try:
+            scan = self.get_scan(scan_id)
+            value = scan.acqp.get("ACQ_time") if scan is not None else None  # type: ignore[union-attr]
+            text = _format_value(value).strip().strip("<>").strip() if value is not None else ""
+        except Exception:
+            text = ""
+        return text or "-"
 
     def reco_entries(self, scan_id: int) -> list[tuple[int, str]]:
         entries: List[Tuple[int, str]] = []

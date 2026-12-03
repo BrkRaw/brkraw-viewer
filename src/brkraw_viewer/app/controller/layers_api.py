@@ -77,6 +77,8 @@ class LayersAPI:
             self._ctl._layer_label_colors.pop(layer_id, None)
             for key in [k for k in self._ctl._layer_windows if k[0] == layer_id]:
                 self._ctl._layer_windows.pop(key, None)
+        # one call: the stack checks every field (style, name, visibility, frames...) before it applies any,
+        # so a refused field leaves the layer unchanged
         self._handle.set_overlay(layer_id, **fields)
 
     def get_overlay_array(self, layer_id: str, copy: bool = True) -> np.ndarray:

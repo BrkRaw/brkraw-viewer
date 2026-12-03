@@ -14,11 +14,27 @@ Use the Load menu to open:
 - Study folders
 - Zip archives
 - PvDatasets packages
+- NIfTI folders and files (see [NIfTI mode](#nifti-mode))
 
-The scan and reconstruction lists on the left control what is shown in the
-viewport; the first scan is selected when a dataset opens. **Refresh** re-reads
+The scan tree on the left controls what is shown in the viewport. Each scan is a row
+(the ID is in the tree column) and its reconstructions fold under it as child rows; the
+first scan is selected when a dataset opens. The **Protocol** and **Method** columns are
+always shown; right-click the list header to switch the optional columns **Frames**,
+**Matrix**, **TR** and **Acq. time** on or off. **Frames** is the real frame count, the product of the Shape
+dimensions beyond the first three (1 for a 3D shape). Column widths and the chosen columns are kept in the viewer
+settings. Hover a method to see its full name. Right-click a scan or reco row and choose **Use as
+underlay** to use it as the [underlay](#underlay). The Reco column (reco ids) shows which reconstructions a scan has. A scan with one reco opens directly and has no
+arrow. Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
+Click a reco in the block to open it; press Esc or click another row to close the block. Right-click a reco
+in the block and choose **Use as underlay** to use it as the underlay. In a folder dataset, a scan without
+reconstructed data is listed as a grey row that cannot be opened; its tooltip is "No reconstructed data".
+Below the tree, the **Status panel** lists name/value rows for the
+shown image (Space, Hook, Zoom, Crosshair, Slicepack, RGB when the data qualifies, Matrix, Frames and TR); a row that
+needs attention, for example frames lost while loading, is drawn in a warning colour. The TR row shows the
+source of the value in brackets. **Refresh** re-reads
 the settings, reopens the current dataset and selects the same scan and
-reconstruction again. The **Study Info** button opens the study parameters.
+reconstruction again. The **Study Info** button in the top bar opens the study parameters.
+The **Hook** controls are in the same top bar (see [Controls](#controls)).
 
 For a shared or external registry file, launch with:
 
@@ -47,40 +63,42 @@ The Viewer tab shows three orthogonal views of the volume: X-Z, X-Y and Z-Y.
 The views are scaled for display between the 1st and 99th percentile of the whole
 frame (from at most one million evenly spaced voxels), computed once when the frame is
 loaded. All three views and every slice of a frame use the same brightness range, so
-moving to another slice does not change how bright a value looks. The Window controls
-(below) change this range.
-
-### Window controls
-
-- **Min / Max** entries and sliders set the displayed value range of the base image.
-- **Presets**: Auto (1-99 %), 0.5-99.5 %, and Full range. The **Auto** button returns to the default range.
-- **Mouse**: drag with the right button to change the window (x) and the level (y); double right-click resets.
-- The range is kept when you change slice or frame and is reset when you select another scan. PNG capture uses the current range.
+moving to another slice does not change how bright a value looks. To change the range
+select the base (scan) row in the [Layers box](#layers-box) and use its **Layer** frame: the
+**Range** histogram with two handles, the **Min** / **Max** entries, the presets (Auto 1-99 %, 0.5-99.5 %
+and Full range) and the **Auto** button. The range is kept when you change slice or frame and is reset
+when you select another scan. PNG capture uses the current range. There is no separate Window bar.
 
 ## Controls
 
-- **Space**: raw, scanner, or subject RAS
+- **Space**: raw, scanner, or subject RAS. While a NIfTI image is part of the view the choice is
+  fixed to subject RAS (see [NIfTI mode](#nifti-mode)).
 - **Subject type / pose**: manual orientation selection, available when viewing
   subject RAS; **RESET** returns to the values taken from the scan
-- **Flip**: per-axis visual flip for quick inspection
-- **Crosshair**: toggle the crosshair
-- **RGB**: show data whose fourth axis has three channels as colour; disabled for
-  other data
+- **Flip**: per-axis visual flip for quick inspection; **RESET** on the same row returns the orientation to
+  the values taken from the scan
+- **Crosshair**: toggle the crosshair; its line width (1 to 3), style (solid, dashed or dotted) and **Gap** are set beside it
+- **RGB**: show data whose fourth axis has three channels as colour; the indicator is on only for data the
+  scan declares as colour, and it is off for other data
 - **Zoom**: scale the view from 1x to 4x
 - **Value**: the value at the crosshair. For multi-frame data the button opens a
   **Timecourse** window with the voxel's time series; clicking the plot moves to
   that frame, and its capture button saves the plot as PNG.
-- **Hook**: when a converter hook is selected for the scan by the rules, **Apply**
-  displays the data as that hook returns it, and **Hook Options** edits the hook
-  options. This is the converter hook of the scan, not a viewer extension. The options are
-  shared with the Convert tab's hook options (kept once per hook): **Apply** in either tab
+- **Hook** (top bar, next to Study Date and Study Info): shows the name of the converter hook the rules select for the
+  scan; **Apply** is a play-icon toggle button (tooltip "Apply hook") between the name and the gear; when on, it displays the data as that hook returns it (it is on by default when the scan has a hook), and the
+  gear button opens a menu with **Hook options...** (edits the hook
+  options; disabled when the scan has no hook) and **Install hooks...** (opens the Plugin manager on hook
+  packages). This is the converter hook of the scan, not a viewer extension. The apply state and the options are
+  one state shared with the Convert tab (kept once per scan and hook): **Apply** in either tab
   changes them for both, and an open Hook Options window in the other tab shows the new
   values. If the options window cannot open (the scan has no hook, the hook cannot be
   loaded, or it has no options), a message says which.
+  The Hook is a slot of its own, separated from Study Date, with a fixed width kept for a later hook list; a long hook
+  name ends in an ellipsis and the full name is shown as a tooltip.
 
-The control boxes (Orientation, ROI tool, Hook, Value, Control, Layers) are framed cards in a side panel on the
+The control boxes (Orientation, ROI tool, Segment tool, Control, Layers) are framed cards in a side panel on the
 right of the views. Click a box title to fold or unfold it (Orientation, ROI tool and Layers start
-open; Hook, Value and Control start folded), and click the narrow handle at the panel's left edge
+open; Segment tool and Control start folded), and click the narrow handle at the panel's left edge
 to fold the whole panel into a thin strip so the views take the full width. The panel's width is yours to set: drag the vertical sash between the views and the panel (double-click it to reset the width to the default); the width is remembered in the viewer settings for the next start. A second, horizontal sash separates the scrolling tools area (top) from the Layers box (bottom); drag it to give Layers more or less height. When the boxes are taller
 than the window, the panel scrolls with the mouse wheel. Fold state lasts for the session only.
 
@@ -88,7 +106,7 @@ The window opens at about 1350 px, and its minimum width is the side panel plus 
 (taskbar, menu bar and dock excluded) and is placed fully inside it; on a smaller screen the
 views shrink first, and the status bar at the bottom of the window stays visible.
 
-The status line under the views shows space, hook, zoom, RGB, crosshair and slicepack.
+The status line under the views shows space, hook, zoom and slicepack (the same values as the Status panel).
 Tabs can be detached into their own window and re-attached from the right-click menu on
 the tab title. The icon at the right of the main status bar opens the [Log window](#log-window).
 
@@ -96,68 +114,97 @@ the tab title. The icon at the right of the main status bar opens the [Log windo
 
 ![The ROI tool box in Drawing mode](img/roi-tool-box.png)
 
-The **ROI tool** box sits in the side panel between **Orientation** and **Hook**. Its mode decides
-what the mouse does on the three views; exactly one tool owns the mouse at a time.
+The **ROI tool** box sits in the side panel below **Orientation**. Its tools are icon toggle buttons
+that decide what the mouse does on the three views; exactly one tool owns the mouse at a time. The same group
+holds the paint tools of the [Segment tool](#label-painting) box, so exactly one of crosshair, square, circle, brush, eraser,
+fill and lasso is pressed.
 
 - **Crosshair** (default): a click moves the crosshair, as before.
 - **Selection**: a one-shot ROI tool. A second row, **Shape** (**Square** or **Circle**, Square by
   default), is shown only in this mode. Drag with the left button; when you release, the ROI is
   set and the mode returns to Crosshair. See [ROI timecourse](#roi-timecourse).
-- **Drawing**: the left button paints and the right button erases voxels of the selected label
-  layer (on macOS, where the right button is Button-2, that button erases). Drawing needs an
-  editable label layer; **Drawing** is disabled until one is selected. See
-  [Label painting](#label-painting).
+- **Brush**, **Eraser**, **Fill**, **Lasso** (Segment tool box): paint tools; the left button paints and the right button erases voxels of the
+  selected label layer (on macOS, where the right button is Button-2, that button erases). See
+  [Label painting](#label-painting). Pressing a paint tool when there is no editable label layer makes a new one.
 
-The box also holds the paint widgets: **Brush** size, **Colour**, **Undo** and **Save label...**
-(**New label layer** is in the [Layers box](#layers-box)). The **Colour** button shows the colour of the label value being painted
-(label 1) on the selected label layer; click it to pick another colour with the system colour
-dialog. Cancel changes nothing. Switching away from Drawing ends the stroke in progress;
-switching away from Selection drops a drag in progress.
+Switching to another tool ends the stroke in progress or drops a drag in progress.
 
 ## Layers box
 
 The **Layers** box sits in the side panel, below the tools area. It lists the layers in draw order:
 the top row is drawn last (on top) and the base layer, the shown scan, is the last row, marked
-"(base)". In the side panel, the Layers row and the paint and ROI tools are icon buttons with tooltips, and the panel opens at a compact default width. Each row has a check box column (click the box to show or hide the layer), the name, the
+"(base)". In the side panel, the Layers row and the paint and ROI tools are icon buttons with tooltips, and the panel opens at a compact default width. Each row has the visibility box in its own column (narrow, first) and the name in a separate Name column: click the box to show or hide the layer, click the name to select the row. The row also has the
 kind (image, label or rgb) and a **Value** column.
 
 - **Value** shows the value of each layer at the crosshair, read from that layer's own grid. The underlay
-  has its own row (see [Underlay](#underlay)) with its value as well; clicking its check box hides or shows the underlay. The check box of the base (scan) row is disabled: the base image is always drawn, and its opacity is set in the Underlay dialog.
-- One row of icon buttons sits under the list: **New label layer** (plus), **Up**, **Down** and **Delete**
-  (minus), with the **Underlay...** button at the right. Hover a button for its tooltip.
+  is the bottom row (see [Underlay](#underlay)) with its value as well; clicking its check box hides or shows the underlay.
+  The check box of the base (scan) row is disabled: the base image is always drawn.
+- One row of icon buttons sits under the list: the **+** menu, **Up**, **Down** and **Delete**
+  (minus). Hover a button for its tooltip. The **+** menu offers **New label layer**, **Underlay** (a scan/reco of the
+  open dataset or a NIfTI file) and **Image layer** (a scan/reco of the open dataset or a NIfTI file).
 - Selecting an editable label layer makes it the layer the paint tool acts on, so **Drawing** is
   enabled in the ROI tool box. Selecting any other row (an image, rgb or read-only label layer, or
   the base) clears that target and **Drawing** is disabled.
-- **New label layer** adds an empty editable label layer ("Label 1", "Label 2", ...) on the shown
+- **New label layer** (in the + menu) adds an empty editable label layer ("Label 1", "Label 2", ...) on the shown
   scan's grid and selects it. It needs a loaded scan.
 - **Up** and **Down** change the draw order of the selected layer by one step. They are disabled
   for the base layer and at the ends of the list.
 - **Delete** removes the selected layer; a label layer with unsaved paint edits asks first. The
   base layer cannot be deleted.
-- **Underlay...** opens the Underlay dialog (see [Underlay](#underlay)). Once an underlay is chosen the button reads
-  `Underlay: <name>` (long names are cut to 16 characters). The button stays enabled so the dialog always opens.
-- The **Control** box has a per-layer **Opacity** slider for the selected layer.
-- The colour map and range of the selected layer are set in the **Control** box, in its **Layer** frame
-  (titled `Layer: <name>`): **Colormap** (gray, hot, jet, red, green or blue) and
-  **Min** / **Max** for an image layer that is not the base. **Apply** (or Enter in an entry) applies them; empty
-  **Min** and **Max** return to the automatic range. A **Min** that is not below **Max**, or text
-  that is not a number, shows a message and changes nothing. The controls are disabled
-  for label layers, rgb layers and the base layer.
+- The style of the selected row is set in the **Layer** frame under the list (titled `Layer: <name>`). It is one
+  style for the base scan, the underlay and image layers: colormap, display range and opacity.
+  - **Colormap**: a drop-down of the built-in maps with a preview strip below it. For a label layer the frame shows the
+    colour source instead and **Load table...** reads a colour look-up table (ITK-SNAP `.txt`, FreeSurfer ColorLUT,
+    BIDS `dseg.tsv`, 3D Slicer `.ctbl`, or the viewer's `.json`); see [Label painting](#label-painting).
+  - **Range**: a histogram of the layer's values with two draggable handles, **Min** / **Max** entries, a preset
+    drop-down (Auto 1-99 %, 0.5-99.5 %, Full range) and **Auto**, which keeps the automatic window. A **Min** that is not below
+    **Max**, or text that is not a number, shows a message and changes nothing.
+  - **Opacity**: a slider for the selected row (any kind except an rgb base). For the underlay row it is
+    labelled **Scan opacity** (see [Underlay](#underlay)).
+  - **Source**: for the underlay row, a drop-down to choose another scan/reco or **none**.
+  The controls are disabled for rgb layers. They also act on the base (scan) row.
 
 The list follows layers added or removed in the GUI, through the
 [Python layers API](../dev/hooks.md) (provisional) and on a scan reload.
 
 ## Underlay
 
-The **Underlay...** button of the **Layers** box opens a dialog (next to the main window) that shows another scan of the dataset as the background (underlay), for example an anatomical scan below a functional one. The underlay also appears as its own row in the layer list, with its value at the crosshair; its check box hides or shows it.
+An underlay shows another image as the background, for example an anatomical scan below a functional one.
+Choose it from the **+** menu of the **Layers** box (**Underlay**, then a scan/reco of the dataset or **NIfTI file...**),
+from the **Source** drop-down of the underlay row, or with **Use as underlay** on a row of the scan tree or the NIfTI file navigator. The underlay is one row at the bottom of the
+layer list with its value at the crosshair; its check box hides or shows it, and there is no separate dialog or Window bar.
 
-- Choose any scan/reco of the open dataset as the underlay. Each image is drawn at its own resolution (nearest neighbour; optionally smoothed).
-- The shown scan is drawn over the underlay as a coloured overlay; set its colormap (gray, hot, jet, red, green or blue) and opacity in the dialog. The opacity control is labelled **Scan opacity**: it is the opacity of the shown scan drawn over the underlay, so 0 shows only the underlay.
+- Each image is drawn at its own resolution.
+- The shown scan is drawn over the underlay as a coloured overlay; set its colormap and opacity in the Layer frame of the
+  base row. On the underlay row, the opacity slider is labelled **Scan opacity**: it is the opacity of the shown scan
+  drawn over the underlay, so 0 shows only the underlay.
 - Values stay on the shown scan: the crosshair value, timecourse, ROI statistics and extension calls do not use the underlay.
 - A warning shows when the two images do not overlap.
 - Limits: painting and extension overlays are off while an underlay is shown, and a scan that is not 3D cannot be used as underlay.
 
 Extensions can set it through `viewer_api.set_underlay`; see [Viewer API](../dev/viewer-api.md).
+
+## NIfTI mode
+
+The Load menu has **Folder (NIfTI)...** and **File (NIfTI: .nii, .nii.gz)...**. The viewer then shows NIfTI files
+instead of a Bruker dataset (an open dataset is closed first).
+
+- A folder opens a **file navigator** in place of the scan tree: a tree of the NIfTI files in the folder and its
+  subfolders with the columns **Name** and **Dims**, read from the headers only, and the Status panel below it.
+  Right-click the list header to switch the optional columns **Frames** (on by default), **Voxel** and **TR** on or off;
+  the chosen columns and their widths are kept.
+  Opening a single file opens its folder with that file selected and shown.
+- Selecting a file shows it as the image. Right-click a file for **Open**, **Add as image layer**, **Add as label layer**
+  and **Use as underlay**. The **+** menu of the Layers box also takes **NIfTI file...** as image layer or underlay.
+- Alignment is in world space (RAS, mm): a NIfTI is placed by its own affine (the sform when its code is above 0, else the qform) and a Bruker
+  scan by its subject RAS affine. Each image is read at the world position of the crosshair; nothing is resampled and the values do not change.
+- While a NIfTI is part of the view the **Space** choice is fixed to subject RAS (the radio buttons for raw and scanner are
+  disabled, with a tooltip saying so); a scan shown at the time is reloaded in subject RAS.
+- A label NIfTI with a `*_dseg.nii.gz` name takes its names and colours from the `dseg.tsv` beside it, otherwise from the viewer's label sidecar.
+  A warning shows when an added image and the scan do not overlap in world space.
+- The status rows describe the NIfTI (dimensions, frames) instead of the scan.
+
+The ROI list keeps its column headings when it holds no ROIs. An empty ROI list and an empty Segment table keep a white body with the hint shown inside it.
 
 ## ROI timecourse
 
@@ -184,19 +231,27 @@ Python access is described under [Viewer hooks](../dev/hooks.md) (provisional).
 
 ## Label painting
 
-The **Drawing** mode of the ROI tool box paints voxels of a label layer in the three views.
-**Drawing** and **Brush** are enabled only when an editable label layer is selected;
-**Undo** and **Save** follow their own state; **New label layer** (in the Layers box) is enabled once a scan is loaded.
+The **Segment tool** box of the side panel paints voxels of a label layer in the three views. It holds the tool
+buttons **Brush**, **Eraser**, **Fill** and **Lasso** (and **Undo** on the same row), the **Brush** shape (disc or square) with the
+**Colour** button, the **Size** slider and entry (1 to 99 voxels), the switches **3D brush** and **Threshold**, the label index table
+with its buttons (**Add**, **Remove**, **Rename**), **Plot**, **Save label...** and **Import labels...**.
+The brush options (shape, size, 3D brush, threshold and its range) are saved in the viewer settings (`viewer.ui.paint`) and restored at the next start.
+The tools share the one mouse-tool group with the ROI tool box: pressing one releases the others.
 
-1. Press **New label layer** in the Layers box. It adds an empty label layer ("Label 1", "Label 2", ...) on the
-   shown scan's grid and selects it. It needs a loaded scan.
-2. Choose **Drawing** (**Crosshair** is the default). While Drawing is on, clicking a view
-   does not move the crosshair, and the ROI selection is off (one tool at a time; choosing
-   **Selection** switches drawing off).
-3. Set the **Brush** size (1 to 99): it is the diameter in voxels of a disc, in the slice shown
-   in that view. Press in a view and drag: the left button writes label 1 and the right button writes 0.
+1. Press a paint tool. When no editable label layer is selected, a new one is made ("Label 1", "Label 2", ...) on the
+   shown scan's grid (it needs a loaded scan); **New label layer** in the + menu of the Layers box does the same.
+2. While a paint tool is on, clicking a view does not move the crosshair. Press in a view and drag: the left button
+   writes the selected label and the right button writes 0.
    Points outside the volume are ignored.
-4. Release the button: the stroke is one undo step.
+   - **Brush**: a disc (or square) of the set size in the slice shown in that view; with **3D brush** a ball (or cube) of voxels.
+   - **Eraser**: writes 0.
+   - **Fill**: 2D flood fill at the clicked voxel, in one undo step (the right button fills with 0).
+   - **Lasso**: click points to draw a polygon outline and double-click to close it; the inside of the outline on that view's plane is filled.
+   - **Threshold**: with the switch on, painting changes only voxels whose value of the source image lies between **Low** and **High**
+     (inclusive); **Pick** copies the source's value at the crosshair into Low and High, and the source drop-down names the image
+     the values come from (the scan or an image layer).
+   - The brush size also changes with the `[` and `]` keys with focus on a view.
+3. Release the button: the stroke is one undo step.
 
 Undo and cancel:
 
@@ -216,7 +271,9 @@ Label descriptions (ITK-SNAP): **Save label...** also writes an ITK-SNAP label d
 named `<stem>_itksnap.txt` (for `seg.nii.gz` it is `seg_itksnap.txt`), with the label values, names and colours.
 **Import labels...** (next to **Save label...** in the Segment tool) asks for an ITK-SNAP label description file
 and loads its names and colours onto the selected label layer; a file that cannot be read shows an error message and changes
-nothing.
+nothing. **Load table...** in the Layer frame of a label layer also reads FreeSurfer ColorLUT, BIDS `dseg.tsv`,
+3D Slicer `.ctbl` and the viewer's `.json` tables.
+The label index table holds more than one label per layer: each row has a value, a name and a colour, and **Plot** shows the mean timecourse of each label.
 
 ## Log window
 
@@ -237,8 +294,12 @@ open. The `+` menu can also add a study folder or an archive file.
 - One image volume is shown at a time. The layer core (grids, resampling, layer
   composition, ROI statistics) exists in `brkraw_viewer.core`. The Viewer tab has the
   Layers box, the temporary 2D ROI timecourse above and [Label painting](#label-painting).
-  A layer carries a single label value (painting always uses label id 1), there is no
-  underlay colormap yet, and a fast diagonal drag on an oblique layer grid can leave gaps (no
-  gap filling there).
-- Brightness is one range per frame unless you change it with the [Window controls](#window-controls).
+  A fast diagonal drag on an oblique layer grid can leave gaps (no gap filling there).
+- Brightness is one range per frame unless you change it in the Layer frame of the [Layers box](#layers-box).
+- NIfTI images are placed by their affine only: nothing is resampled, and the Space is fixed to subject RAS while one is shown.
 - Extensions add layers, ROIs and plots to the Viewer tab through `viewer_api`; see [the viewer API](../dev/viewer-api.md). They can still add a panel in the Extensions tab.
+
+## Config output preview
+
+In the **Config** tab, the **Output** section shows a preview line above the fields: the file name that the Output layout
+entries give for the scan selected in the viewer. It updates as the entries change and is empty when no scan is selected.

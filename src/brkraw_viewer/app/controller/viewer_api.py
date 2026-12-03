@@ -200,13 +200,13 @@ class ViewAPI:
     def window(self, value: Optional[Sequence[float]]) -> None:
         _main_thread()
         if value is None:
-            self._ctl.set_viewer_window(None)
+            self._ctl.set_display_style("base", window=None)
             return
         try:
             lo, hi = value
         except (TypeError, ValueError):
             raise ValueError(f"window: got {value!r}, expected None or (vmin, vmax)") from None
-        self._ctl.set_viewer_window((lo, hi))  # type: ignore[arg-type]
+        self._ctl.set_display_style("base", window=(lo, hi))
 
     @property
     def extra_indices(self) -> List[int]:
@@ -617,9 +617,15 @@ class ViewerAPI:
 
     @property
     def repetition_time(self) -> Optional[float]:
-        """TR of the shown scan in seconds (VisuAcqRepetitionTime), the ``tr`` of an external image, or None."""
+        """Volume TR (time per frame) in seconds, or None."""
         _main_thread()
         return self._ctl.repetition_time()
+
+    def repetition_time_source(self) -> Optional[str]:
+        """Source of repetition_time: "external", "scan time / cycles" (VisuAcqScanTime / cycles, as brkraw
+        convert), "VisuAcqRepetitionTime" or None. Main thread."""
+        _main_thread()
+        return self._ctl.repetition_time_source()
 
     def output_base(
         self,

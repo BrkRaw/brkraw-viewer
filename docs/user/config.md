@@ -1,8 +1,13 @@
 # Config
 
-The Config tab opens the BrkRaw `config.yaml` as text, with **Save**, **Backup**
-(writes a time-stamped `.bak` copy next to the file) and **Reset** (back to the
-BrkRaw defaults). The viewer keeps its own settings under the `viewer:` key of
+The Config tab is a settings form for the BrkRaw `config.yaml`. A list of sections (General, Output, Viewer > Display,
+Viewer > Scan list, Viewer > Cache, Registry, Packages, and one section for each extension that declares settings) sits on the left; the
+typed fields of the chosen section are on the right (check boxes, number entries with their range, drop-downs and tables).
+A modified field is marked, and **Search** filters the fields by name or description. **Save** writes the modified values
+(comments and unknown keys are kept), **Backup** writes a time-stamped `.bak` copy next to the file, **Reset** (**All** or **This section**) returns fields to the BrkRaw defaults,
+and the **...** menu has **Edit as YAML...** for the raw text. Keys that have no definition are listed under "Not documented". **Manage packages...**
+(Packages section) opens the [Plugin manager](plugins.md) for CLI plugins. Extensions and hooks add their own fields through
+`settings_schema` ([Viewer API](../dev/viewer-api.md#settings-schema-config-tab)). The viewer keeps its own settings under the `viewer:` key of
 that file, so teams can share one configuration.
 
 ## Viewer settings
@@ -38,7 +43,7 @@ viewer:
 The Convert tab also reads the BrkRaw layout settings (template, entries and slicepack
 suffix) from the same file through `brkraw`.
 
-Save writes `config.yaml` as it is. The memory limit and the worker setting are read
+Save writes `config.yaml` with your changes. The memory limit and the worker setting are read
 again when you press **Refresh** and when the viewer starts.
 
 ## Memory notice

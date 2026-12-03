@@ -5,6 +5,9 @@ from tkinter import ttk
 from typing import Callable, Dict, Optional, Tuple
 
 
+TAB_TOOLTIPS: Dict[str, str] = {"Addons": "rules, specs, layouts"}
+
+
 class TabsArea(ttk.Frame):
     def __init__(self, master: tk.Misc, *, callbacks: object) -> None:
         super().__init__(master)
@@ -35,6 +38,42 @@ class TabsArea(ttk.Frame):
         self.notebook.bind("<Button-2>", self._on_context_menu, add=True)
         # - macOS fallback: Control-click
         self.notebook.bind("<Control-Button-1>", self._on_context_menu, add=True)
+        self._tab_tip: Optional[tk.Toplevel] = None
+        self._tab_tip_title: Optional[str] = None
+        self.notebook.bind("<Motion>", self._on_tab_motion, add=True)
+        self.notebook.bind("<Leave>", lambda _e: self._hide_tab_tip(), add=True)
+
+    def tab_tooltip_at(self, x: int, y: int) -> Optional[str]:
+        title = self._tab_title_at(x, y)
+        return TAB_TOOLTIPS.get(title) if title else None
+
+    def _hide_tab_tip(self) -> None:
+        if self._tab_tip is not None:
+            try:
+                self._tab_tip.destroy()
+            except Exception:
+                pass
+        self._tab_tip = None
+        self._tab_tip_title = None
+
+    def _on_tab_motion(self, event: tk.Event) -> None:
+        text = self.tab_tooltip_at(int(event.x), int(event.y))
+        title = self._tab_title_at(int(event.x), int(event.y))
+        if not text:
+            self._hide_tab_tip()
+            return
+        if self._tab_tip is not None and self._tab_tip_title == title:
+            return
+        self._hide_tab_tip()
+        try:
+            tip = tk.Toplevel(self.notebook)
+            tip.wm_overrideredirect(True)
+            tip.wm_geometry(f"+{int(event.x_root) + 10}+{int(event.y_root) + 14}")
+            tk.Label(tip, text=text, background="#ffffe0", relief="solid", borderwidth=1).pack()
+            self._tab_tip = tip
+            self._tab_tip_title = title
+        except Exception:
+            self._tab_tip = None
 
     def register_tab(self, title: str, builder: Callable[[tk.Misc], ttk.Frame]) -> None:
         self._tab_builders[title] = builder
@@ -102,7 +141,7 @@ class TabsArea(ttk.Frame):
                 if enabled:
                     self.notebook.tab(tab_id, state="normal")
                 else:
-                    if title in {"Config", "Viewer", "Plugins"} or (external and title == "Extensions"):
+                    if title in {"Config", "Viewer", "Extensions"}:
                         self.notebook.tab(tab_id, state="normal")
                     else:
                         self.notebook.tab(tab_id, state="disabled")

@@ -56,10 +56,10 @@ def test_selection_toggle_alongside_the_table(gui):
     _new_layer(gui)
     gui.paint.add_button.invoke()
     box = gui.box
-    box.selection_check.invoke()
+    box.all_tool_buttons["square"].invoke()
     gui.root.update()
-    assert box.mode == "selection" and box.selection_var.get()
+    assert box.mode == "selection"
     assert len(gui.paint.table.get_children()) == 1  # the table stays while Selection is on
-    box.selection_check.invoke()
+    box.all_tool_buttons["crosshair"].invoke()
     gui.root.update()
-    assert box.mode == "crosshair" and not box.selection_var.get()
+    assert box.mode == "crosshair"

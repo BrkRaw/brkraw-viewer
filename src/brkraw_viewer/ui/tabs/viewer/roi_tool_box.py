@@ -1,11 +1,12 @@
 """The "ROI tool" box of the Viewer tab's top row.
 
-One Selection toggle (off by default: clicks move the crosshair; on: square or circle ROI drags,
-sticky until toggled off or Esc) is chosen here; the ROI list is always shown; painting lives in the separate Segment tool section
-(segment_tool_box.py). One owner holds the mouse: ``mode`` reads "drawing" while painting is on (the
-radios then show Crosshair), turning painting on leaves Selection and choosing Selection turns
-painting off. The box holds the choice, the crosshair value read-out with its Plot button and the
-ROI list; the view panel reads the mode and registers a listener for mode changes.
+One row of three icon toggles (crosshair, square, circle) and, at the right end, the Plot and Delete
+buttons; below it the ROI list. The Segment tool section (segment_tool_box.py) adds brush, eraser and
+fill to the same exclusive group: ``tool_var`` is shared, exactly one of the six is pressed. Crosshair
+(default) means clicks move the crosshair; square and circle are sticky ROI drags (each drag adds a
+ROI) until another tool is chosen or Esc. ``mode`` reads "drawing" while a paint tool is pressed; Esc
+returns to the crosshair. Plot follows the ROI list: a selected ROI plots that ROI, else the crosshair voxel
+timecourse. The view panel reads the mode and registers a listener for mode changes.
 """
 
 from __future__ import annotations
@@ -15,12 +16,15 @@ from tkinter import ttk
 from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
-from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
-from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, two_columns
+from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_toggle
+from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, empty_hint_style, two_columns
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 
 MODES = ("crosshair", "selection")
 SHAPES = ("square", "circle")
+ROI_TOOLS = ("crosshair", "square", "circle")
+PAINT_TOOLS = ("brush", "eraser", "fill", "lasso")
+TOOLS = ROI_TOOLS + PAINT_TOOLS
 
 
 class RoiToolBox(ttk.Frame):
@@ -33,55 +37,32 @@ class RoiToolBox(ttk.Frame):
         self._active_roi: Optional[str] = None
         self._swatches: dict[str, tk.PhotoImage] = {}
         self._syncing = False
-        self.mode_var = tk.StringVar(master=self, value="crosshair")
-        self.shape_var = tk.StringVar(master=self, value="square")
-
-        two_columns(self)
-        # Value row: label column, the crosshair voxel value (plain label, every mode), Plot at the right.
-        ttk.Label(self, text="Value").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
-        readout_row = ttk.Frame(self)
-        readout_row.grid(row=0, column=1, sticky="ew")
-        readout_row.columnconfigure(0, weight=1)
-        self.value_var = tk.StringVar(master=self, value="-")
-        self.value_label = ttk.Label(readout_row, textvariable=self.value_var, anchor="w")
-        self.value_label.grid(row=0, column=0, sticky="ew")
-        self.plot_button = icon_button(readout_row, "plot", "Plot", self._on_plot, state="disabled")
-        self.plot_button.grid(row=0, column=1, sticky="e", padx=(COL_GAP, 0))
-
-        # One row: the Selection check and, in Selection, the shape radios.
-        mode_row = ttk.Frame(self)
-        mode_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
-        mode_row.columnconfigure(1, weight=1)
-        self.selection_var = tk.BooleanVar(master=self, value=False)
-        self.selection_check = ttk.Checkbutton(
-            mode_row, text="Selection", variable=self.selection_var, command=self._on_selection_toggle
-        )
-        self.selection_check.grid(row=0, column=0, sticky="w", padx=(0, 6))
-
-        self.shape_row = ttk.Frame(mode_row)
-        self.shape_row.grid(row=0, column=1, sticky="w")
-        ttk.Label(self.shape_row, text="Shape").pack(side=tk.LEFT, padx=(0, 2))
-        self._shape_radios: dict[str, ttk.Radiobutton] = {}
-        for shape in SHAPES:
-            radio = ttk.Radiobutton(
-                self.shape_row,
-                text=shape.capitalize(),
-                value=shape,
-                variable=self.shape_var,
-                command=self._on_shape,
-            )
-            radio.pack(side=tk.LEFT, padx=(0, 2))
-            self._shape_radios[shape] = radio
-        self.shape_row.update_idletasks()
-        mode_row.rowconfigure(0, minsize=self.shape_row.winfo_reqheight() + 2)  # the row keeps its height in every mode
-        self.shape_row.grid_remove()  # shown only in Selection
+        self._tool = "crosshair"  # the pressed tool of the group
+        self._shape = "square"
 
         if segment is None:  # standalone box: the segment section sits inside it
             segment = SegmentToolBox(self, callbacks=callbacks)
             segment.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self.segment = segment
         self.paint = segment.paint
+        self.tool_var = segment.tool_var  # one exclusive group of six tools
+        two_columns(self)
+        tool_row = ttk.Frame(self)
+        tool_row.grid(row=0, column=0, columnspan=2, sticky="ew")
+        tool_row.columnconfigure(3, weight=1)
+        self.tool_buttons: dict[str, ttk.Radiobutton] = {}
+        for idx, (tool, tip) in enumerate(zip(ROI_TOOLS, ("Crosshair", "Square ROI", "Circle ROI"))):
+            btn = icon_toggle(tool_row, tool, tip, variable=self.tool_var, value=tool, command=self._on_tool)
+            btn.grid(row=0, column=idx, sticky="ns", padx=(0 if idx == 0 else COL_GAP // 2, 0))
+            self.tool_buttons[tool] = btn
+        self.plot_button = icon_button(tool_row, "plot", "Plot", self._on_plot, state="disabled")
+        self.delete_button = icon_button(tool_row, "delete", "Delete ROI", self._on_delete, state="disabled")
+        self.plot_button.grid(row=0, column=4, sticky="ns", padx=(COL_GAP, 0))
+        self.delete_button.grid(row=0, column=5, sticky="ns", padx=(COL_GAP // 2, 0))
+
+        self.all_tool_buttons: dict[str, ttk.Radiobutton] = {**self.tool_buttons, **segment.tool_buttons}  # all six tools
         segment.set_listener(self._on_paint_toggled)
+        segment.set_tool_command(self._on_tool)
 
         # ROI list: one row per ROI (colour swatch, id, shape, n voxels); a click makes it active.
         self.roi_frame = ttk.Frame(self)
@@ -93,27 +74,25 @@ class RoiToolBox(ttk.Frame):
         self.tree = ttk.Treeview(
             rows,
             columns=("id", "shape", "n", "mean"),
-            show="tree",
+            show="tree headings",
             selectmode="browse",
             height=4,
         )  # about 4 rows
-        self.tree.column("#0", width=30, minwidth=30, stretch=False, anchor="center")
+        for col, text in (("#0", "Colour"), ("id", "ID"), ("shape", "Shape"), ("n", "Voxels"), ("mean", "Mean")):
+            self.tree.heading(col, text=text)
+        self.tree.column("#0", width=48, minwidth=30, stretch=False, anchor="center")
         self.tree.column("id", width=34, minwidth=30, stretch=True)
         self.tree.column("shape", width=52, minwidth=40, stretch=True)
         self.tree.column("n", width=56, minwidth=40, stretch=True)
         self.tree.column("mean", width=70, minwidth=40, stretch=True)
         self.tree.grid(row=0, column=0, sticky="ew")
-        self.empty_label = ttk.Label(rows, text="No ROIs yet", anchor="center", foreground="gray50")
-        self.empty_label.grid(row=0, column=0, sticky="nsew")  # overlays the list while it is empty
+        self.empty_label = ttk.Label(rows, text="No ROIs yet", anchor="center", style=empty_hint_style(self.tree))
+        self.empty_label.grid(row=0, column=0, sticky="nsew", pady=(24, 0))  # inside the empty body, under the headings
         scroll = ttk.Scrollbar(rows, orient=tk.VERTICAL, command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Button-1>", self._on_tree_click, add="+")
-        delete_row = ttk.Frame(self.roi_frame)
-        delete_row.grid(row=1, column=0, sticky="ew", pady=(ROW_GAP, 0))
-        self.delete_button = icon_button(delete_row, "delete", "Delete ROI", self._on_delete, state="disabled")
-        icon_row(delete_row, [self.delete_button])
         self.set_roi_list([], None)
         self.refresh()
 
@@ -126,11 +105,12 @@ class RoiToolBox(ttk.Frame):
 
     @property
     def radio_mode(self) -> str:
-        return str(self.mode_var.get())
+        """The ROI tool chosen: "selection" for square / circle, else "crosshair"."""
+        return "selection" if self._tool in SHAPES else "crosshair"
 
     @property
     def shape(self) -> str:
-        return str(self.shape_var.get())
+        return self._shape
 
     def set_listener(self, listener: Optional[Callable[[], None]]) -> None:
         """``listener()`` runs after every mode or shape change (the view panel's hook)."""
@@ -139,8 +119,14 @@ class RoiToolBox(ttk.Frame):
     def set_mode(self, mode: str) -> None:
         if mode not in MODES:
             raise ValueError(f"mode: got {mode!r}, expected one of {list(MODES)}")
-        self.mode_var.set(mode)
-        self._on_mode()
+        self.set_tool("crosshair" if mode == "crosshair" else self._shape)
+
+    def set_tool(self, tool: str) -> None:
+        """Choose one of the six tools, like pressing its button."""
+        if tool not in TOOLS:
+            raise ValueError(f"tool: got {tool!r}, expected one of {list(TOOLS)}")
+        self.tool_var.set(tool)
+        self._on_tool()
 
     def refresh(self) -> None:
         """Re-read the controller's state; painting needs an editable label layer."""
@@ -149,24 +135,21 @@ class RoiToolBox(ttk.Frame):
 
     # ----- user actions -----
 
-    def _on_selection_toggle(self) -> None:
-        self.mode_var.set("selection" if self.selection_var.get() else "crosshair")
-        self._on_mode()
-
-    def _on_mode(self) -> None:
-        self.selection_var.set(self.radio_mode == "selection")
-        mode = self.radio_mode
-        if mode == "selection":
-            self.shape_row.grid()
-            self.segment.set_painting(False)  # one mouse owner: Selection turns painting off
-        else:
-            self.shape_row.grid_remove()
+    def _on_tool(self) -> None:
+        tool = str(self.tool_var.get()) or self._tool
+        if tool in PAINT_TOOLS and not self.segment.ensure_target():
+            self.tool_var.set(self._tool)  # nothing to paint on (no scan): keep the old tool
+            return
+        self._tool = tool
+        if tool in SHAPES:
+            self._shape = tool
+        self.segment.apply_tool()  # one mouse owner: a paint tool turns drawing on, any other off
         self._sync_plot_button()
         self._notify()
 
     def _on_plot(self) -> None:
-        """Plot: voxel timecourse (Crosshair) or active ROI plot (Selection)."""
-        if self.radio_mode == "selection":
+        """Plot: the selected ROI's plot, else the crosshair voxel timecourse."""
+        if self._active_roi is not None:
             handler = getattr(self._callbacks, "on_viewer_roi_plot", None)
         else:
             handler = getattr(self._callbacks, "on_viewer_timecourse_toggle", None)
@@ -180,21 +163,24 @@ class RoiToolBox(ttk.Frame):
         if callable(handler):
             handler(self._active_roi)
 
-    def _on_pick(self, roi_id: str) -> None:
+    def _on_pick(self, roi_id: Optional[str]) -> None:
         handler = getattr(self._callbacks, "on_viewer_roi_select", None)
         if callable(handler):
             handler(roi_id)
         else:
             self.set_roi_list(self._roi_entries, roi_id)
 
+    def clear_selection(self) -> bool:
+        """Deselect the ROI in the list (the voxel plot is reachable again); False if none was selected."""
+        if self._active_roi is None:
+            return False
+        self._on_pick(None)
+        return True
+
     # ----- read-out and ROI list (the controller pushes these) -----
 
-    def set_value_display(self, value_text: str, *, plot_enabled: bool) -> None:
-        """Show the crosshair voxel value; ``plot_enabled`` says the voxel has a timecourse."""
-        text = value_text.strip()
-        if text.startswith("[") and text.endswith("]"):
-            text = text[1:-1].strip()
-        self.value_var.set(text)
+    def set_voxel_plot(self, plot_enabled: bool) -> None:
+        """``plot_enabled`` says the crosshair voxel has a timecourse (4D data)."""
         self._voxel_plot_ok = bool(plot_enabled)
         self._sync_plot_button()
 
@@ -248,14 +234,18 @@ class RoiToolBox(ttk.Frame):
         if sel and sel[0] != self._active_roi:
             self._on_pick(sel[0])
 
-    def _on_tree_click(self, event) -> None:
+    def _on_tree_click(self, event):
         if self.tree.identify_region(event.x, event.y) not in ("tree", "cell"):
-            return
-        if self.tree.identify_column(event.x) != "#0":
-            return
+            return None
         roi_id = self.tree.identify_row(event.y)
-        if roi_id:
+        if not roi_id:
+            return None
+        if self.tree.identify_column(event.x) == "#0":
             self.choose_colour(roi_id)
+        elif roi_id == self._active_roi:
+            self.clear_selection()  # a click on the selected row deselects it
+            return "break"
+        return None
 
     def choose_colour(self, roi_id: str) -> None:
         """Open the colour chooser for a ROI; a chosen colour goes to the controller, Cancel changes nothing."""
@@ -285,21 +275,18 @@ class RoiToolBox(ttk.Frame):
         return str(self.plot_button.cget("state")) != "disabled"
 
     def _sync_plot_button(self) -> None:
-        if self.radio_mode == "selection":
-            ok = self._active_roi is not None
+        if self._active_roi is not None:
+            ok, tip = True, f"Plot {self._active_roi}"
         else:
-            ok = self._voxel_plot_ok
+            ok, tip = self._voxel_plot_ok, "Plot voxel timecourse"
         self.plot_button.configure(state="normal" if ok else "disabled")
-
-    def _on_shape(self) -> None:
-        self._notify()
+        tooltip = getattr(self.plot_button, "tooltip", None)
+        if tooltip is not None:
+            tooltip.text = tip
 
     def _on_paint_toggled(self) -> None:
-        """Painting was turned on or off in the Segment tool section."""
-        if self.segment.painting and self.radio_mode == "selection":
-            self.mode_var.set("crosshair")
-            self.selection_var.set(False)  # painting takes the mouse from Selection
-            self.shape_row.grid_remove()
+        """The Segment tool section ended painting itself (no editable label layer any more)."""
+        self._tool = str(self.tool_var.get()) or "crosshair"
         self._sync_plot_button()
         self._notify()
 

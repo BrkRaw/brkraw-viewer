@@ -93,18 +93,10 @@ class Gui:
     def radio(self, text):
         return find_roi_radio(self.right, text)
 
-    def _set_selection(self, on):
-        box = self.right._tool_box
-        if bool(box.selection_var.get()) != on:
-            box.selection_check.invoke()
-
     def choose(self, text):
         """"Off" is the Crosshair mode; "Square" / "Circle" are Selection with that shape."""
-        if text == "Off":
-            self._set_selection(False)
-        else:
-            self._set_selection(True)
-            self.radio(text).invoke()
+        box = self.right._tool_box
+        box.all_tool_buttons["crosshair" if text == "Off" else text.lower()].invoke()
         self.root.update()
 
     def xy_of(self, plane, row, col):
@@ -168,16 +160,8 @@ def find_roi_radio(right, text):
     """The one ROI tool box radio button with ``text`` (Crosshair, Selection, Drawing, Square, Circle)."""
     found = []
     box = right._tool_box
-    own = {str(box.mode_var), str(box.shape_var), str(box.selection_var)}
-
-    def walk(w):
-        for c in w.winfo_children():
-            if (isinstance(c, (ttk.Radiobutton, ttk.Checkbutton)) and str(c.cget("text")) == text
-                    and str(c.cget("variable")) in own):
-                found.append(c)
-            walk(c)
-
-    walk(box)
+    tools = {"Crosshair": "crosshair", "Square": "square", "Circle": "circle"}
+    found.append(box.all_tool_buttons[tools[text]])
     assert len(found) == 1, f"ROI button {text!r}: found {len(found)}"
     return found[0]
 
@@ -285,7 +269,7 @@ def test_old_roi_and_paint_radios_are_gone(gui):
 
     walk(gui.win.tabs.get_tab("Viewer")._tab_instance.frame)
     assert "Off" not in texts and "Erase" not in texts and "Paint" not in texts
-    for text in ("Selection", "Square", "Circle"):
+    for text in ("Crosshair", "Square", "Circle"):
         assert find_roi_radio(gui.right, text) is not None
 
 
@@ -376,7 +360,9 @@ def test_s5_timecourse_plot_shows_roi_mean_in_its_own_window(gui):
     assert list(plot._ys[0]) == pytest.approx(exp)
     assert np.diff(list(plot._ys[0])) == pytest.approx([1000.0] * (N - 1))
 
-    gui.choose("Off")  # Crosshair: Plot is the voxel timecourse again, in the shared window
+    gui.choose("Off")  # Crosshair, ROI deselected: Plot is the voxel timecourse again, in the shared window
+    box.clear_selection()
+    gui.root.update()
     box.plot_button.invoke()
     gui.root.update()
     vplot = ctrl._timecourse_plot

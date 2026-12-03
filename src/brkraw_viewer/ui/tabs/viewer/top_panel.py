@@ -21,7 +21,6 @@ from brkraw_viewer.ui.tabs.viewer.layout import (
     button_row,
     two_columns,
 )
-from brkraw_viewer.ui.windows.hook_options import refresh_open_dialog, show_hook_options
 
 
 class ViewerTopPanel(ttk.Frame):
@@ -128,7 +127,6 @@ class ViewerTopPanel(ttk.Frame):
         sec_orientation = section("Orientation", True)
         sec_tool = section("ROI tool", True)
         sec_segment = section("Segment tool", False)
-        sec_hook = section("Hook", False)
         sec_control = section("Control", False)
 
         self.orientation_frame = ttk.Frame(sec_orientation.body, padding=FRAME_PAD)
@@ -139,14 +137,22 @@ class ViewerTopPanel(ttk.Frame):
         space_radio_frame = ttk.Frame(self.orientation_frame)
         space_radio_frame.grid(row=0, column=1, sticky="ew")
         self._space_var = tk.StringVar(master=self, value="scanner")
-        for label, value in (("raw", "raw"), ("scanner", "scanner"), ("subject_ras", "subject_ras")):
-            ttk.Radiobutton(
+        self._space_radios: dict = {}
+        for idx, (label, value) in enumerate((("raw", "raw"), ("scanner", "scanner"), ("subject_ras", "subject_ras"))):
+            radio = ttk.Radiobutton(
                 space_radio_frame,
                 text=label,
                 value=value,
                 command=lambda v=value: self._on_space(callbacks, v),
                 variable=self._space_var,
-            ).pack(side=tk.LEFT, padx=(0, 6))
+            )
+            # Two rows keep the section within the default width with wide fonts.
+            if idx < 2:
+                radio.grid(row=0, column=idx, sticky="w", padx=(0, 4))
+            else:
+                radio.grid(row=1, column=0, columnspan=2, sticky="w")
+            self._space_radios[value] = radio
+        self.space_lock_tip = ""
 
         ttk.Label(self.orientation_frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         self._subject_type_var = tk.StringVar(master=self, value="Biped")
@@ -188,7 +194,7 @@ class ViewerTopPanel(ttk.Frame):
 
         ttk.Label(self.orientation_frame, text="Flip").grid(row=3, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         flip_row = ttk.Frame(self.orientation_frame)
-        flip_row.grid(row=3, column=1, sticky="w", pady=(ROW_GAP, 0))
+        flip_row.grid(row=3, column=1, sticky="ew", pady=(ROW_GAP, 0))
         self._flip_x_var = tk.BooleanVar(master=self, value=False)
         self._flip_y_var = tk.BooleanVar(master=self, value=False)
         self._flip_z_var = tk.BooleanVar(master=self, value=False)
@@ -197,64 +203,33 @@ class ViewerTopPanel(ttk.Frame):
             text="X",
             variable=self._flip_x_var,
             command=lambda: self._on_flip(callbacks, "x"),
-        ).pack(side=tk.LEFT, padx=(0, 6))
+        ).grid(row=0, column=0, sticky="w", padx=(0, 2))
         ttk.Checkbutton(
             flip_row,
             text="Y",
             variable=self._flip_y_var,
             command=lambda: self._on_flip(callbacks, "y"),
-        ).pack(side=tk.LEFT, padx=(0, 6))
+        ).grid(row=0, column=1, sticky="w", padx=(0, 2))
         ttk.Checkbutton(
             flip_row,
             text="Z",
             variable=self._flip_z_var,
             command=lambda: self._on_flip(callbacks, "z"),
-        ).pack(side=tk.LEFT)
+        ).grid(row=0, column=2, sticky="w")
 
-        orientation_buttons = ttk.Frame(self.orientation_frame)
-        orientation_buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self._reset_button = ttk.Button(
-            orientation_buttons,
+            flip_row,
             text="RESET",
             width=BUTTON_WIDTH,
             command=lambda: self._on_subject_reset(callbacks),
         )
-        button_row(orientation_buttons, [self._reset_button])
+        flip_row.columnconfigure(3, weight=1)
+        self._reset_button.grid(row=0, column=4, sticky="e", padx=(2, 0))
 
         self.segment_box = SegmentToolBox(sec_segment.body, callbacks=callbacks)
         self.segment_box.grid(row=0, column=0, sticky="nsew")
         self.tool_box = RoiToolBox(sec_tool.body, callbacks=callbacks, segment=self.segment_box)
         self.tool_box.grid(row=0, column=0, sticky="nsew")
-
-        hook_frame = ttk.Frame(sec_hook.body, padding=FRAME_PAD)
-        hook_frame.grid(row=0, column=0, sticky="nsew")
-        two_columns(hook_frame)
-        self.hook_frame = hook_frame
-
-        self._hook_name_var = tk.StringVar(master=self, value="Disabled")
-        self._hook_enabled_var = tk.BooleanVar(master=self, value=False)
-        self._hook_args: dict | None = None
-
-        ttk.Label(hook_frame, text="Name").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
-        name_entry = ttk.Entry(hook_frame, textvariable=self._hook_name_var, width=10, state="readonly")
-        name_entry.grid(row=0, column=1, sticky="ew")
-        self._hook_check = ttk.Checkbutton(
-            hook_frame,
-            text="Apply",
-            variable=self._hook_enabled_var,
-            command=lambda: self._on_hook_toggle(callbacks),
-            state="disabled",
-        )
-        self._hook_check.grid(row=1, column=1, sticky="w", pady=(ROW_GAP, 0))
-        hook_buttons = ttk.Frame(hook_frame)
-        hook_buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
-        self._hook_options_button = ttk.Button(
-            hook_buttons,
-            text="Hook Options",
-            command=lambda: self._open_hook_options(callbacks),
-            state="disabled",
-        )
-        button_row(hook_buttons, [self._hook_options_button])
 
         self.control_frame = ttk.Frame(sec_control.body, padding=FRAME_PAD)
         self.control_frame.grid(row=0, column=0, sticky="nsew")
@@ -262,21 +237,48 @@ class ViewerTopPanel(ttk.Frame):
 
         self._crosshair_var = tk.BooleanVar(master=self, value=True)
         self._rgb_var = tk.BooleanVar(master=self, value=False)
+        style = self._read_crosshair_style(callbacks)
+        self._ch_color = tuple(style["color"])
+        self._ch_width_var = tk.StringVar(master=self, value=str(style["width"]))
+        self._ch_style_var = tk.StringVar(master=self, value=str(style["style"]))
+        self._ch_gap_var = tk.BooleanVar(master=self, value=bool(style["gap"]))
         checks_row = ttk.Frame(self.control_frame)
         checks_row.grid(row=0, column=0, columnspan=2, sticky="w")
+        self._checks_row = checks_row
         ttk.Checkbutton(
             checks_row,
             text="Crosshair",
             variable=self._crosshair_var,
             command=lambda: self._on_crosshair(callbacks),
-        ).pack(side=tk.LEFT, padx=(0, 8))
+        ).grid(row=0, column=0, padx=(0, 4))
+        self._ch_swatch = tk.Button(
+            checks_row, width=2, relief=tk.SUNKEN, bd=1, command=lambda: self._pick_crosshair_colour(callbacks),
+            bg="#%02x%02x%02x" % self._ch_color, activebackground="#%02x%02x%02x" % self._ch_color,
+        )
+        self._ch_swatch.grid(row=0, column=1, padx=(0, 4))
+        self._ch_width = ttk.Combobox(
+            checks_row, textvariable=self._ch_width_var, values=("1", "2", "3"), width=2, state="readonly"
+        )
+        self._ch_width.grid(row=0, column=2, padx=(0, 4))
+        self._ch_style = ttk.Combobox(
+            checks_row, textvariable=self._ch_style_var, values=("solid", "dashed", "dotted"), width=7, state="readonly"
+        )
+        self._ch_style.grid(row=1, column=0, columnspan=3, sticky="w", pady=(ROW_GAP, 0), padx=(0, 4))
+        self._ch_gap = ttk.Checkbutton(
+            checks_row, text="Gap", variable=self._ch_gap_var, command=lambda: self._on_crosshair_style(callbacks)
+        )
+        self._ch_gap.grid(row=1, column=3, columnspan=2, sticky="w", pady=(ROW_GAP, 0))
+        self._ch_width.bind("<<ComboboxSelected>>", lambda _e: self._on_crosshair_style(callbacks))
+        self._ch_style.bind("<<ComboboxSelected>>", lambda _e: self._on_crosshair_style(callbacks))
+        # RGB state indicator: shown for RGB candidates; the controller sets the state; clicking toggles the per-channel view.
         self._rgb_check = ttk.Checkbutton(
             checks_row,
             text="RGB",
             variable=self._rgb_var,
             command=lambda: self._on_rgb(callbacks),
         )
-        self._rgb_check.pack(side=tk.LEFT)
+        self._rgb_check.grid(row=2, column=0, columnspan=5, sticky="w", pady=(ROW_GAP, 0))
+        self._rgb_check.grid_remove()
 
         ttk.Label(self.control_frame, text="Zoom").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         zoom_box = ttk.Frame(self.control_frame)
@@ -620,28 +622,43 @@ class ViewerTopPanel(ttk.Frame):
         """Smallest sensible width: the side panel as it is now plus a minimum viewport width."""
         return self.panel_width() + self.MIN_VIEWPORT_WIDTH
 
-    def _on_hook_toggle(self, callbacks) -> None:
-        handler = getattr(callbacks, "on_viewer_hook_toggle", None)
-        if callable(handler):
-            handler(self._hook_enabled_var.get(), self._hook_name_var.get())
-
-    def _open_hook_options(self, callbacks) -> None:
-        hook_name = (self._hook_name_var.get() or "").strip()
-
-        def _apply(values: dict) -> None:
-            handler = getattr(callbacks, "on_hook_options_apply", None)
-            if callable(handler):
-                handler(hook_name, values)
-                return
-            fallback = getattr(callbacks, "on_viewer_hook_args_change", None)
-            if callable(fallback):
-                fallback(values)
-        show_hook_options(self, self, hook_name=hook_name, hook_args=self._hook_args, on_apply=_apply)
-
     def _on_crosshair(self, callbacks) -> None:
         handler = getattr(callbacks, "on_viewer_crosshair_toggle", None)
         if callable(handler):
             handler(self._crosshair_var.get())
+
+    @staticmethod
+    def _read_crosshair_style(callbacks) -> dict:
+        from brkraw_viewer.core.crosshair import normalize_crosshair_style
+        getter = getattr(callbacks, "viewer_crosshair_style", None)
+        try:
+            raw = getter() if callable(getter) else None
+        except Exception:
+            raw = None
+        return normalize_crosshair_style(raw)
+
+    def crosshair_style(self) -> dict:
+        return {
+            "color": tuple(self._ch_color),
+            "width": int(self._ch_width_var.get()),
+            "style": self._ch_style_var.get(),
+            "gap": bool(self._ch_gap_var.get()),
+        }
+
+    def _on_crosshair_style(self, callbacks) -> None:
+        handler = getattr(callbacks, "on_viewer_crosshair_style_change", None)
+        if callable(handler):
+            handler(self.crosshair_style())
+
+    def _pick_crosshair_colour(self, callbacks) -> None:
+        from brkraw_viewer.ui.components import colour_picker
+        rgb = colour_picker.ask_colour(self, "#%02x%02x%02x" % self._ch_color, "Crosshair colour")
+        if rgb is None:
+            return
+        self._ch_color = tuple(int(c) for c in rgb)
+        hexc = "#%02x%02x%02x" % self._ch_color
+        self._ch_swatch.configure(bg=hexc, activebackground=hexc)
+        self._on_crosshair_style(callbacks)
 
     def _on_rgb(self, callbacks) -> None:
         handler = getattr(callbacks, "on_viewer_rgb_toggle", None)
@@ -704,6 +721,50 @@ class ViewerTopPanel(ttk.Frame):
                 self._pose_secondary_var.get(),
             )
 
+    def set_space_locked(self, locked: bool, tooltip: str = "") -> None:
+        """Fix the Space choice to subject_ras (raw and scanner disabled) while a NIfTI is part of the view."""
+        for value in ("raw", "scanner"):
+            radio = self._space_radios.get(value)
+            if radio is not None:
+                radio.configure(state="disabled" if locked else "normal")
+        self.space_lock_tip = tooltip if locked else ""
+        if locked:
+            self._space_var.set("subject_ras")
+        self._bind_space_tip(locked, tooltip)
+
+    def _bind_space_tip(self, locked: bool, text: str) -> None:
+        tip = getattr(self, "_space_tip", None)
+        if tip is None:
+            self._space_tip = {"win": None, "after": None}
+            for radio in self._space_radios.values():
+                radio.bind("<Enter>", lambda e: self._show_space_tip(e), add="+")
+                radio.bind("<Leave>", lambda e: self._hide_space_tip(), add="+")
+        if not locked:
+            self._hide_space_tip()
+
+    def _show_space_tip(self, event) -> None:
+        text = self.space_lock_tip
+        self._hide_space_tip()
+        if not text:
+            return
+        try:
+            win = tk.Toplevel(self)
+            win.wm_overrideredirect(True)
+            win.wm_geometry(f"+{event.x_root + 12}+{event.y_root + 14}")
+            tk.Label(win, text=text, background="#ffffe0", relief="solid", borderwidth=1, padx=4).pack()
+            self._space_tip["win"] = win
+        except tk.TclError:
+            self._space_tip["win"] = None
+
+    def _hide_space_tip(self) -> None:
+        tip = getattr(self, "_space_tip", None)
+        if tip and tip.get("win") is not None:
+            try:
+                tip["win"].destroy()
+            except tk.TclError:
+                pass
+            tip["win"] = None
+
     def set_subject_enabled(self, enabled: bool) -> None:
         state = "readonly" if enabled else "disabled"
         self._subject_type_combo.configure(state=state)
@@ -718,37 +779,20 @@ class ViewerTopPanel(ttk.Frame):
         if pose_secondary:
             self._pose_secondary_var.set(pose_secondary)
 
-    def set_hook_state(self, hook_name: str, enabled: bool, *, allow_toggle: bool = True) -> None:
-        has_hook = bool(hook_name and hook_name != "None")
-        display_name = hook_name if has_hook else "Disabled"
-        self._hook_name_var.set(display_name)
-        if not has_hook:
-            self._hook_enabled_var.set(False)
-        else:
-            self._hook_enabled_var.set(bool(enabled))
-        state = "normal" if allow_toggle and has_hook else "disabled"
-        try:
-            self._hook_check.configure(state=state)
-        except Exception: pass
-        try:
-            self._hook_options_button.configure(state=state)
-        except Exception: pass
-
-    def set_hook_args(self, hook_args: dict | None) -> None:
-        self._hook_args = dict(hook_args) if isinstance(hook_args, dict) else None
-        # an open Hook Options window shows what was applied, also when it was applied in the Convert tab
-        refresh_open_dialog(self, (self._hook_name_var.get() or "").strip(), self._hook_args)
-
     def set_rgb_state(self, *, enabled: bool, active: bool) -> None:
+        """The RGB indicator: hidden for data that is not RGB, else shown with the current state."""
         self._rgb_var.set(bool(active))
-        state = "normal" if enabled else "disabled"
         try:
-            self._rgb_check.configure(state=state)
-        except Exception: pass
+            if enabled:
+                self._rgb_check.grid()
+            else:
+                self._rgb_check.grid_remove()
+        except Exception:
+            pass
 
     def set_value_display(self, value_text: str, *, plot_enabled: bool) -> None:
-        """The crosshair voxel value goes to the ROI tool box (read-out next to the Plot button)."""
-        self.tool_box.set_value_display(value_text, plot_enabled=plot_enabled)
+        """The ROI tool box only needs to know whether the crosshair voxel has a timecourse (Plot target)."""
+        self.tool_box.set_voxel_plot(plot_enabled)
 
     def set_controls_enabled(self, enabled: bool) -> None:
         target_state = "normal" if enabled else "disabled"

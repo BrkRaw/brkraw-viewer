@@ -51,7 +51,7 @@ Temporary ROIs of the shown scan.
 | `scan_id`, `reco_id` | read only |
 | `show(scan_id, reco_id=None)` | show a scan (and reco, else the first) |
 | `space` | read or set one of `"raw"`, `"scanner"`, `"subject_ras"` |
-| `window` | read or set the `(vmin, vmax)` the base image is shown with; set `None` for Auto; reading gives a tuple of floats or `None` |
+| `window` | read or set the `(vmin, vmax)` the base image is shown with; set `None` for Auto; reading gives a tuple of floats or `None`. Setting goes through `set_display_style("base", window=...)` (see [Display style](#display-style)) |
 
 Setters check ranges and raise `ValueError` (also when no scan is loaded); they never clamp.
 
@@ -197,6 +197,52 @@ class MyExtension:
 ```
 
 The ROI `geometry` layout depends on `shape`; see `ViewerController.set_roi` for the accepted shapes.
+
+## Display style
+
+One style model, `brkraw_viewer.core.layers.DisplayStyle`, holds the style fields every drawn image shares (the base scan, the underlay and image layers):
+
+| Field | Meaning |
+|---|---|
+| `cmap` | colormap name, a non-empty str |
+| `window` | `None` (Auto) or a finite `(lo, hi)` pair with `hi > lo`, as floats |
+| `alpha` | opacity, 0.0 to 1.0 |
+| `interpolation` | `"linear"` or `"nearest"` (`DisplayStyle.smooth` is `interpolation == "linear"`) |
+
+`DisplayStyle.update(**fields)` checks every field with the shared `check_cmap`, `check_window`, `check_alpha` and `check_interpolation` rules before it changes any, and raises `LayerError` (named by the field, form `name: got X, expected Y`) for an unknown field or a bad value. `Layer` and `LayerStack` use the same rules.
+
+`ViewerController.set_display_style(target, **fields)` is the one path of every style change (the Layer frame of the Layers box and `api.view.window` go through it). `target` is `"base"` (the shown scan), `"underlay"` (the shown scan drawn over the underlay: `cmap`, `alpha`, `interpolation`; `window` is the underlay's own) or the id of an image, label or rgb layer. All fields are checked before any applies; a bad value raises `ValueError` (`LayerError` for a layer) naming the field, and an unknown field, or the base layer id given as a layer, raises `ValueError`. It re-renders the views. It is a controller method, not part of `viewer_api`; extensions use `api.view.window` and the layers API for the base window and layer styles.
+
+## Settings schema (Config tab)
+
+An extension, a converter hook or a CLI plugin adds fields to the Config tab by giving its object a `settings_schema` attribute: a list of field mappings, or a callable returning one. A mapping with `{"section": "Name", "fields": [...]}` names the section; otherwise the section is the object's `name` (or `tab_title`). The Config tab collects the schemas of installed viewer extensions (entry point group `brkraw.viewer.hook`); a schema that raises is logged and skipped, and an entry without a string `key` is ignored.
+
+```python
+class MyHook:
+    name = "My extension"
+    settings_schema = [
+        {"key": "viewer.my_ext.threshold", "type": "float", "description": "Cut-off.",
+         "default": 0.5, "range": [0, 1]},
+        {"key": "viewer.my_ext.mode", "type": "choice", "choices": ["fast", "exact"], "default": "fast"},
+    ]
+```
+
+| Field key | Meaning |
+|---|---|
+| `key` | required; dotted path in `config.yaml` |
+| `type` | `bool`, `int`, `float`, `str`, `choice` or `table`; default `str` |
+| `description` | text shown with the field |
+| `default` | default value |
+| `range` | `[min, max]`, for `int` and `float` |
+| `choices` | list of values, for `choice` |
+| `columns` | column names, for `table` |
+| `section` | optional, overrides the section for this field |
+
+Code: `src/brkraw_viewer/ui/tabs/config/settings_form.py` (`fields_from_schema`, `collect_schema_fields`).
+
+## Plugin manager window
+
+`brkraw_viewer.ui.windows.plugin_manager.open_plugin_manager(parent, on_changed=None, kinds=None, runner=...)` opens the one Plugin manager window and returns the `tk.Toplevel`. `kinds` filters the plugins by kind (the Extensions tab passes `["viewer-extension"]`, the Config tab's **Manage packages...** passes `["cli"]`); `on_changed(action, message)` is called after an install, update or remove. The main window has no Plugins tab: use the **+** button of the Extensions tab. See [Plugin manager](../user/plugins.md).
 
 ## Underlay
 

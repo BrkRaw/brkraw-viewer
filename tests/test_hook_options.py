@@ -19,7 +19,7 @@ from brkraw_viewer.app.workers import convert_worker
 from brkraw_viewer.app.workers.protocol import LoadVolumeRequest
 from brkraw_viewer.app.workers.shm import read_shared_array, release_shared_array
 from brkraw_viewer.ui.tabs.convert.window import ConvertTab
-from brkraw_viewer.ui.tabs.viewer.top_panel import ViewerTopPanel
+from brkraw_viewer.ui.main.subject_bar import SubjectBar
 from brkraw_viewer.ui.windows import hook_options
 
 
@@ -93,27 +93,20 @@ def _convert_tab(hook_name="sordino", hook_args=None):
 def test_viewer_hook_options_button_pressed_twice_opens_one_window(fake_tk):
     panel = _top_panel()
     callbacks = SimpleNamespace()
-    ViewerTopPanel._open_hook_options(panel, callbacks)
-    ViewerTopPanel._open_hook_options(panel, callbacks)
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     assert len(fake_tk.windows) == 1
     # the existing window is brought forward each time
     assert fake_tk.windows[0].lift.call_count == 3
 
 
-def test_convert_hook_options_button_pressed_twice_opens_one_window(fake_tk):
-    tab = _convert_tab()
-    ConvertTab._open_hook_options(tab)
-    ConvertTab._open_hook_options(tab)
-    assert len(fake_tk.windows) == 1
-
-
 def test_closed_window_is_reopened_not_left_hidden(fake_tk):
     panel = _top_panel()
     callbacks = SimpleNamespace()
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     fake_tk.windows[0].destroy()  # the user closed it with the window button
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     assert len(fake_tk.windows) == 2
     assert fake_tk.windows[1].alive
 
@@ -121,10 +114,10 @@ def test_closed_window_is_reopened_not_left_hidden(fake_tk):
 def test_withdrawn_window_is_shown_again_not_duplicated(fake_tk):
     panel = _top_panel()
     callbacks = SimpleNamespace()
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     panel._hook_options_dialog._close()  # the Close button withdraws the window
     fake_tk.windows[0].deiconify.reset_mock()
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     assert len(fake_tk.windows) == 1
     fake_tk.windows[0].deiconify.assert_called()
 
@@ -132,12 +125,12 @@ def test_withdrawn_window_is_shown_again_not_duplicated(fake_tk):
 def test_options_window_shows_the_applied_values_when_pressed_again(fake_tk):
     panel = _top_panel(hook_args={"alpha": 5})
     callbacks = SimpleNamespace()
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     dialog = panel._hook_options_dialog
     assert dialog._vars["alpha"].get() == "5"
     dialog._vars["alpha"].set("77")  # typed but not applied
     panel._hook_args = {"alpha": 9}  # the controller applied 9 meanwhile
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     assert panel._hook_options_dialog is dialog
     assert dialog._vars["alpha"].get() == "9"
 
@@ -145,9 +138,9 @@ def test_options_window_shows_the_applied_values_when_pressed_again(fake_tk):
 def test_options_window_for_another_hook_is_rebuilt_with_that_hook(fake_tk, monkeypatch):
     panel = _top_panel()
     callbacks = SimpleNamespace()
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     panel._hook_name_var.set("other")
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     assert len(fake_tk.windows) == 1
     assert panel._hook_options_dialog._hook_name == "other"
 
@@ -156,7 +149,7 @@ def test_apply_sends_the_current_hook_name_and_values(fake_tk):
     panel = _top_panel(hook_args={"alpha": 2})
     got = []
     callbacks = SimpleNamespace(on_hook_options_apply=lambda name, values: got.append((name, values)))
-    ViewerTopPanel._open_hook_options(panel, callbacks)
+    SubjectBar._open_hook_options(panel, callbacks)
     panel._hook_options_dialog._vars["alpha"].set("4")
     panel._hook_options_dialog._apply()
     assert got == [("sordino", {"alpha": 4, "beta": "x"})]
@@ -250,16 +243,27 @@ def test_result_of_an_older_apply_is_dropped(controller):
 # ---- 3. the Convert tab's applied options are not lost on its own checkbox -----------------------
 
 
-def test_convert_options_survive_the_convert_hook_checkbox(controller):
+def test_one_hook_state_the_convert_toggle_is_gone(controller):
+    assert not hasattr(controller, "on_convert_hook_toggle")
+    assert not hasattr(controller, "_convert_hook_enabled")
+
+
+def test_convert_shows_the_viewer_hook_enabled_state(controller):
     shown = []
     controller._view = SimpleNamespace(
         set_convert_hook_state=lambda name, enabled, args: shown.append((name, enabled, args)),
-        set_viewer_hook_state=lambda *a, **k: None,  # a Convert Apply also updates the Viewer tab
+        set_viewer_hook_state=lambda *a, **k: None,
+        set_status=lambda *a, **k: None,
     )
+    controller._viewer_hook_enabled = True  # default: on when the scan has a hook
     controller.on_convert_hook_options_apply("sordino", {"ignore_samples": 4})
-    controller.on_convert_hook_toggle(False)
-    controller.on_convert_hook_toggle(True)
-    assert shown[-1] == ("sordino", True, {"ignore_samples": 4})
+    assert shown[-1] == ("sordino", True, {"ignore_samples": 4})  # one flag for both tabs
+    controller._viewer_hook_enabled = False  # the user's explicit choice
+    controller.on_convert_hook_options_apply("sordino", {"ignore_samples": 3})
+    assert shown[-1] == ("sordino", False, {"ignore_samples": 3})
+    controller._viewer_hook_enabled = True
+    controller.on_convert_hook_options_apply("sordino", {"ignore_samples": 5})
+    assert shown[-1] == ("sordino", True, {"ignore_samples": 5})
 
 
 # ---- 4. the worker passes the options to the hook and the result follows them ------------------

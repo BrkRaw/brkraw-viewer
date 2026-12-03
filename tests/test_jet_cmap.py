@@ -4,7 +4,8 @@ from brkraw_viewer.app.controller.viewer import ViewerController, _lut
 
 
 def test_jet_in_layer_cmaps_order():
-    assert ViewerController.LAYER_CMAPS == ("gray", "hot", "jet", "red", "green", "blue")
+    assert ViewerController.LAYER_CMAPS[:4] == ("gray", "gray_r", "hot", "jet")
+    assert {"gray", "hot", "jet", "red", "green", "blue"} <= set(ViewerController.LAYER_CMAPS)
 
 
 def test_jet_lut_shape_endpoints_middle():
