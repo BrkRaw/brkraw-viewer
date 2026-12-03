@@ -1,0 +1,268 @@
+"""The 3D pane and the per-layer 3D options in a real Tk window (Xvfb, BRKRAW_VIEWER_SMOKE=1).
+
+Set-up of tests/test_paint_tool_gui.py (``gui``: real window on a phantom). Covers the "3D" row of the
+Layers box, the cube mark, the Labels popup, the Composite opacity curve, the mouse in the 3D pane,
+the corner icons and the Config tab's 3D settings.
+"""
+
+from __future__ import annotations
+
+import types
+import numpy as np
+import pytest
+
+from brkraw_viewer.core import render3d as r3
+from brkraw_viewer.ui.tabs.config import settings_form
+from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phantom)
+
+
+def _pane(gui):
+    gui.root.update()
+    return gui.right.pane3d
+
+
+def _wait_render(gui, pane, count=1, limit=15.0):
+    assert gui.pump(lambda: pane.wait_idle(5.0) and pane.rendered >= count, limit)
+
+
+def _base_id(gui):
+    return next(r["id"] for r in gui.ctrl.viewer_layer_rows() if r["base"])
+
+
+def _layers(gui):
+    ctrl = gui.ctrl
+    grid = ctrl._display_grid()
+    shape = grid.shape
+    mask = np.zeros(shape, np.uint8)
+    mask[8:20, 6:18, 1:5] = 1
+    atlas = np.zeros(shape, np.uint8)
+    atlas[4:10, 4:10, 1:4] = 1
+    atlas[14:20, 10:16, 1:4] = 2
+    atlas[22:28, 4:10, 1:4] = 3
+    m = ctrl._add_array_layer(mask, grid.affine, name="mask", kind="label")
+    a = ctrl._add_array_layer(atlas, grid.affine, name="atlas", kind="label")
+    return m, a
+
+
+def test_the_pane_shows_the_hint_until_a_layer_is_drawn_in_3d(gui):
+    pane = _pane(gui)
+    assert pane.winfo_children()[0].cget("text") == "3D view"
+    assert pane.rendered == 0
+
+
+def test_base_layer_mip_renders_in_the_pane(gui):
+    pane = _pane(gui)
+    base = _base_id(gui)
+    row = next(r for r in gui.ctrl.viewer_layer_rows() if r["id"] == base)
+    assert row["choices3d"] == ("Off", "MIP", "Composite") and row["mode3d"] == "Off"
+    gui.ctrl.on_viewer_layer_3d(base, mode="MIP")
+    _wait_render(gui, pane)
+    assert pane.rendered >= 1 and pane._canvas.winfo_manager() == "place"
+    assert pane.last_quality in ("full", "fast")
+
+
+def test_3d_row_in_the_layer_frame_and_cube_mark(gui):
+    ctrl, box = gui.ctrl, gui.layers
+    base = _base_id(gui)
+    ctrl.select_layer(base)
+    gui.root.update()
+    assert box.row3d.winfo_manager() == "grid"
+    assert tuple(box.mode3d_combo.cget("values")) == ("Off", "MIP", "Composite")
+    assert box.mode3d_var.get() == "Off"
+    assert "[3D]" not in box.tree.item(base, "values")[0]
+    box.mode3d_var.set("MIP")
+    box.mode3d_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert ctrl.viewer_layer_3d(base)["mode"] == "MIP"
+    assert box.tree.item(base, "values")[0].endswith("[3D]")  # the mark follows the name
+    box.mode3d_var.set("Off")
+    box.mode3d_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert "[3D]" not in box.tree.item(base, "values")[0]
+
+
+def test_choices_follow_the_layer_kind(gui):
+    ctrl = gui.ctrl
+    mask, atlas = _layers(gui)
+    assert ctrl.viewer_3d_choices(mask) == ("Off", "Surface")
+    assert ctrl.viewer_3d_choices(atlas) == ("Off", "Surfaces")
+    with pytest.raises(ValueError):
+        ctrl.on_viewer_layer_3d(mask, mode="MIP")
+    with pytest.raises(ValueError):
+        ctrl.on_viewer_layer_3d(mask, bogus=1)
+    ctrl.select_layer(atlas)
+    gui.root.update()
+    gui.layers.mode3d_var.set("Surfaces")
+    gui.layers.mode3d_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert gui.layers.labels_button.winfo_manager() == "grid"
+    assert gui.layers.glass_check.winfo_manager() == "grid"
+
+
+def test_labels_popup_all_none_and_search(gui):
+    ctrl = gui.ctrl
+    _mask, atlas = _layers(gui)
+    ctrl.on_viewer_layer_3d(atlas, mode="Surfaces")
+    ctrl.select_layer(atlas)
+    gui.root.update()
+    win = gui.layers.open_labels()
+    assert win is not None
+    assert sorted(win.tree.get_children()) == ["1", "2", "3"]
+    win.select_none()
+    assert ctrl.viewer_layer_3d(atlas)["labels"] == []
+    win.toggle(2)
+    assert ctrl.viewer_layer_3d(atlas)["labels"] == [2]
+    win.search_var.set("3")
+    assert win.tree.get_children() == ("3",)
+    win.select_all()
+    assert ctrl.viewer_layer_3d(atlas)["labels"] is None
+    win.destroy()
+
+
+def test_composite_shows_the_opacity_curve_and_presets(gui):
+    ctrl, box = gui.ctrl, gui.layers
+    base = _base_id(gui)
+    ctrl.select_layer(base)
+    ctrl.on_viewer_layer_3d(base, mode="Composite")
+    gui.root.update()
+    assert box.curve_frame.winfo_manager() == "grid"
+    assert tuple(box.tf_preset_combo.cget("values")) == ("Linear", "Tissue", "Bright structures")
+    box.tf_preset_var.set("Bright structures")
+    box.tf_preset_combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+    assert ctrl.viewer_layer_3d(base)["tf"] == r3.TF_PRESETS["Bright structures"]
+    assert box.curve.points == r3.TF_PRESETS["Bright structures"]
+    ctrl.on_viewer_layer_3d(base, mode="MIP")
+    gui.root.update()
+    assert box.curve_frame.winfo_manager() == ""
+
+
+def test_curve_double_click_adds_and_right_click_removes(gui):
+    ctrl, box = gui.ctrl, gui.layers
+    base = _base_id(gui)
+    ctrl.select_layer(base)
+    ctrl.on_viewer_layer_3d(base, mode="Composite")
+    gui.root.update()
+    curve = box.curve
+    n = len(curve.points)
+    px, py = curve.to_xy(0.5, 0.9)
+    curve._double(types.SimpleNamespace(x=int(px), y=int(py)))
+    gui.root.update()
+    assert len(ctrl.viewer_layer_3d(base)["tf"]) == n + 1
+    curve = box.curve
+    added = [pt for pt in curve.points if abs(pt[0] - 0.5) < 0.1 and pt[1] > 0.8][0]
+    px, py = curve.to_xy(*added)
+    curve._right(types.SimpleNamespace(x=int(px), y=int(py)))
+    gui.root.update()
+    assert len(ctrl.viewer_layer_3d(base)["tf"]) == n
+
+
+def test_mouse_rotate_pan_zoom_reset(gui):
+    pane = _pane(gui)
+    base = _base_id(gui)
+    gui.ctrl.on_viewer_layer_3d(base, mode="MIP")
+    _wait_render(gui, pane)
+    cv = pane._canvas
+    rot0 = pane.camera.rot.copy()
+    cv.event_generate("<ButtonPress-1>", x=50, y=50)
+    cv.event_generate("<B1-Motion>", x=90, y=70, state=0x100)
+    cv.event_generate("<ButtonRelease-1>", x=90, y=70)
+    gui.root.update()
+    assert not np.allclose(pane.camera.rot, rot0)
+    assert pane.camera.pan == (0.0, 0.0)
+    cv.event_generate("<ButtonPress-3>", x=50, y=50)
+    cv.event_generate("<B3-Motion>", x=80, y=50, state=0x400)
+    cv.event_generate("<ButtonRelease-3>", x=80, y=50)
+    gui.root.update()
+    assert pane.camera.pan[0] > 0
+    zoom0 = pane.camera.zoom
+    cv.event_generate("<Button-4>", x=50, y=50)
+    gui.root.update()
+    assert pane.camera.zoom > zoom0
+    pane.reset_view()
+    gui.root.update()
+    assert np.allclose(pane.camera.rot, np.eye(3)) and pane.camera.zoom == 1.0 and pane.camera.pan == (0.0, 0.0)
+
+
+def test_shift_left_drag_pans(gui):
+    pane = _pane(gui)
+    gui.ctrl.on_viewer_layer_3d(_base_id(gui), mode="MIP")
+    _wait_render(gui, pane)
+    cv = pane._canvas
+    cv.event_generate("<ButtonPress-1>", x=50, y=50, state=0x1)
+    cv.event_generate("<B1-Motion>", x=80, y=50, state=0x101)
+    cv.event_generate("<ButtonRelease-1>", x=80, y=50)
+    gui.root.update()
+    assert pane.camera.pan[0] > 0 and np.allclose(pane.camera.rot, np.eye(3))
+
+
+def test_drag_mode_helper():
+    from brkraw_viewer.ui.tabs.viewer.view3d import drag_mode
+
+    assert drag_mode(1, False) == "rotate"
+    assert drag_mode(1, True) == "pan" and drag_mode(3, False) == "pan" and drag_mode(2, False) == "pan"
+
+
+def test_corner_icons_quality_reset_and_snapshot(gui, tmp_path):
+    pane = _pane(gui)
+    gui.ctrl.on_viewer_layer_3d(_base_id(gui), mode="MIP")
+    _wait_render(gui, pane)
+    assert set(pane.buttons) == {"reset", "quality", "snapshot", "menu"}
+    pane.buttons["quality"].event_generate("<Button-1>")
+    assert pane.quality == "fast"
+    _wait_render(gui, pane, count=pane.rendered + 1)
+    assert pane.last_quality == "fast"
+    pane.toggle_quality()
+    assert pane.quality == "full"
+    pane.camera = pane.camera.zoomed(2.0)
+    pane.buttons["reset"].event_generate("<Button-1>")
+    assert pane.camera.zoom == 1.0
+    out = tmp_path / "shot.png"
+    assert pane.snapshot(str(out)) == str(out)
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_glass_brain_preset_sets_glass_surfaces(gui):
+    ctrl = gui.ctrl
+    mask, atlas = _layers(gui)
+    ctrl.on_viewer_3d_preset("Glass brain")
+    for lid, mode in ((mask, "Surface"), (atlas, "Surfaces")):
+        o = ctrl.viewer_layer_3d(lid)
+        assert o["mode"] == mode and o["glass"] is True
+    with pytest.raises(ValueError):
+        ctrl.on_viewer_3d_preset("nope")
+
+
+def test_scene_holds_the_visible_3d_layers_in_the_display_grid(gui):
+    ctrl = gui.ctrl
+    mask, atlas = _layers(gui)
+    ctrl.on_viewer_layer_3d(mask, mode="Surface")
+    ctrl.on_viewer_layer_3d(atlas, mode="Surfaces", labels=[2])
+    scene = ctrl.viewer_3d_scene()
+    assert [l.mode for l in scene.layers] == ["surface", "atlas"]
+    assert all(tuple(l.volume.shape) == tuple(ctrl._display_grid().shape) for l in scene.layers)
+    assert scene.layers[1].labels == [2]
+    ctrl._layers.get(mask).visible = False
+    assert [l.mode for l in ctrl.viewer_3d_scene().layers] == ["atlas"]
+    ctrl.on_viewer_layer_3d(atlas, mode="Off")
+    assert ctrl.viewer_3d_scene() is None
+
+
+def test_config_tab_has_the_3d_settings():
+    keys = {f.key for f in settings_form.builtin_fields()}
+    assert {"viewer.view3d.step", "viewer.view3d.ambient", "viewer.view3d.background"} <= keys
+    assert "Viewer > 3D view" in settings_form.SECTIONS
+    assert settings_form.section_for("viewer.view3d.step") == "Viewer > 3D view"
+
+
+def test_global_settings_reach_the_scene(gui, monkeypatch):
+    from brkraw_viewer.app.controller import viewer as viewer_module
+
+    cfg = {"view3d": {"step": 2.0, "ambient": 0.6, "background": "white"}}
+    monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
+    import brkraw_viewer.app.services.viewer_config as vc
+
+    monkeypatch.setattr(vc, "load_viewer_config", lambda root=None: cfg)
+    gui.ctrl.__dict__.pop("_3d_settings_cache", None)
+    st = gui.ctrl.viewer_3d_settings()
+    assert st.step == 2.0 and st.ambient == 0.6 and st.background == (255, 255, 255)

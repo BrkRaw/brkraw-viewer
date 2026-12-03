@@ -6,7 +6,10 @@ from typing import Optional
 
 from brkraw_viewer.core.roi import RoiDrag, plane_axis
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
+from brkraw_viewer.ui.tabs.viewer.mosaic import ORIENTATIONS, MosaicControls, MosaicView, click_indices, tile_indices
 from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
+from brkraw_viewer.ui.tabs.viewer.view3d import View3DPane
+from brkraw_viewer.ui.tabs.viewer.viewport_layout import ViewportLayout, visible_axes
 
 
 class ViewerRightPanel(ttk.Frame):
@@ -23,6 +26,10 @@ class ViewerRightPanel(ttk.Frame):
         axis_bar.columnconfigure(0, weight=1)
         axis_bar.columnconfigure(1, weight=1)
         axis_bar.columnconfigure(2, weight=1)
+        axis_bar.columnconfigure(3, weight=0)  # the "3D" pick (single layout only)
+        axis_bar.columnconfigure(4, weight=0)  # layout toggles
+        self._axis_boxes: dict = {}
+        self._axis_labels: dict = {}
 
         def _axis_box(parent: tk.Misc, axis: str, var: tk.IntVar, on_change, column: int):
             pad_x = (0, 6) if column < 2 else (0, 0)
@@ -31,7 +38,11 @@ class ViewerRightPanel(ttk.Frame):
             
             row = ttk.Frame(box)
             row.pack(side=tk.TOP, pady=4)
-            ttk.Label(row, text=axis).pack(side=tk.LEFT, padx=(0, 4))
+            lbl = ttk.Label(row, text=axis)
+            lbl.pack(side=tk.LEFT, padx=(0, 4))
+            self._axis_boxes[axis.lower()] = box
+            self._axis_labels[axis.lower()] = lbl
+            lbl.bind("<Button-1>", lambda _e, a=axis.lower(): self._pick_axis(a))
             
             def _on_entry(_event):
                 try:
@@ -66,6 +77,11 @@ class ViewerRightPanel(ttk.Frame):
         self._z_scale = _axis_box(axis_bar, "Z", self._z_var, lambda v: self._on_axis(callbacks, "z", v), 1)
         self._x_scale = _axis_box(axis_bar, "X", self._x_var, lambda v: self._on_axis(callbacks, "x", v), 2)
 
+        self._label_3d = ttk.Label(axis_bar, text="3D")
+        self._label_3d.grid(row=0, column=3, sticky="e", padx=(6, 6))
+        self._label_3d.bind("<Button-1>", lambda _e: self._pick_axis("3d"))
+        self._axis_labels["3d"] = self._label_3d
+
         # The ROI tool box lives in the top row (the tab passes it in); it decides who owns the mouse:
         # Crosshair, Selection (square / circle ROI drag; sticky until another mode or Esc) or painting (Segment tool section)
         # (left paints, right erases).
@@ -80,19 +96,26 @@ class ViewerRightPanel(ttk.Frame):
 
         viewer_host = ttk.Frame(self)
         viewer_host.grid(row=1, column=0, sticky="nsew")
-        viewer_host.columnconfigure(0, weight=1)
-        viewer_host.columnconfigure(1, weight=1)
-        viewer_host.columnconfigure(2, weight=1)
-        viewer_host.rowconfigure(0, weight=1)
         viewer_host.bind("<Configure>", self._on_resize)
 
         self._xz = ViewportCanvas(viewer_host)
         self._xy = ViewportCanvas(viewer_host)
         self._zy = ViewportCanvas(viewer_host)
 
-        self._xz.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-        self._xy.grid(row=0, column=1, sticky="nsew", padx=(0, 6))
-        self._zy.grid(row=0, column=2, sticky="nsew")
+        self._layout = ViewportLayout(
+            viewer_host, {"y": self._xz, "z": self._xy, "x": self._zy},
+            callbacks=callbacks, on_change=self._on_layout_change,
+            pane3d=lambda host: View3DPane(host, callbacks=callbacks),
+        )
+        self.pane3d: View3DPane = self._layout.pane3d  # type: ignore[assignment]
+        self._layout.make_toggles(axis_bar).grid(row=0, column=4, sticky="e", padx=(6, 6))
+        self._mosaic = MosaicView(viewer_host, on_click=self._on_mosaic_click)
+        self._mosaic_controls = MosaicControls(axis_bar, on_change=self._on_mosaic_change)
+        self._mosaic_controls.grid(row=0, column=0, columnspan=3, sticky="w", padx=(4, 0), pady=4)
+        self._mosaic_controls.grid_remove()
+        self._layout.set_mosaic_widget(self._mosaic)
+        self._last_set_views: Optional[dict] = None
+        self._on_layout_change(resize=False)
         self._xz.set_click_callback(lambda r, c: self._on_view_click("xz", r, c))
         self._xy.set_click_callback(lambda r, c: self._on_view_click("xy", r, c))
         self._zy.set_click_callback(lambda r, c: self._on_view_click("zy", r, c))
@@ -465,6 +488,81 @@ class ViewerRightPanel(ttk.Frame):
         if self._tool_box.mode == "selection":
             self._tool_box.set_mode("crosshair")
 
+    def _pick_axis(self, axis: str) -> None:
+        self._layout.pick(axis)
+
+    def _on_layout_change(self, resize: bool = True) -> None:
+        """Show only the sliders the layout keeps (single: the picked view's) and refit the views."""
+        shown = visible_axes(self._layout.layout, self._layout.single)
+        in_mosaic = self._layout.layout == "mosaic"
+        if in_mosaic:
+            shown = ()
+            self._mosaic_controls.grid()
+        else:
+            self._mosaic_controls.grid_remove()
+        for axis, box in self._axis_boxes.items():
+            if axis in shown:
+                box.grid()
+            else:
+                box.grid_remove()
+        single = self._layout.layout == "single"
+        if single:
+            self._label_3d.grid()
+        else:
+            self._label_3d.grid_remove()
+        for lbl in self._axis_labels.values():
+            lbl.configure(cursor="hand2" if single else "")
+        if in_mosaic:
+            self._refresh_mosaic()
+        if resize:
+            self._on_resize()
+
+    # ----- mosaic (G-0010 C2) -----
+
+    def _mosaic_axis(self) -> str:
+        return ORIENTATIONS[self._mosaic_controls.orientation][0]
+
+    def _mosaic_extent(self) -> int:
+        scale = {"x": self._x_scale, "y": self._y_scale, "z": self._z_scale}[self._mosaic_axis()]
+        try:
+            return int(scale.cget("to")) + 1
+        except Exception:
+            return 1
+
+    def _on_mosaic_change(self) -> None:
+        self._refresh_mosaic()
+
+    def _refresh_mosaic(self) -> None:
+        """Ask the controller for the tile planes and draw them (mosaic layout only)."""
+        if self._layout.layout != "mosaic":
+            return
+        controls = self._mosaic_controls
+        controls.set_extent(self._mosaic_extent())
+        start, step, columns = controls.settings()
+        handler = getattr(self._callbacks, "viewer_mosaic_tiles", None)
+        if not callable(handler):
+            return
+        indices = tile_indices(controls.n, start, step)
+        try:
+            tiles = handler(self._mosaic_axis(), indices)
+        except Exception:
+            tiles = []
+        if not tiles:
+            self._mosaic.clear()
+            return
+        last = self._last_set_views or {}
+        self._mosaic.show_tiles(
+            ORIENTATIONS[controls.orientation][1], tiles, columns,
+            show_crosshair=bool(last.get("show_crosshair", False)), zoom_scale=last.get("zoom_scale"),
+        )
+
+    def _on_mosaic_click(self, plane: str, slice_index: int, row: int, col: int) -> None:
+        handler = getattr(self._callbacks, "on_viewer_jump", None)
+        if not callable(handler):
+            return
+        current = (self._x_var.get(), self._y_var.get(), self._z_var.get())
+        handler(*click_indices(plane, current, slice_index, row, col))
+
     def _show_only(self, plane: str) -> None:
         for name, vp in self._views.items():
             if name != plane:
@@ -534,6 +632,10 @@ class ViewerRightPanel(ttk.Frame):
         handler = getattr(self._callbacks, "on_viewer_zoom_step", None)
         if callable(handler):
             handler(float(delta), str(plane), rc)
+
+    def set_3d(self, provider, key=None) -> None:
+        """The scene of the layers drawn in 3D (see ``View3DPane.set_scene_provider``)."""
+        self.pane3d.set_scene_provider(provider, key)
 
     def set_ranges(self, *, x: int, y: int, z: int, frames: int, slicepacks: int) -> None:
         self._x_scale.configure(to=max(x - 1, 0))
@@ -607,10 +709,12 @@ class ViewerRightPanel(ttk.Frame):
     def set_crosshair_style(self, style: Optional[dict]) -> None:
         for vp in (self._xz, self._xy, self._zy):
             vp.set_crosshair_style(style)
+        self._mosaic.set_crosshair_style(style)
 
     def set_smooth(self, smooth: bool) -> None:
         for vp in (self._xz, self._xy, self._zy):
             vp.set_smooth(smooth)
+        self._mosaic.set_smooth(smooth)
 
     def set_views(
         self,
@@ -628,12 +732,14 @@ class ViewerRightPanel(ttk.Frame):
         layers: dict | None = None,
     ) -> None:
         self._last_indices = indices
+        self._last_set_views = {"show_crosshair": show_crosshair, "zoom_scale": zoom_scale}
         self._tool_box.refresh()  # the selected layer or its undo state may have changed
         layers = layers or {}
         if not views:
             self._xz.clear()
             self._xy.clear()
             self._zy.clear()
+            self._mosaic.clear()
             return
         crosshair = crosshair or {}
         res = res or {}
@@ -695,6 +801,7 @@ class ViewerRightPanel(ttk.Frame):
                 layers=layers.get("zy"),
             )
         self._last_zoom_source = None
+        self._refresh_mosaic()
 
     def _compute_shared_mm_per_px(
         self,

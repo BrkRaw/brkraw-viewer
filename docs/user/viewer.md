@@ -44,9 +44,73 @@ Before it reads a scan, the viewer estimates the size of the data and asks first
 when it is larger than `viewer.cache.memory_limit_mb`; see
 [Config](config.md#memory-notice).
 
+## Layouts
+
+Three small icon toggles at the right end of the slice-slider row switch the layout. The choice is kept in
+the viewer settings (`viewer.ui.viewport`) and restored at the next start. The old 1x3 row is gone.
+
+- **2x2** (default): the three orthogonal slice views and the [3D view](#3d-view) in the fourth cell. The
+  cell shows a hint ("3D view") until a layer is drawn in 3D.
+- **Single**: one view fills the area. Click the **Y**, **Z** or **X** label in the slider row (or **3D**)
+  to pick it; only that view's slider stays in the row.
+- **Mosaic**: a grid of slices of one orientation (see [Mosaic](#mosaic)).
+
+Resizing the window keeps the views square-ish and the crosshair in sync across views.
+
+## Mosaic
+
+In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagittal), **Start**, **Step** and
+**Columns** instead of the three sliders; leaving mosaic restores them.
+
+- Tiles draw the same layers, colormaps, opacity and crosshair as the slice views.
+- **Click** a tile to move the crosshair to that slice.
+- The defaults come from the volume size: Start 0, a Step that gives at most about 20 tiles, and a Columns
+  value near the square root of the tile count (at most 12). Values are clamped to the volume (Start 0 to
+  n-1, Step 1 to n). At most 64 tiles are drawn; move Start to see the rest.
+- Start, Step and Columns you change are kept when you open another volume; a new orientation starts from
+  the defaults again.
+
+## 3D view
+
+The 3D view is the fourth cell of the 2x2 layout, or the **3D** choice in the single layout. It needs no extra
+dependency: it is rendered with numpy. The accelerator for large volumes is planned for the beta.
+
+Mouse (in the 3D view only):
+
+- **Left-drag** rotates; **right-drag** or **Shift + left-drag** pans; the **wheel** zooms.
+- **Double-click** resets the view.
+
+Corner icons: **Reset** (reset view), **Fast / Full** (quality), **PNG** (snapshot) and a **...** menu with
+the **Glass brain** preset. While you drag, a reduced-resolution image is drawn; the full image follows on
+release (in Fast quality only the reduced path is used). Rendering runs off the Tk thread, and a newer
+request cancels an older one.
+
+Per-layer options: in the Layer frame of the selected layer, the **3D** row under Opacity chooses how the
+layer is drawn. All layers drawn in 3D are rendered together in depth order, so a map inside a glass mask
+shows or hides correctly from every angle. A layer drawn in 3D shows a small cube mark after its name in the
+Layers list.
+
+| Layer kind | Choices |
+| --- | --- |
+| Image | Off, **MIP** (maximum intensity), **Composite** (front-to-back alpha compositing) |
+| Mask | Off, **Surface** (shaded) |
+| Atlas / label | Off, **Surfaces** (one per label, in the label colours) plus a **Labels...** checklist with All / None and search |
+
+- **Composite** adds an opacity curve to the Range histogram: drag control points, double-click to add one,
+  right-click to remove one. Values outside the bands are fully transparent. The preset menu offers
+  **Linear**, **Tissue** and **Bright structures**.
+- **Glass** style (low opacity, edge emphasis) is available for mask and atlas surfaces; the **Glass brain**
+  preset in the corner menu applies it.
+- Global 3D settings are in the Config tab under **Viewer > 3D view**: ray step (`viewer.view3d.step`),
+  ambient light (`viewer.view3d.ambient`) and background (`viewer.view3d.background`: black, gray, white).
+
+For developers: the engine is `brkraw_viewer.core.render3d` (no Tk) behind one small interface, so the
+accelerator can be added later with numpy staying the fallback.
+
 ## Views
 
-The Viewer tab shows three orthogonal views of the volume: X-Z, X-Y and Z-Y.
+The Viewer tab shows three orthogonal views of the volume: X-Z, X-Y and Z-Y (see [Layouts](#layouts) for the
+other arrangements).
 
 - **Click** a view to move the X/Y/Z position (the crosshair).
 - **Mouse wheel** over a view steps through the slices of that view.

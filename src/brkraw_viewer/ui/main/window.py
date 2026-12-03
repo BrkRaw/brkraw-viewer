@@ -502,6 +502,13 @@ class MainWindow(ttk.Frame):
                 layers=layers,
             )
 
+    def set_viewer_3d(self, provider, key=None) -> None:
+        """The 3D pane's scene (a callable returning a ``render3d.Scene`` or None) and its change key."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_3d"):
+            target.set_3d(provider, key)
+
     def set_viewer_rois(self, rois: list | None) -> None:
         """Draw the ROI outlines: ``(id, shape, geometry, axis, colour, visible)`` each."""
         tab = self.tabs.get_tab("Viewer")

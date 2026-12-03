@@ -1,0 +1,326 @@
+"""Controller side of the 3D view (G-0010 C3): per-layer 3D options and the scene the 3D pane renders.
+
+``View3DMixin`` keeps one option set per layer (``mode``, ``labels``, ``tf``, ``glass``), resamples the
+volumes of the layers drawn in 3D into the display grid, and hands the pane a ``core.render3d.Scene``.
+The pane asks for the scene lazily (only while it is visible); ``viewer_3d_key`` is the cheap signature
+that tells it when a new scene is needed.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+
+import numpy as np
+
+from brkraw_viewer.core import colormaps as _colormaps
+from brkraw_viewer.core import render3d as r3d
+from brkraw_viewer.core.resample import Grid, SpaceMismatchError, grid_matrix, sample_slice
+from brkraw_viewer.core.window import default_window
+
+logger = logging.getLogger("brkraw.viewer")
+
+_FIELDS = ("mode", "labels", "tf", "glass")
+
+
+class View3DMixin:
+    _3D_CACHE_MAX = 6
+
+    # ----- options -----
+
+    def _opts3d(self) -> dict:
+        return self.__dict__.setdefault("_layer_3d", {})
+
+    def viewer_layer_3d(self, layer_id: str) -> dict:
+        """The 3D options of a layer: ``mode`` (a choice of ``viewer_3d_choices`` or "Off"), ``labels`` (None = all),
+        ``tf`` (opacity curve of Composite) and ``glass``."""
+        cur = dict(self._opts3d().get(layer_id, {}))
+        return {"mode": cur.get("mode", r3d.OFF), "labels": cur.get("labels"),
+                "tf": tuple(cur["tf"]) if cur.get("tf") else r3d.TF_PRESETS["Linear"],
+                "glass": bool(cur.get("glass", False))}
+
+    def viewer_3d_choices(self, layer_id: str) -> tuple:
+        """Choices of the "3D" row of a layer; empty when the layer cannot be drawn in 3D."""
+        lays = self._layers
+        if layer_id not in lays.ids():
+            return ()
+        layer = lays.get(layer_id)
+        if layer.kind == "rgb":
+            return ()
+        mask = None
+        if layer.kind == "label":
+            data = self._layer_data.get(layer_id)
+            if data is not None:
+                cache = self.__dict__.setdefault("_3d_mask_cache", {})
+                key = (layer_id, id(data))
+                if key not in cache:
+                    if len(cache) > 32:
+                        cache.clear()
+                    cache[key] = r3d.is_mask_volume(self._first3d(data, 0))
+                mask = cache[key]
+        return r3d.layer_3d_choices(layer.kind, None, mask)
+
+    def _row_3d(self, layer_id: str) -> dict:
+        """Fields of a Layers-box row for the 3D row: ``choices3d``, ``mode3d``, ``in3d``, ``labels3d``, ``tf3d``, ``glass3d``."""
+        try:
+            choices = self.viewer_3d_choices(layer_id)
+            o = self.viewer_layer_3d(layer_id)
+        except Exception:
+            return {"choices3d": (), "mode3d": r3d.OFF, "in3d": False, "labels3d": None, "tf3d": None, "glass3d": False}
+        mode = o["mode"] if o["mode"] in choices else r3d.OFF
+        return {"choices3d": choices, "mode3d": mode, "in3d": mode != r3d.OFF, "labels3d": o["labels"],
+                "tf3d": o["tf"], "glass3d": o["glass"]}
+
+    def _push_3d(self) -> None:
+        """Tell the 3D pane what to draw (a lazy scene provider plus the key that says when it changed)."""
+        view = getattr(self, "_view", None)
+        push = getattr(view, "set_viewer_3d", None)
+        if not callable(push):
+            return
+        try:
+            push(self.viewer_3d_scene, self.viewer_3d_key())
+        except Exception:
+            logger.debug("3D push failed", exc_info=True)
+
+    def on_viewer_layer_3d(self, layer_id: str, **fields: Any) -> None:
+        """Set 3D options of a layer (``mode``, ``labels``, ``tf``, ``glass``); every field is checked first."""
+        if layer_id not in self._layers.ids():
+            raise ValueError(f"layer_id: got {layer_id!r}, expected one of {self._layers.ids()}")
+        bad = sorted(set(fields) - set(_FIELDS))
+        if bad:
+            raise ValueError(f"fields: got {bad}, expected some of {list(_FIELDS)}")
+        new = dict(self._opts3d().get(layer_id, {}))
+        if "mode" in fields:
+            mode = fields["mode"]
+            choices = self.viewer_3d_choices(layer_id)
+            if mode != r3d.OFF and mode not in choices:
+                raise ValueError(f"mode: got {mode!r}, expected one of {list(choices)}")
+            new["mode"] = mode
+        if "labels" in fields:
+            labels = fields["labels"]
+            new["labels"] = None if labels is None else sorted({int(v) for v in labels})
+        if "tf" in fields:
+            pts = [(float(x), float(a)) for x, a in fields["tf"]]
+            if len(pts) < 2 or any(not (0.0 <= x <= 1.0 and 0.0 <= a <= 1.0) for x, a in pts):
+                raise ValueError(f"tf: got {fields['tf']!r}, expected at least 2 points (x, opacity) inside 0..1")
+            new["tf"] = tuple(sorted(pts))
+        if "glass" in fields:
+            new["glass"] = bool(fields["glass"])
+        self._opts3d()[layer_id] = new
+        self._render_viewer_views()
+
+    def on_viewer_3d_preset(self, name: str) -> None:
+        """A 3D corner-menu preset. "Glass brain": every mask and atlas layer as translucent glass surfaces."""
+        if name != r3d.GLASS_BRAIN:
+            raise ValueError(f"preset: got {name!r}, expected one of {list(r3d.VIEW_PRESETS)}")
+        for lay in list(self._layers):
+            if lay.kind != "label":
+                continue
+            choices = self.viewer_3d_choices(lay.id)
+            on = [c for c in choices if c != r3d.OFF]
+            if on:
+                cur = dict(self._opts3d().get(lay.id, {}))
+                cur["mode"] = on[0]
+                cur["glass"] = True
+                self._opts3d()[lay.id] = cur
+        self._render_viewer_views()
+
+    def viewer_3d_label_choices(self, layer_id: str) -> list:
+        """``[(value, name)]`` of the labels of an atlas layer, for the Labels popup."""
+        data = self._layer_data.get(layer_id)
+        if data is None:
+            return []
+        vol = self._first3d(data, 0)
+        vals = np.unique(np.rint(np.nan_to_num(np.asarray(vol, dtype=np.float64), nan=0.0)).astype(np.int64))
+        names = self._layer_label_names.get(layer_id, {})
+        return [(int(v), str(names.get(int(v), ""))) for v in vals if int(v) > 0]
+
+    def viewer_3d_settings(self) -> r3d.Settings3D:
+        """Global 3D settings from the viewer config (Config tab, "Viewer > 3D view")."""
+        import time
+
+        cached = self.__dict__.get("_3d_settings_cache")
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < 2.0:
+            return cached[1]
+        try:
+            from ..services.viewer_config import load_viewer_config
+
+            cfg = load_viewer_config()
+        except Exception:
+            cfg = {}
+        sub = cfg.get("view3d") if isinstance(cfg, dict) else None
+        out = r3d.settings_from_config(sub)
+        self.__dict__["_3d_settings_cache"] = (now, out)
+        return out
+
+    # ----- the scene -----
+
+    @staticmethod
+    def _first3d(arr: Any, frame: int) -> np.ndarray:
+        arr = np.asarray(arr)
+        if arr.ndim >= 4:
+            arr = arr[:, :, :, min(max(int(frame), 0), arr.shape[3] - 1)]
+        while arr.ndim > 3:
+            arr = arr[..., 0]
+        return arr
+
+    def _3d_layers(self) -> list:
+        """``[(layer, position, options)]`` of the visible layers with a 3D mode, bottom first."""
+        out = []
+        opts = self._opts3d()
+        for pos, lay in enumerate(self._layers):
+            o = opts.get(lay.id)
+            if not o or o.get("mode", r3d.OFF) == r3d.OFF or not lay.visible or lay.kind == "rgb":
+                continue
+            if o["mode"] not in self.viewer_3d_choices(lay.id):
+                continue
+            out.append((lay, pos, o))
+        return out
+
+    def viewer_3d_active(self) -> bool:
+        try:
+            return bool(self._3d_layers())
+        except Exception:
+            return False
+
+    def viewer_3d_key(self) -> tuple:
+        """Cheap signature of everything the 3D scene depends on (not the crosshair)."""
+        try:
+            st = self.state.viewer
+            parts = []
+            for lay, pos, o in self._3d_layers():
+                src = self._viewer_volume if pos == 0 else self._layer_data.get(lay.id)
+                parts.append((lay.id, id(src), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
+                              tuple(o.get("tf") or ()), bool(o.get("glass")), float(lay.alpha), lay.cmap, lay.window,
+                              lay.interpolation, int(st.frame_index), str(st.space)))
+            g = self._3d_grid()
+            gkey = (g.shape, g.affine.tobytes()) if g is not None else None
+            return (tuple(parts), id(self._viewer_volume), gkey, tuple(sorted(self.viewer_3d_settings().__dict__.items(), key=str)))
+        except Exception:
+            logger.debug("3D key failed", exc_info=True)
+            return ()
+
+    def _3d_grid(self) -> Optional[Grid]:
+        """The common grid: the underlay's render grid when one is drawn, else the shown scan's grid."""
+        try:
+            if self._ul_active():
+                return self._ul_grid
+        except Exception:
+            pass
+        return self._display_grid()
+
+    def _3d_volume(self, lay: Any, pos: int, grid: Grid, nearest: bool) -> Optional[np.ndarray]:
+        """The layer's 3D frame in the common grid (float32; NaN outside the layer), cached."""
+        base_frame = int(self.state.viewer.frame_index)
+        shown = self._display_grid()
+        if pos == 0:
+            src = np.asarray(self._viewer_volume)
+            if src.ndim > 4:
+                extras = list(self.state.viewer.extra_indices or [])
+                sl: list = [slice(None)] * 3 + [min(max(base_frame, 0), src.shape[3] - 1)]
+                for k in range(4, src.ndim):
+                    sl.append(min(max(int(extras[k - 4]) if k - 4 < len(extras) else 0, 0), src.shape[k] - 1))
+                vol = np.asarray(src[tuple(sl)], dtype=np.float32)
+            else:
+                vol = np.asarray(self._first3d(src, base_frame), dtype=np.float32)
+            if shown is None or (tuple(shown.shape) == tuple(grid.shape) and np.allclose(shown.affine, grid.affine)):
+                return vol
+            src_grid = shown
+            key = ("base", id(self._viewer_volume), base_frame, grid.shape, grid.affine.tobytes(), nearest)
+            interp = "nearest" if nearest else "linear"
+            fill = 0 if nearest else np.nan
+        else:
+            data = self._layer_data.get(lay.id)
+            if data is None:
+                return None
+            frame = self._layers.frame_for(lay.id, base_frame)
+            key = (lay.id, id(data), frame, grid.shape, grid.affine.tobytes(), str(grid.space), nearest)
+            vol = self._first3d(data, frame)
+            src_grid = Grid(tuple(vol.shape[:3]), lay.affine, lay.space)
+            interp = "nearest" if nearest else lay.interpolation
+            fill = 0 if nearest else np.nan
+        cache = self.__dict__.setdefault("_3d_cache", {})
+        if key in cache:
+            return cache[key]
+        try:
+            matrix = grid_matrix(grid, src_grid)
+        except SpaceMismatchError:
+            return None
+        out = np.empty(grid.shape, dtype=np.float32)
+        for k in range(grid.shape[2]):
+            out[:, :, k] = sample_slice(vol, matrix, grid.shape, 2, k, interpolation=interp, fill=fill)
+        if len(cache) >= self._3D_CACHE_MAX:
+            cache.pop(next(iter(cache)))
+        cache[key] = out
+        return out
+
+    def viewer_3d_scene(self) -> Optional[r3d.Scene]:
+        """The scene of the layers drawn in 3D, in the display grid; None when none is drawn."""
+        grid = self._3d_grid()
+        if grid is None or self._viewer_volume is None:
+            return None
+        layers3d = []
+        for lay, pos, o in self._3d_layers():
+            mode = r3d.CHOICE_MODES.get(o["mode"])
+            if mode is None:
+                continue
+            try:
+                vol = self._3d_volume(lay, pos, grid, nearest=lay.kind == "label")
+                if vol is None or tuple(vol.shape) != tuple(grid.shape):
+                    continue
+                if pos == 0:
+                    style = self._style_state(lay.id)
+                    cmap, alpha = style["cmap"], float(style["alpha"])
+                    window = style.get("used") or style.get("window")
+                else:
+                    cmap, alpha = lay.cmap, float(lay.alpha)
+                    window = self._layer_window(lay, self._layers.frame_for(lay.id, int(self.state.viewer.frame_index)), vol)
+                alpha = min(max(alpha, 0.0), 1.0)
+                if lay.kind == "label":
+                    layers3d.append(r3d.Layer3D(
+                        vol, mode=mode, opacity=alpha, glass=bool(o.get("glass")),
+                        labels=o.get("labels"), label_colors=self._3d_label_table(lay, vol), name=lay.name,
+                        color=self._3d_mask_color(lay),
+                    ))
+                else:
+                    if window is None:
+                        window = default_window(vol)
+                    layers3d.append(r3d.Layer3D(
+                        vol, mode=mode, lut=_colormaps.lut(cmap), vmin=float(window[0]), vmax=float(window[1]),
+                        opacity=alpha, tf=o.get("tf") or None, name=lay.name,
+                    ))
+            except Exception as exc:
+                logger.warning("3D layer %s skipped: %s", getattr(lay, "id", "?"), exc, exc_info=True)
+        if not layers3d:
+            return None
+        if self._ul_active():
+            res = tuple(float(np.linalg.norm(grid.affine[:3, k])) for k in range(3))
+        else:
+            res = tuple(float(v) for v in (getattr(self, "_viewer_res", None) or (1.0, 1.0, 1.0)))
+        return r3d.Scene(layers3d, spacing=res, settings=self.viewer_3d_settings())
+
+    def _3d_label_table(self, lay: Any, vol: np.ndarray) -> Optional[np.ndarray]:
+        data = self._layer_data.get(lay.id)
+        try:
+            colors = self._label_colors(lay, data if data is not None else vol)
+            top = int(max(colors)) if colors else 0
+            table = _colormaps.label_colour_table(top + 1).copy()
+            for k, rgb in colors.items():
+                if 0 <= int(k) <= top:
+                    table[int(k)] = rgb
+            return table
+        except Exception:
+            return None
+
+    def _3d_mask_color(self, lay: Any) -> Optional[tuple]:
+        try:
+            data = self._layer_data.get(lay.id)
+            colors = self._label_colors(lay, data) if data is not None else {}
+            if 1 in colors:
+                return tuple(int(c) for c in colors[1])
+            from brkraw_viewer.core import labeltable
+
+            return tuple(int(c) for c in labeltable.palette_color(1))
+        except Exception:
+            return None
