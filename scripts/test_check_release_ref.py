@@ -72,9 +72,7 @@ class CheckReleaseRef(Base):
         run(self.d, "update-ref", "refs/remotes/origin/release/0.5.0", "main")
         with self.assertRaises(SystemExit) as cm:
             self.check("0.5.0b1")
-        msg = str(cm.exception)
-        self.assertIn("origin/main", msg)
-        self.assertIn("origin/release/0.5.0", msg)
+        self.assertIn("origin/release/0.5.0", str(cm.exception))
 
     def test_wrong_release_branch_refused(self):
         self.branch("release/0.6.0")
@@ -84,9 +82,22 @@ class CheckReleaseRef(Base):
         with self.assertRaises(SystemExit):
             self.check("0.5.0b1")
 
-    def test_tag_on_main_accepted(self):
+    def test_prerelease_on_main_refused(self):
         run(self.d, "tag", "0.5.0b1")
-        self.assertIn("origin/main", self.check("0.5.0b1"))
+        with self.assertRaises(SystemExit) as cm:
+            self.check("0.5.0b1")
+        self.assertIn("main keeps only final releases", str(cm.exception))
+
+    def test_final_on_main_accepted(self):
+        self.branch("release/0.5.0")
+        self.commit("pre")
+        run(self.d, "tag", "0.5.0b1")
+        self.commit("final")
+        run(self.d, "tag", "0.5.0")
+        run(self.d, "checkout", "-q", "main")
+        run(self.d, "merge", "-q", "--ff-only", "release/0.5.0")
+        run(self.d, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertIn("accepted", self.check("0.5.0"))
 
     def test_missing_release_ref_checks_main_only(self):
         self.commit("m")
