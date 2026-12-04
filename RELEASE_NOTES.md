@@ -1,3 +1,24 @@
+# Release v0.5.0rc2
+
+Date: 2026-12-04
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.5.0b9
+
+Summary
+
+- Release candidate of 0.5.0 final; built from 0.5.0b9 with design fixes only.
+
+Changes
+
+- Layer card (WI-0348): the Layer card spans the full width of the side panel; an empty ROI list and an empty Segment table keep the white Treeview field background. See docs/user/viewer.md.
+- Icons (WI-0349): vector icons for the Layers row, the paint and ROI tools, the gear and hook options, and a rotating-arrow reload button in the top bar. The side panel is not wider than on 0.5.0b9. See docs/user/viewer.md.
+
+Note
+
+- 0.5.0rc1 is not part of this line: its NIfTI open and the other changes it added are not in 0.5.0; they come in a later release.
+
 # Release v0.5.0b9
 
 Date: 2026-12-02

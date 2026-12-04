@@ -53,3 +53,17 @@ def button_row(parent, buttons, *, gap: int = COL_GAP) -> None:
         button.configure(width=chars)
         button.grid(row=0, column=idx, sticky="", padx=(gap if idx > 1 else 0, 0))
         parent.columnconfigure(idx, weight=0, uniform=group)
+
+
+def empty_hint_style(tree) -> str:
+    """A label style whose background is the Treeview field background (the hint sits on the empty list body)."""
+    from tkinter import ttk
+
+    style = ttk.Style(tree)
+    cls = tree.winfo_class()
+    bg = (
+        style.lookup(cls, "fieldbackground") or style.lookup(cls, "background")
+        or style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background") or "white"
+    )
+    style.configure("EmptyHint.TLabel", background=bg, foreground="gray50")
+    return "EmptyHint.TLabel"

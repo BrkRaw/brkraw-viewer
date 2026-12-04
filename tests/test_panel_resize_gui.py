@@ -300,3 +300,20 @@ def test_tool_buttons_are_icons_with_tooltips(gui):
     assert len({b.winfo_width() for b in row}) == 1
     bar = seg.paint.bar
     assert bar.winfo_width() - (row[-1].winfo_x() + row[-1].winfo_width()) <= 1
+
+
+def test_layer_card_fills_the_control_frame_width(gui):
+    panel = _panel(gui)
+    _expand_all(gui, panel)
+
+    def _check():
+        _settle(gui)
+        pad = [float(p) for p in str(panel.control_frame.cget("padding")).replace("(", " ").replace(")", " ").replace(",", " ").replace("{", " ").replace("}", " ").split()]
+        inner = panel.control_frame.winfo_width() - 2 * int(pad[0])
+        assert abs(panel.layer_style_frame.winfo_width() - inner) <= 2
+        for entry in (panel.layers_box.min_entry, panel.layers_box.max_entry):
+            assert entry.winfo_width() > 60
+
+    _check()
+    panel.set_panel_width(panel.panel_width() + 120, save=False)
+    _check()

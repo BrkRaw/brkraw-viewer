@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
-from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, two_columns
+from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, empty_hint_style, two_columns
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 
 MODES = ("crosshair", "selection")
@@ -103,7 +103,7 @@ class RoiToolBox(ttk.Frame):
         self.tree.column("n", width=56, minwidth=40, stretch=True)
         self.tree.column("mean", width=70, minwidth=40, stretch=True)
         self.tree.grid(row=0, column=0, sticky="ew")
-        self.empty_label = ttk.Label(rows, text="No ROIs yet", anchor="center", foreground="gray50")
+        self.empty_label = ttk.Label(rows, text="No ROIs yet", anchor="center", style=empty_hint_style(self.tree))
         self.empty_label.grid(row=0, column=0, sticky="nsew")  # overlays the list while it is empty
         scroll = ttk.Scrollbar(rows, orient=tk.VERTICAL, command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky="ns")

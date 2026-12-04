@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
-from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, ROW_GAP, scaled, two_columns
+from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, ROW_GAP, empty_hint_style, scaled, two_columns
 
 PAINT_MODES = ("off", "paint", "erase")
 
@@ -213,7 +213,7 @@ class PaintTool:
                 anchor="w" if col == "name" else "e", stretch=(col == "name"),
             )
         self.table.grid(row=0, column=0, sticky="ew")
-        self.empty_label = ttk.Label(box, text="No label indices", anchor="center", foreground="gray50")
+        self.empty_label = ttk.Label(box, text="No label indices", anchor="center", style=empty_hint_style(self.table))
         self.empty_label.grid(row=0, column=0, sticky="nsew", pady=(24, 0))  # inside the empty list, under the headings
         self.table.bind("<ButtonRelease-1>", self._on_table_click)
         self.table.bind("<Double-Button-1>", self._on_table_double)

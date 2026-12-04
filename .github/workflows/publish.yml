@@ -1,6 +1,6 @@
 name: Publish Package
 
-# Only code on main is published (check_release_ref.py).
+# Only code on main or release/X.Y.Z is published (check_release_ref.py).
 
 on:
   workflow_dispatch:
@@ -45,10 +45,12 @@ jobs:
         with:
           ref: ${{ steps.tag.outputs.value }}
           fetch-depth: 0
-      - name: Check release comes from main
+      - name: Check release comes from main or release/X.Y.Z
         env:
           TAG: ${{ steps.tag.outputs.value }}
-        run: python3 scripts/check_release_ref.py --tag "$TAG" --main-ref origin/main
+        run: |
+          git fetch origin 'refs/heads/release/*:refs/remotes/origin/release/*' || true
+          python3 scripts/check_release_ref.py --tag "$TAG" --main-ref origin/main
       - name: Check tag matches package version
         env:
           TAG: ${{ steps.tag.outputs.value }}

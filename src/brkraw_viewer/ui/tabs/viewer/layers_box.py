@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
+from brkraw_viewer.ui import icons
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP
 
@@ -52,27 +53,9 @@ _UNDERLAY_TEXT = "Underlay..."
 _UNDERLAY_MAX = 16
 
 
-def _make_icon(master: tk.Misc, kind: str, color: str) -> tk.PhotoImage:
-    """Draw a 13x13 plus, up arrow, down arrow or minus with pixel puts (no font glyphs)."""
-    n = _BOX
-    img = tk.PhotoImage(master=master, width=n, height=n)
-    mid = n // 2
-
-    def put(x0: int, y0: int, x1: int, y1: int) -> None:
-        img.put(color, to=(x0, y0, x1, y1))
-
-    if kind in ("plus", "minus"):
-        put(1, mid - 1, n - 1, mid + 2)
-        if kind == "plus":
-            put(mid - 1, 1, mid + 2, n - 1)
-    else:
-        for i in range(6):
-            width = 2 * i + 1
-            y = (2 + i) if kind == "up" else (n - 3 - i)
-            put(mid - i, y, mid + i + 1, y + 1)
-        stem_y = (8, n - 1) if kind == "up" else (1, 5)
-        put(mid - 1, stem_y[0] if kind == "up" else stem_y[0], mid + 2, stem_y[1])
-    return img
+def _make_icon(master: tk.Misc, kind: str, color: str):
+    """A vector icon (plus, up, down, minus, save) from ``brkraw_viewer.ui.icons``."""
+    return icons.get_icon(master, kind, color, size=icons.pixel_size(master, icons.DENSE_SIZE))
 
 
 def _make_box_image(master: tk.Misc, checked: bool) -> tk.PhotoImage:
@@ -225,24 +208,26 @@ class LayersBox(ttk.LabelFrame):
             style_parent = ttk.Frame(self)
             style_parent.grid(row=2, column=0, sticky="ew", pady=(ROW_GAP, 0))
         self._style_parent = style_parent
+        style_parent.columnconfigure(0, weight=1)  # the Layer card rows take the full inner width
         style = ttk.Frame(style_parent)
         style.grid(row=0, column=0, sticky="ew")
+        style.columnconfigure(1, weight=1)
         ttk.Label(style, text="Colormap").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.cmap_var = tk.StringVar(master=self, value="gray")
         self.cmap_combo = ttk.Combobox(style, textvariable=self.cmap_var, values=CMAPS, state="disabled", width=6)
-        self.cmap_combo.grid(row=0, column=1, sticky="w")
+        self.cmap_combo.grid(row=0, column=1, sticky="ew")
         self.apply_button = ttk.Button(style, text="Apply", width=BUTTON_WIDTH, command=self.apply_style, state="disabled")
         self.apply_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
         ttk.Label(style, text="Min").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=(3, 0))
         self.min_var = tk.StringVar(master=self, value="")
         self.max_var = tk.StringVar(master=self, value="")
         range_row = ttk.Frame(style)
-        range_row.grid(row=1, column=1, columnspan=2, sticky="w", pady=(3, 0))
+        range_row.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(3, 0))
         self.min_entry = ttk.Entry(range_row, textvariable=self.min_var, width=6, state="disabled")
-        self.min_entry.pack(side=tk.LEFT)
+        self.min_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Label(range_row, text="Max").pack(side=tk.LEFT, padx=(6, 4))
         self.max_entry = ttk.Entry(range_row, textvariable=self.max_var, width=6, state="disabled")
-        self.max_entry.pack(side=tk.LEFT)
+        self.max_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         for entry in (self.min_entry, self.max_entry):
             entry.bind("<Return>", lambda _e: self.apply_style())
         self.error_var = tk.StringVar(master=self, value="")

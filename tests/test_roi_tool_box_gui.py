@@ -291,3 +291,13 @@ def test_escape_and_toggle_off_return_to_navigation(gui):
     box.selection_check.invoke()
     box.selection_check.invoke()
     assert box.mode == "crosshair" and gui.right._roi_drag.tool == "off"
+
+
+def test_empty_lists_keep_a_white_body(gui):
+    gui.root.update()
+    box = gui.box
+    paint = box.segment.paint
+    for tree, hint in ((box.tree, box.empty_label), (paint.table, paint.empty_label)):
+        style = ttk.Style(tree)
+        field = str(style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background") or "white")
+        assert str(style.lookup(str(hint.cget("style")), "background")) == field
