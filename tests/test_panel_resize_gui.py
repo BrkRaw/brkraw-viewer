@@ -308,7 +308,9 @@ def test_layer_card_fills_the_control_frame_width(gui):
 
     def _check():
         _settle(gui)
-        pad = [float(p) for p in str(panel.control_frame.cget("padding")).replace("(", " ").replace(")", " ").replace(",", " ").replace("{", " ").replace("}", " ").split()]
+        frame = panel.control_frame
+        raw = frame.tk.splitlist(frame.cget("padding"))
+        pad = [float(frame.winfo_fpixels(str(p))) for p in raw]
         inner = panel.control_frame.winfo_width() - 2 * int(pad[0])
         assert abs(panel.layer_style_frame.winfo_width() - inner) <= 2
         for entry in (panel.layers_box.min_entry, panel.layers_box.max_entry):
