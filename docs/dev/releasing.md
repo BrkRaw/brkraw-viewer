@@ -36,8 +36,17 @@ steps: prepare, release PR, tag, publish, docs.
 
 ## Release branches
 
-A release can be cut from `main` or from a per-version branch `release/X.Y.Z`. The two flows
-coexist: a tag on `main` stays valid.
+**Rule: `main` keeps only final releases.** `main` holds the last final release. New work goes to
+`release/X.Y.Z`. Prereleases (`aN`, `bN`, `rcN`) are tags on `release/X.Y.Z` and never reach
+`main`. Existing tags on `main` stay valid.
+
+- **CI job `main-final-only`.** It runs on pull requests with base `main` and runs
+  `python3 scripts/check_main_version.py`, which fails when the package version is a prerelease.
+  A release PR to `main` therefore carries the final version only.
+- **Squash merge tags too.** `release_on_merge.yml` runs on a push to `main` or `release/**` and
+  looks up the pull request of the pushed commit through the API, so a squash merge (whose message
+  does not start with "Merge pull request") tags as well. The `release` label rule still applies.
+  On `main` a prerelease version is never tagged (logged and skipped).
 
 1. **Create the branch.** Create `release/X.Y.Z` from `main`, or from the `X.Y.(Z-1)` tag for a
    patch line, or from any earlier tag the owner names (for example `release/0.5.0` from the tag
@@ -50,7 +59,8 @@ coexist: a tag on `main` stays valid.
    `release_on_merge.yml` also runs on a push to `release/**` and tags the pushed branch tip.
 5. **Merge back.** Afterwards, merge the branch to `main` by pull request and delete it.
 
-`scripts/check_release_ref.py` accepts a tag whose commit is on `origin/release/X.Y.Z` (X.Y.Z is
-the tag's base version, so `0.5.0b2` and `0.5.0` both map to `release/0.5.0`) or on the main ref.
+`scripts/check_release_ref.py` accepts a prerelease tag only when its commit is on
+`origin/release/X.Y.Z` (X.Y.Z is the tag's base version, so `0.5.0b2` maps to `release/0.5.0`); on
+`main` it is refused. A final tag is accepted on `origin/release/X.Y.Z` or on the main ref.
 Use `--release-ref-prefix` to change the default prefix `origin/release/`. A refusal names both
 refs it tried. `release.yml` and `publish.yml` fetch the release branches before this check.

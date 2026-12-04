@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Refuse a release unless it comes from main or release/X.Y.Z (stdlib only, Python 3.9+).
 
-Rules:
-  * the tag's commit must be an ancestor of, or equal to, the main ref, or the
-    release branch of the tag's base version (<prefix>X.Y.Z; 0.5.0b2 -> 0.5.0);
-    a missing release branch ref is skipped;
+Rules (main keeps only final releases):
+  * a prerelease X.Y.Z(a|b|rc)N is accepted only on the release branch of its
+    base version (<prefix>X.Y.Z); on main it is refused;
+  * a final X.Y.Z is accepted on <prefix>X.Y.Z or on the main ref;
   * a final version X.Y.Z additionally needs a prerelease tag X.Y.Z(a|b|rc)N
     on an ancestor of, or equal to, the tag's commit, and (unless
     --skip-testpypi) that prerelease must be listed on TestPyPI.
@@ -53,21 +53,29 @@ def ref_exists(ref: str) -> bool:
 def check(tag: str, main_ref: str, skip_testpypi: bool, release_ref_prefix: str = "origin/release/") -> str:
     if git("rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}").returncode != 0:
         raise SystemExit(f"tag {tag} not found")
-    tried = [main_ref]
-    matched = main_ref if is_ancestor(tag, main_ref) else None
-    if matched is None:
-        bm = BASE_RE.match(tag)
-        if bm:
-            rel_ref = f"{release_ref_prefix}{bm.group(1)}"
-            tried.append(rel_ref)
-            if ref_exists(rel_ref) and is_ancestor(tag, rel_ref):
-                matched = rel_ref
-    if matched is None:
+    bm = BASE_RE.match(tag)
+    is_final = bool(FINAL_RE.match(tag))
+    rel_ref = f"{release_ref_prefix}{bm.group(1)}" if bm else None
+    on_release = bool(rel_ref) and ref_exists(rel_ref) and is_ancestor(tag, rel_ref)
+    if not is_final:
+        # main-final-only rule: a prerelease lives on release/X.Y.Z, never on main.
+        if on_release:
+            return f"{tag} is a prerelease on {rel_ref}"
+        if is_ancestor(tag, main_ref):
+            raise SystemExit(
+                f"prerelease {tag} is on {main_ref}; main keeps only final releases, "
+                f"a prerelease is accepted only on {rel_ref or release_ref_prefix + 'X.Y.Z'}"
+            )
+        raise SystemExit(f"prerelease {tag} is not on {rel_ref or release_ref_prefix + 'X.Y.Z'}; only release/X.Y.Z carries prereleases")
+    if on_release:
+        matched = rel_ref
+    elif is_ancestor(tag, main_ref):
+        matched = main_ref
+    else:
+        tried = [main_ref] + ([rel_ref] if rel_ref else [])
         raise SystemExit(f"tag {tag} is on neither {' nor '.join(tried)}; only main or release/X.Y.Z is released")
     main_ref = matched
     m = FINAL_RE.match(tag)
-    if not m:
-        return f"{tag} is a prerelease on {main_ref}"
     base = m.group(1)
     cands = find_prerelease(tag, base, list_tags())
     if not cands:
