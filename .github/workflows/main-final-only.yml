@@ -1,0 +1,16 @@
+name: Main Final Only
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  main-final-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package version must be a final release
+        run: python3 scripts/check_main_version.py

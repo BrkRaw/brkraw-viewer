@@ -306,6 +306,7 @@ class ViewerTopPanel(ttk.Frame):
 
         self.layer_style_frame = ttk.LabelFrame(self.control_frame, text="Layer", padding=FRAME_PAD)
         self.layer_style_frame.grid(row=2, column=0, columnspan=2, pady=(ROW_GAP, 0), sticky="ew")
+        self.layer_style_frame.columnconfigure(0, weight=1)
 
         # Layers is not foldable: its own always-expanded frame, pinned to the bottom of the side panel
         # and outside the scroll region.

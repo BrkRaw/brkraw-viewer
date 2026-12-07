@@ -61,6 +61,9 @@ def empty_hint_style(tree) -> str:
 
     style = ttk.Style(tree)
     cls = tree.winfo_class()
-    bg = style.lookup(cls, "fieldbackground") or style.lookup(cls, "background") or "white"
+    bg = (
+        style.lookup(cls, "fieldbackground") or style.lookup(cls, "background")
+        or style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background") or "white"
+    )
     style.configure("EmptyHint.TLabel", background=bg, foreground="gray50")
     return "EmptyHint.TLabel"

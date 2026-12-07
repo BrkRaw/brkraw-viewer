@@ -1,3 +1,29 @@
+# Release v0.6.0b1
+
+Date: unreleased
+
+This is the first beta of 0.6.0.
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.6.0a1
+
+Summary
+
+- Optional Rust accelerator for the 3D view (`brkraw-viewer[accel]`); numpy stays the default fallback.
+- The fixes of 0.5.0rc2 are carried over into the 0.6 line.
+
+New features
+
+- Accelerator (WI-0316, WI-0481): install `brkraw-viewer[accel]` to add the `brkraw-viewer-accel` wheel (0.6.0b1). The 3D view then renders MIP, composite, mask surface and atlas surfaces with the Rust kernel. Parity tests compare it with the numpy path in every mode. Measured on a 128^3 volume, 256x256 image, 8 CPUs: full quality is 6.2x to 10.7x faster with 8 threads (about 0.7 s down to under 0.1 s per render); fast quality gains 1.1x to 3.9x, because the time there is mostly Python-side preparation shared by both engines.
+- Without the accelerator nothing changes. Set `BRKRAW_VIEWER_3D=numpy` to force the numpy path. See docs/user/viewer.md.
+
+Fixes carried over from 0.5.0rc2
+
+- Layer card (WI-0348): the Layer card spans the full width of the side panel; an empty ROI list and an empty Segment table keep the white Treeview field background.
+- Icons (WI-0349): vector icons for the Layers row, the paint and ROI tools, the gear and hook options, and a rotating-arrow reload button in the top bar. The layout toggles and the 3D corner icons are unchanged from 0.6.0a1.
+- Release model: `main` keeps only final releases; prereleases are tags on `release/X.Y.Z` (see docs/dev/releasing.md).
+
 # Release v0.6.0a1
 
 Date: 2026-12-03

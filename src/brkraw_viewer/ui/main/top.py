@@ -3,7 +3,9 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Optional
 from tkinter import ttk
+from brkraw_viewer.ui import icons
 from brkraw_viewer.ui.assets import load_icon
+from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.components.icon_button import IconButton
 from ..sharedtypes import Command
 
@@ -42,7 +44,11 @@ class TopBar(ttk.Frame):
         load_button.configure(menu=load_menu)
         load_button.pack(side="left", padx=(0, 6))
 
-        ttk.Button(self, text="Refresh", command=on_refresh).pack(side="left")
+        self.reload_button = IconButton(
+            self, image=icons.get_icon(self, "reload"), command=on_refresh, tooltip="Reload", padx=3, pady=3
+        )
+        self.reload_button.tooltip = Tooltip(self.reload_button, "Reload")  # type: ignore[attr-defined]
+        self.reload_button.pack(side="left")
 
         ttk.Label(self, text="Path:").pack(side="left", padx=(12, 6))
         entry = ttk.Entry(self, textvariable=path_var, width=70, state="readonly")

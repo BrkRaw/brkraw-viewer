@@ -23,6 +23,7 @@ from brkraw_viewer.ui.components.label_checklist import LabelChecklist
 from brkraw_viewer.ui.components.opacity_curve import OpacityCurve
 from brkraw_viewer.ui.components.popup import place_popup
 from brkraw_viewer.ui.components.range_slider import HistogramRange
+from brkraw_viewer.ui import icons
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP
 
@@ -47,27 +48,9 @@ UNDERLAY_ROW_ID = "__underlay__"  # same id as app.controller.underlay (the ui d
 _NIFTI_TYPES = [("NIfTI", "*.nii *.nii.gz"), ("All files", "*")]
 
 
-def _make_icon(master: tk.Misc, kind: str, color: str) -> tk.PhotoImage:
-    """Draw a 13x13 plus, up arrow, down arrow or minus with pixel puts (no font glyphs)."""
-    n = _BOX
-    img = tk.PhotoImage(master=master, width=n, height=n)
-    mid = n // 2
-
-    def put(x0: int, y0: int, x1: int, y1: int) -> None:
-        img.put(color, to=(x0, y0, x1, y1))
-
-    if kind in ("plus", "minus"):
-        put(1, mid - 1, n - 1, mid + 2)
-        if kind == "plus":
-            put(mid - 1, 1, mid + 2, n - 1)
-    else:
-        for i in range(6):
-            width = 2 * i + 1
-            y = (2 + i) if kind == "up" else (n - 3 - i)
-            put(mid - i, y, mid + i + 1, y + 1)
-        stem_y = (8, n - 1) if kind == "up" else (1, 5)
-        put(mid - 1, stem_y[0] if kind == "up" else stem_y[0], mid + 2, stem_y[1])
-    return img
+def _make_icon(master: tk.Misc, kind: str, color: str):
+    """A vector icon (plus, up, down, minus, save) from ``brkraw_viewer.ui.icons``."""
+    return icons.get_icon(master, kind, color, size=icons.pixel_size(master, icons.DENSE_SIZE))
 
 
 def _make_box_image(master: tk.Misc, checked: bool) -> tk.PhotoImage:
@@ -252,11 +235,11 @@ class LayersBox(ttk.LabelFrame):
         preset_row = ttk.Frame(self.range_frame)
         preset_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(3, 0))
         ttk.Label(range_row, text="Min").pack(side=tk.LEFT, padx=(0, 4))
-        self.min_entry = ttk.Entry(range_row, textvariable=self.min_var, width=7, state="disabled")
-        self.min_entry.pack(side=tk.LEFT)
+        self.min_entry = ttk.Entry(range_row, textvariable=self.min_var, width=4, state="disabled")
+        self.min_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Label(range_row, text="Max").pack(side=tk.LEFT, padx=(6, 4))
-        self.max_entry = ttk.Entry(range_row, textvariable=self.max_var, width=7, state="disabled")
-        self.max_entry.pack(side=tk.LEFT)
+        self.max_entry = ttk.Entry(range_row, textvariable=self.max_var, width=4, state="disabled")
+        self.max_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         for entry in (self.min_entry, self.max_entry):
             entry.bind("<Return>", lambda _e: self.apply_style())
             entry.bind("<FocusOut>", lambda _e: self._on_entry_focus_out())

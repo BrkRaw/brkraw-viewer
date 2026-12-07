@@ -339,3 +339,20 @@ def test_each_section_stays_within_default_width_with_larger_fonts(gui):
     _settle(gui)
     for name, sec in panel.sections.items():
         assert sec.body.winfo_reqwidth() <= panel.default_width(), name
+def test_layer_card_fills_the_control_frame_width(gui):
+    panel = _panel(gui)
+    _expand_all(gui, panel)
+
+    def _check():
+        _settle(gui)
+        frame = panel.control_frame
+        raw = frame.tk.splitlist(frame.cget("padding"))
+        pad = [float(frame.winfo_fpixels(str(p))) for p in raw]
+        inner = panel.control_frame.winfo_width() - 2 * int(pad[0])
+        assert abs(panel.layer_style_frame.winfo_width() - inner) <= 2
+        for entry in (panel.layers_box.min_entry, panel.layers_box.max_entry):
+            assert entry.winfo_width() > 60
+
+    _check()
+    panel.set_panel_width(panel.panel_width() + 120, save=False)
+    _check()

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "brkraw-viewer-accel"
+version = "0.6.0b1"
+description = "Optional Rust ray-casting accelerator for the brkraw viewer 3D view"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+classifiers = [
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: Implementation :: CPython",
+]
+
+[tool.maturin]
+module-name = "brkraw_viewer_accel"
+features = ["pyo3/extension-module"]

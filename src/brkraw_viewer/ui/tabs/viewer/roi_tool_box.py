@@ -16,7 +16,7 @@ from tkinter import ttk
 from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import colour_picker
-from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_toggle
+from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row, icon_toggle
 from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, empty_hint_style, two_columns
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 

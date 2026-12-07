@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brkraw-viewer"
-version = "0.6.0a1"
+version = "0.6.0b1"
 description = "BrkRaw scan viewer plugin for brkraw CLI."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -23,6 +23,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+accel = [
+  "brkraw-viewer-accel==0.6.0b1",
+]
 docs = [
   "mkdocs-material>=9.5.0",
 ]
@@ -55,6 +58,7 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+exclude = ["accel", "accel.*"]
 
 [tool.setuptools.package-data]
 brkraw_viewer = ["assets/*.png", "assets/*.ico", "snippets/**/*.yaml", "resources/*.json"]
@@ -62,3 +66,7 @@ brkraw_viewer = ["assets/*.png", "assets/*.ico", "snippets/**/*.yaml", "resource
 [project.entry-points."brkraw.cli"]
 viewer = "brkraw_viewer.cli_viewer:register"
 viewer-registry = "brkraw_viewer.cli_viewer_config:register"
+
+# src/accel is the separate brkraw-viewer-accel distribution (maturin); keep it out of this sdist.
+[tool.setuptools.exclude-package-data]
+"*" = ["*.rs", "Cargo.toml", "Cargo.lock"]

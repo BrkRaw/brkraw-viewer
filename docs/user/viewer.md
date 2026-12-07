@@ -73,7 +73,14 @@ In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagit
 ## 3D view
 
 The 3D view is the fourth cell of the 2x2 layout, or the **3D** choice in the single layout. It needs no extra
-dependency: it is rendered with numpy. The accelerator for large volumes is planned for the beta.
+dependency: it is rendered with numpy.
+
+### Faster 3D (optional)
+
+Install `brkraw-viewer[accel]` to render the 3D view with a Rust kernel. Full-quality renders are about 6x to
+11x faster on 8 threads (a 128^3 volume drops from about 0.7 s to under 0.1 s); fast quality gains less. If the
+accelerator is not installed, the numpy path is used with identical output. Set `BRKRAW_VIEWER_3D=numpy` to
+force numpy.
 
 Mouse (in the 3D view only):
 

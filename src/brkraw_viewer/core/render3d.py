@@ -15,9 +15,12 @@ image rows follow axis 1, so ``image[row, col]`` shows ``volume[col, row, :]`` (
 ``Camera.rot`` maps world offsets from the volume centre (spacing applied) to view coordinates
 ``(right, down, depth)``.
 
-The engine sits behind :class:`Renderer`; :func:`set_renderer` lets a later accelerator replace
-:class:`NumpyRenderer` behind the same :func:`render` call, numpy stays the fallback.
+The engine sits behind :class:`Renderer`; :func:`set_renderer` replaces the engine behind the same
+:func:`render` call. The optional Rust accelerator (``brkraw_viewer_accel``) is installed automatically when it
+imports (``BRKRAW_VIEWER_3D=numpy`` forces numpy); numpy stays the fallback on any error.
 """
+import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -273,6 +276,16 @@ def _normals(flat: np.ndarray, shape, pos: np.ndarray, lab: np.ndarray) -> np.nd
     return grad
 
 
+def _quantize(acc_c: np.ndarray, acc_a: np.ndarray, st: Settings3D, width: int, height: int) -> np.ndarray:
+    """Composite the accumulators over the background into the ``(height, width, 4)`` uint8 image."""
+    bg = np.asarray(st.background, dtype=np.float32)
+    out = np.empty((width * height, 4), dtype=np.uint8)
+    rgb = acc_c + (1.0 - acc_a)[:, None] * bg[None, :]
+    out[:, :3] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+    out[:, 3] = np.clip(np.rint(acc_a * 255.0), 0, 255).astype(np.uint8)
+    return out.reshape(height, width, 4)
+
+
 class NumpyRenderer(Renderer):
     """The pure numpy ray caster."""
 
@@ -295,16 +308,18 @@ class NumpyRenderer(Renderer):
             rw, rh = width, height
             step = max(float(st.step), 0.1)
             linear = True
-        rgba = self._march(scene, camera, (rw, rh), step, linear, cancel)
-        if rgba is None:
+        acc = self._march_acc(scene, camera, (rw, rh), step, linear, cancel)
+        if acc is None:
             return None
+        rgba = _quantize(acc[0], acc[1], scene.settings, rw, rh)
         if (rw, rh) != (width, height):
             ys = np.minimum(np.arange(height) * rh // height, rh - 1)
             xs = np.minimum(np.arange(width) * rw // width, rw - 1)
             rgba = rgba[ys][:, xs]
         return rgba
 
-    def _march(self, scene, camera, size, step, linear, cancel):
+    def _march_acc(self, scene, camera, size, step, linear, cancel):
+        """Float accumulators ``(acc_c (n, 3) in 0..255, acc_a (n,) in 0..1)`` of every ray, or None on cancel."""
         shape = scene.shape
         st = scene.settings
         width, height = size
@@ -449,23 +464,119 @@ class NumpyRenderer(Renderer):
                         else:
                             a = np.full(pix.size, p.opacity, dtype=np.float32)
                         add(pix, rgb, a)
-        bg = np.asarray(st.background, dtype=np.float32)
-        out = np.empty((npx, 4), dtype=np.uint8)
-        rgb = acc_c + (1.0 - acc_a)[:, None] * bg[None, :]
-        out[:, :3] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
-        out[:, 3] = np.clip(np.rint(acc_a * 255.0), 0, 255).astype(np.uint8)
-        return out.reshape(height, width, 4)
+        return acc_c, acc_a
 
 
 _renderer: Renderer = NumpyRenderer()
+
+ENV_ENGINE = "BRKRAW_VIEWER_3D"
+_log = logging.getLogger(__name__)
+_warned = False
+
+
+def _warn_once(message: str) -> None:
+    global _warned
+    if not _warned:
+        _warned = True
+        _log.warning("%s", message)
+
+
+class AccelRenderer(NumpyRenderer):
+    """The Rust ray caster (``brkraw_viewer_accel``): same geometry, sampling and compositing as
+    :class:`NumpyRenderer`, rays in parallel; any runtime error logs once and falls back to numpy."""
+
+    name = "accel"
+
+    def __init__(self, module: Any) -> None:
+        self._mod = module
+        self.failed = False
+
+    def _march_acc(self, scene, camera, size, step, linear, cancel):
+        if self.failed:
+            return NumpyRenderer._march_acc(self, scene, camera, size, step, linear, cancel)
+        if cancel is not None and cancel():
+            return None
+        try:
+            return self._accel_acc(scene, camera, size, step, linear)
+        except Exception as exc:
+            self.failed = True
+            _warn_once(f"3D accelerator failed ({exc!r}); using the numpy renderer")
+            return NumpyRenderer._march_acc(self, scene, camera, size, step, linear, cancel)
+
+    def _accel_acc(self, scene, camera, size, step, linear):
+        shape = scene.shape
+        st = scene.settings
+        width, height = size
+        spacing = np.asarray(scene.spacing, dtype=np.float64)
+        rot = np.asarray(camera.rot, dtype=np.float64)
+        scale = pixels_per_unit(scene, camera, size)
+        m = float(min(width, height))
+        cols = (np.arange(width) + 0.5 - width / 2.0 - camera.pan[0] * m) / scale
+        rows = (np.arange(height) + 0.5 - height / 2.0 - camera.pan[1] * m) / scale
+        centre = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
+        light = np.asarray(st.light, dtype=np.float64)
+        light = (light / max(np.linalg.norm(light), 1e-9)).astype(np.float32)
+        ref = float(np.min(spacing))
+        empty_f = np.zeros(0, dtype=np.float32)
+        empty_i = np.zeros(0, dtype=np.int32)
+        empty_d = np.zeros(0, dtype=np.float64)
+        empty_c = np.zeros((0, 3), dtype=np.float32)
+        layers = []
+        for lay in scene.layers:
+            p = _Prepared(lay, shape)
+            if p.mode in ("mip", "composite"):
+                layers.append((0 if p.mode == "mip" else 1, p.opacity, p.flat, empty_i, p.vmin, p.span,
+                               p.tf_x, p.tf_a, np.ascontiguousarray(p.lut_f), np.zeros(0, dtype=bool),
+                               empty_c, False, 0.0))
+            else:
+                layers.append((2, p.opacity, empty_f, np.ascontiguousarray(p.flat, dtype=np.int32), 0.0, 1.0,
+                               empty_d, empty_d, np.ascontiguousarray(p.lut_f),
+                               np.ascontiguousarray(p.sel, dtype=bool),
+                               np.ascontiguousarray(p.colors, dtype=np.float32), bool(lay.glass),
+                               float(lay.glass_alpha)))
+        out = self._mod.march(
+            tuple(int(n) for n in shape), np.ascontiguousarray(cols), np.ascontiguousarray(rows),
+            np.ascontiguousarray(rot.reshape(-1)), np.ascontiguousarray(spacing), np.ascontiguousarray(centre),
+            float(step), bool(linear), light, float(st.ambient), float(st.early_stop), ref, step * ref, layers)
+        out = np.asarray(out)
+        if out.shape != (width * height, 4):
+            raise RuntimeError(f"unexpected accelerator output shape {out.shape}")
+        return np.ascontiguousarray(out[:, :3]), np.ascontiguousarray(out[:, 3])
+
+
+def default_renderer() -> Renderer:
+    """The engine the viewer starts with: the Rust accelerator when ``brkraw_viewer_accel`` imports and
+    ``BRKRAW_VIEWER_3D`` is not ``numpy``, else numpy (an unusable binary is logged once)."""
+    if os.environ.get(ENV_ENGINE, "").strip().lower() == "numpy":
+        return NumpyRenderer()
+    try:
+        import brkraw_viewer_accel  # type: ignore[import-not-found]
+
+        if not hasattr(brkraw_viewer_accel, "march"):
+            raise ImportError("brkraw_viewer_accel has no 'march'")
+        return AccelRenderer(brkraw_viewer_accel)
+    except ImportError:
+        return NumpyRenderer()
+    except Exception as exc:  # a broken binary must not break the viewer
+        _warn_once(f"3D accelerator unusable ({exc!r}); using the numpy renderer")
+        return NumpyRenderer()
+
+
+_renderer = default_renderer()
 
 
 def get_renderer() -> Renderer:
     return _renderer
 
 
+def engine() -> str:
+    """Name of the active 3D engine (``"accel"`` or ``"numpy"``; ``"numpy"`` after a runtime fallback)."""
+    r = _renderer
+    return "numpy" if getattr(r, "failed", False) else r.name
+
+
 def set_renderer(renderer: Optional[Renderer]) -> Renderer:
-    """Install an accelerator (or ``None`` to restore numpy); returns the active renderer."""
+    """Install an engine (or ``None`` to restore numpy); returns the active renderer."""
     global _renderer
     _renderer = renderer if renderer is not None else NumpyRenderer()
     return _renderer
