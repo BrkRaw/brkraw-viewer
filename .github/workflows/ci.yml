@@ -33,8 +33,6 @@ jobs:
       - name: Install package
         run: |
           python -m pip install --upgrade pip
-          # TEMPORARY: brkraw 0.6.1rc3 is not on PyPI yet; remove once released.
-          python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.1rc3"
           python -m pip install . pytest==${{ matrix.pytest-version }}
       - name: Run tests
         run: |
@@ -59,8 +57,6 @@ jobs:
       - name: Install package
         run: |
           python -m pip install --upgrade pip
-          # TEMPORARY: brkraw 0.6.1rc3 is not on PyPI yet; remove once released.
-          python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.1rc3"
           python -m pip install . pytest
       - name: Run GUI tests
         run: |
@@ -76,8 +72,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: BrkRaw/brkraw
-          # TEMPORARY: brkraw 0.6.1rc3 is not on PyPI yet; remove once released.
-          ref: 0.6.1rc3
+          ref: 0.6.1
           path: core
       - uses: actions/checkout@v4
         with:
@@ -93,8 +88,6 @@ jobs:
             hook/pyproject.toml
       - name: Install current packages
         run: |
-          # TEMPORARY: brkraw 0.6.1rc3 is not on PyPI yet; remove once released.
-          python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.1rc3"
           python -m pip install ./core ./hook ./viewer pytest
       - name: Check installed ecosystem contracts
         env:
@@ -113,8 +106,6 @@ jobs:
       - name: Install package
         run: |
           python -m pip install --upgrade pip
-          # TEMPORARY: brkraw 0.6.1rc3 is not on PyPI yet; remove once released.
-          python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.1rc3"
           python -m pip install . pytest
       - name: Run shared memory lifetime tests
         run: python -m pytest -q tests/test_shm_lifetime.py
