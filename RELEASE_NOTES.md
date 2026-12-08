@@ -1,3 +1,31 @@
+# Release v0.5.0
+
+Date: 2026-12-08
+
+Requires brkraw >=0.6.1,<0.7
+
+Changes since 0.5.0rc2
+
+Summary
+
+- Final release of 0.5.0. The code is the same as 0.5.0rc2; only CI and the release workflow changed.
+
+Changes
+
+- CI and release workflow: main keeps only final releases. A release ref check, a main-final-only CI job and release on merge for squash merges were added; the release guide (docs/dev/releasing.md) describes them.
+- Ubuntu CI: the GUI tests read ttk padding through Tk so Tcl pixel objects work in the layer card width test.
+
+0.5.0 since 0.4.x (kept from the release candidate notes)
+
+- niseg in the Plugins tab catalog; the Plugins tab works in the macOS and Windows installs (it uses the installer's bundled uv, `BRKRAW_UV`).
+- Per-layer opacity slider and a compact right side panel with icon buttons and tooltips; vector icons and a reload button in the top bar.
+- The Layer card spans the full width of the side panel.
+- The release workflow also starts the macOS installer build.
+- Requires brkraw >=0.6.1,<0.7.
+- 0.5.0rc1 is not part of this line: its NIfTI open and the other changes it added are not in 0.5.0; they come in a later release.
+
+See the 0.5.0rc2, 0.5.0b9 and 0.5.0b8 entries below for details.
+
 # Release v0.5.0rc2
 
 Date: 2026-12-04

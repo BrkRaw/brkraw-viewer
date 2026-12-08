@@ -63,8 +63,8 @@ wheels = [
 
 [[package]]
 name = "brkraw"
-version = "0.6.1rc2"
-source = { git = "https://github.com/BrkRaw/brkraw?tag=0.6.1rc2#ca7ee89ced62553d4c5b7a1ca88d66e55948b44a" }
+version = "0.6.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jsonschema", version = "4.25.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "jsonschema", version = "4.26.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
@@ -77,10 +77,14 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typing-extensions" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/ec/c1/b76bcc45a69be1ca13230f998a5480685896b3039a6c8ec5d19d30bb7fae/brkraw-0.6.1.tar.gz", hash = "sha256:e6ac76cf63ea642ed802fd92108ca178944322acc61e6d36d10a9d9f1a2e9fc8", size = 1583459, upload-time = "2026-12-08T12:12:17.271Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f9/8e/eaa207778aa75902ae714c598cdc4cc24fd1c90f186feb077708e42eae0b/brkraw-0.6.1-py3-none-any.whl", hash = "sha256:0ff55f5df8befb09e69cb8eca0e3bc6cbaeed6ba8decb88eec8cd9498103e151", size = 234116, upload-time = "2026-12-08T12:12:15.673Z" },
+]
 
 [[package]]
 name = "brkraw-viewer"
-version = "0.5.0rc2"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "brkraw" },
@@ -106,7 +110,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "brkraw", git = "https://github.com/BrkRaw/brkraw?tag=0.6.1rc2" },
+    { name = "brkraw", specifier = ">=0.6.1,<0.7" },
     { name = "mkdocs-material", marker = "extra == 'docs'", specifier = ">=9.5.0" },
     { name = "nibabel", specifier = ">=5.0" },
     { name = "pillow", specifier = ">=10.0" },
