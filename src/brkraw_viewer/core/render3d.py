@@ -12,6 +12,10 @@ a glass shell shows or hides correctly from every angle. Layer modes:
 Conventions: volumes are 3D arrays in one common grid (``shape`` identical for all layers); voxel
 centres sit on integer indices; the identity camera looks along +axis 2, image columns follow axis 0 and
 image rows follow axis 1, so ``image[row, col]`` shows ``volume[col, row, :]`` (a transposed projection).
+That identity camera has axis 1 pointing down the image, i.e. upside down against the viewer's 2D X-Y slice
+view (which draws ``(y, x)`` with y increasing upward). The viewer therefore starts and resets on
+:func:`default_camera` (``rot = diag(1, -1, -1)``: axis 0 to the right, axis 1 up, looking along -axis 2 from
+the +axis 2 side), whose image is the 2D X-Y view with the same up direction and left-right.
 ``Camera.rot`` maps world offsets from the volume centre (spacing applied) to view coordinates
 ``(right, down, depth)``.
 
@@ -146,6 +150,11 @@ class Camera:
 
     def panned(self, dx: float, dy: float) -> "Camera":
         return Camera(self.rot, self.zoom, (self.pan[0] + dx, self.pan[1] + dy))
+
+
+def default_camera() -> Camera:
+    """The viewer's upright starting camera: same up and left-right as the 2D X-Y slice view."""
+    return Camera(rot=np.diag([1.0, -1.0, -1.0]))
 
 
 def pixels_per_unit(scene: Scene, camera: Camera, size: Tuple[int, int]) -> float:

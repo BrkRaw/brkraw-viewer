@@ -46,7 +46,7 @@ class View3DPane(tk.Frame):
         self._key: Any = None
         self._scene: Optional[r3d.Scene] = None
         self._built_key: Any = None
-        self.camera = r3d.Camera()
+        self.camera = r3d.default_camera()
         self.quality = "full"
         self._drag: Optional[dict] = None
         self._last_size = (0, 0)
@@ -113,7 +113,7 @@ class View3DPane(tk.Frame):
         self.request(quality)
 
     def reset_view(self) -> None:
-        self.camera = r3d.Camera()
+        self.camera = r3d.default_camera()
         self.request(self.quality)
 
     def snapshot(self, path: Optional[str] = None) -> Optional[str]:

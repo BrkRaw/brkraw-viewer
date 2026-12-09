@@ -57,6 +57,14 @@ the viewer settings (`viewer.ui.viewport`) and restored at the next start. The o
 
 Resizing the window keeps the views square-ish and the crosshair in sync across views.
 
+![The 2x2 layout: three orthogonal slice views and the 3D view](img/layout-2x2.png)
+
+*Figure: the 2x2 layout (default) with the 3D view in the fourth cell.*
+
+![The single layout showing one view](img/layout-single.png)
+
+*Figure: the single layout, one view filling the area.*
+
 ## Mosaic
 
 In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagittal), **Start**, **Step** and
@@ -70,10 +78,22 @@ In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagit
 - Start, Step and Columns you change are kept when you open another volume; a new orientation starts from
   the defaults again.
 
+![The mosaic layout, a grid of axial slices](img/mosaic.png)
+
+*Figure: the mosaic layout with Orientation, Start, Step and Columns in the slider row.*
+
 ## 3D view
 
 The 3D view is the fourth cell of the 2x2 layout, or the **3D** choice in the single layout. It needs no extra
 dependency: it is rendered with numpy.
+
+![3D view as a maximum intensity projection](img/3d-mip.png)
+
+*Figure: the 3D view as a maximum intensity projection.*
+
+![3D view as a composite rendering](img/3d-composite.png)
+
+*Figure: the 3D view as a composite rendering.*
 
 ### Faster 3D (optional)
 
@@ -213,6 +233,10 @@ kind (image, label or rgb) and a **Value** column.
 - One row of icon buttons sits under the list: the **+** menu, **Up**, **Down** and **Delete**
   (minus). Hover a button for its tooltip. The **+** menu offers **New label layer**, **Underlay** (a scan/reco of the
   open dataset or a NIfTI file) and **Image layer** (a scan/reco of the open dataset or a NIfTI file).
+
+![The Layers box listing the base layer and the underlay](img/layers-box.png)
+
+*Figure: the Layers box.*
 - Selecting an editable label layer makes it the layer the paint tool acts on, so **Drawing** is
   enabled in the ROI tool box. Selecting any other row (an image, rgb or read-only label layer, or
   the base) clears that target and **Drawing** is disabled.
@@ -299,6 +323,13 @@ change the slice on its axis (scrolling, the sliders, a click in another view), 
 reconstruction, hook or hook options, slicepack or flip. Changing the frame does not clear it.
 A drag that is only a click sets nothing. Values that are not finite are left out of the mean.
 Python access is described under [Viewer hooks](../dev/hooks.md) (provisional).
+
+![Timecourse window showing the mean of an ROI](img/roi-timecourse.png)
+
+*Figure: the mean timecourse of a selected ROI.*
+
+Screenshots on this page use the BOLD-EPI scan of PV5.1 data from
+[BrkRaw/brkraw-dataset](https://github.com/BrkRaw/brkraw-dataset), CC BY 4.0, UNC CAMRI.
 
 ## Label painting
 

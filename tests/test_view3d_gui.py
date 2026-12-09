@@ -181,7 +181,7 @@ def test_mouse_rotate_pan_zoom_reset(gui):
     assert pane.camera.zoom > zoom0
     pane.reset_view()
     gui.root.update()
-    assert np.allclose(pane.camera.rot, np.eye(3)) and pane.camera.zoom == 1.0 and pane.camera.pan == (0.0, 0.0)
+    assert np.allclose(pane.camera.rot, r3.default_camera().rot) and pane.camera.zoom == 1.0 and pane.camera.pan == (0.0, 0.0)
 
 
 def test_shift_left_drag_pans(gui):
@@ -193,7 +193,7 @@ def test_shift_left_drag_pans(gui):
     cv.event_generate("<B1-Motion>", x=80, y=50, state=0x101)
     cv.event_generate("<ButtonRelease-1>", x=80, y=50)
     gui.root.update()
-    assert pane.camera.pan[0] > 0 and np.allclose(pane.camera.rot, np.eye(3))
+    assert pane.camera.pan[0] > 0 and np.allclose(pane.camera.rot, r3.default_camera().rot)
 
 
 def test_drag_mode_helper():
