@@ -5,6 +5,15 @@ name: Accelerator wheels
 # Also runnable by hand for a build check. No secrets are used here.
 
 on:
+  push:
+    branches: ["release/**"]
+    paths:
+      - "src/accel/**"
+      - ".github/workflows/accel-wheels.yml"
+  pull_request:
+    paths:
+      - "src/accel/**"
+      - ".github/workflows/accel-wheels.yml"
   workflow_call:
     inputs:
       tag:
