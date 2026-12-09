@@ -1,5 +1,8 @@
 # Viewer
 
+![The viewer window with the three orthogonal views and the side panel](img/viewer-window.png)
+*The viewer window showing a BOLD-EPI scan. Example data: BrkRaw/brkraw-dataset, PV5.1 BOLD-EPI, CC BY 4.0, UNC CAMRI.*
+
 The default Viewer tab provides **visual QC and orientation checks** without
 committing to a conversion. The Viewer application also hosts specialized
 visualization panels supplied by optional extensions.
@@ -116,6 +119,9 @@ switching away from Selection drops a drag in progress.
 
 ## Layers box
 
+![The Layers box listing the base scan and its value at the crosshair](img/layers-box.png)
+*The Layers box with the base layer and the Value column.*
+
 The **Layers** box sits in the side panel, below the tools area. It lists the layers in draw order:
 the top row is drawn last (on top) and the base layer, the shown scan, is the last row, marked
 "(base)". In the side panel, the Layers row and the paint and ROI tools are icon buttons with tooltips, and the panel opens at a compact default width. Each row has a check box column (click the box to show or hide the layer), the name, the
@@ -149,6 +155,9 @@ The list follows layers added or removed in the GUI, through the
 
 ## Underlay
 
+![The three grayscale slice views with a TurboRARE scan loaded as underlay](img/underlay.png)
+*The three slice views in grayscale with a TurboRARE scan loaded as the underlay; no coloured overlay is shown here.*
+
 The **Underlay...** button of the **Layers** box opens a dialog (next to the main window) that shows another scan of the dataset as the background (underlay), for example an anatomical scan below a functional one. The underlay also appears as its own row in the layer list, with its value at the crosshair; its check box hides or shows it.
 
 - Choose any scan/reco of the open dataset as the underlay. Each image is drawn at its own resolution (nearest neighbour; optionally smoothed).
@@ -160,6 +169,9 @@ The **Underlay...** button of the **Layers** box opens a dialog (next to the mai
 Extensions can set it through `viewer_api.set_underlay`; see [Viewer API](../dev/viewer-api.md).
 
 ## ROI timecourse
+
+![The ROI timecourse plot window with mean and SEM band, statistics and Export CSV](img/roi-timecourse.png)
+*The timecourse plot window: the mean as a line with a +/- SEM band, the ROI statistics and the **Export CSV** button. The ROI itself is not shown on a view in this image.*
 
 The **Selection** mode of the ROI tool box draws a temporary region of interest on one view and
 plots its mean timecourse.

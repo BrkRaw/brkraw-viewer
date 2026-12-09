@@ -32,6 +32,9 @@ scan summary panel for quick checks.
 
 ## Params
 
+![The Params tab with the parameter table and Scan Info](img/params-tab.png)
+*The Params tab: Scan Info, search controls and the parameter table.*
+
 - **Scan Info** summarizes the selected scan.
 - Search the parameter files (`acqp`, `method`, `reco`, `visu_pars`, or all) with
   **Target** and **Query**; the table lists file, key, type and value, can be

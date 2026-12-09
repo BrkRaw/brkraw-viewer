@@ -8,6 +8,9 @@ reports how many files were saved, or the error.
 
 ## Key options
 
+![The Convert tab with layout and output options](img/convert-tab.png)
+*The Convert tab.*
+
 - **Layout source**: where the output name comes from. **GUI template** uses the
   template typed in the **Template** box, **Context map** uses the layout template
   of the context map applied in the Addons tab, and **Config** uses the layout
