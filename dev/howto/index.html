@@ -1,0 +1,1952 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://brkraw.github.io/brkraw-viewer/dev/howto/">
+      
+      
+        <link rel="prev" href="../contributors/">
+      
+      
+        <link rel="next" href="../../STYLE/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>How-to - BrkRaw Viewer</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/logo.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#viewer-hook-development-how-to" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="BrkRaw Viewer" class="md-header__button md-logo" aria-label="BrkRaw Viewer" data-md-component="logo">
+      
+  <img src="../../assets/brkraw-viewer-logo-dark.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            BrkRaw Viewer
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              How-to
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/brkraw/brkraw-viewer" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    brkraw/brkraw-viewer
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../install-windows/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Install on Windows
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../install-macos/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Install on macOS
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../user/viewer/" class="md-tabs__link">
+          
+  
+  
+  User Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../extensions/" class="md-tabs__link">
+          
+  
+  
+  Extensions
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../hooks/" class="md-tabs__link">
+          
+  
+  
+  Developer Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../references/public-bruker-4d-datasets/" class="md-tabs__link">
+          
+  
+  
+  References
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="BrkRaw Viewer" class="md-nav__button md-logo" aria-label="BrkRaw Viewer" data-md-component="logo">
+      
+  <img src="../../assets/brkraw-viewer-logo-dark.svg" alt="logo">
+
+    </a>
+    BrkRaw Viewer
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/brkraw/brkraw-viewer" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    brkraw/brkraw-viewer
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install on Windows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install-macos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install on macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user/viewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Viewer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user/addon-params/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Addon & Params
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user/convert/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Convert
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user/config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Config
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user/examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user/plugins/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user/try-new-features/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Try new features
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extensions
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Extensions
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../extensions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Viewer Hooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GUI Best Practices
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../releasing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Flow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How-to
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How-to
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-what-a-hook-can-do-today" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1) What a hook can do today
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-recommended-pattern-own-viewport-in-the-extensions-tab" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2) Recommended pattern: own viewport in the Extensions tab
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-when-you-need-to-control-the-core-viewer-tab-viewport" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3) When you need to control the core Viewer tab viewport
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="3) When you need to control the core Viewer tab viewport">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#3-1-practical-alternative-recommended" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3-1. Practical alternative (recommended)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-2-internal-api-access-deprecated-fragile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3-2. Internal API access (deprecated, fragile)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-extension-skeleton-minimal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4) Extension skeleton (minimal)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-summary-of-the-guidance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5) Summary of the guidance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-proposal-an-official-api-draft" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6) Proposal: an official API (draft)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="6) Proposal: an official API (draft)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#6-1-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-1. Goals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-2-non-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-2. Non-goals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-3-proposed-api-surface" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-3. Proposed API surface
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-4-state-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-4. State model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-5-lifecycle-hooks-recommended-addition" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-5. Lifecycle hooks (recommended addition)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-6-error-and-validation-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-6. Error and validation policy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-7-phased-introduction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-7. Phased introduction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-8-compatibility-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-8. Compatibility strategy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-9-acceptance-criteria" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-9. Acceptance criteria
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../STYLE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Style Notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    References
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    References
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../references/public-bruker-4d-datasets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Public Bruker 4D Datasets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-what-a-hook-can-do-today" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1) What a hook can do today
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-recommended-pattern-own-viewport-in-the-extensions-tab" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2) Recommended pattern: own viewport in the Extensions tab
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-when-you-need-to-control-the-core-viewer-tab-viewport" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3) When you need to control the core Viewer tab viewport
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="3) When you need to control the core Viewer tab viewport">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#3-1-practical-alternative-recommended" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3-1. Practical alternative (recommended)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-2-internal-api-access-deprecated-fragile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3-2. Internal API access (deprecated, fragile)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-extension-skeleton-minimal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4) Extension skeleton (minimal)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-summary-of-the-guidance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5) Summary of the guidance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-proposal-an-official-api-draft" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6) Proposal: an official API (draft)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="6) Proposal: an official API (draft)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#6-1-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-1. Goals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-2-non-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-2. Non-goals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-3-proposed-api-surface" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-3. Proposed API surface
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-4-state-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-4. State model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-5-lifecycle-hooks-recommended-addition" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-5. Lifecycle hooks (recommended addition)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-6-error-and-validation-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-6. Error and validation policy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-7-phased-introduction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-7. Phased introduction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-8-compatibility-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-8. Compatibility strategy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-9-acceptance-criteria" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6-9. Acceptance criteria
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="viewer-hook-development-how-to">Viewer Hook Development How-To<a class="headerlink" href="#viewer-hook-development-how-to" title="Permanent link">&para;</a></h1>
+<p>This page describes how to develop hooks and extensions for <code>brkraw-viewer</code>, in particular how to add
+visualization controls such as overlays and colormaps to a viewport.</p>
+<p>Given the current structure, the two most important points are:</p>
+<ol>
+<li>The official interface has no API that controls the existing viewport of the <code>Viewer</code> tab directly.</li>
+<li>For stable development, create and control your own viewport (<code>ViewportCanvas</code>) inside the <code>Extensions</code> tab.</li>
+</ol>
+<p>Sections 1 to 5 describe the current code. Section 6 is a design proposal (draft) that is not implemented yet:
+the current version has neither <code>app.viewer_api</code> nor the <code>on_viewer_ready</code> / <code>on_viewer_invalidated</code> calls.</p>
+<h2 id="1-what-a-hook-can-do-today">1) What a hook can do today<a class="headerlink" href="#1-what-a-hook-can-do-today" title="Permanent link">&para;</a></h2>
+<p>A hook loaded through the <code>brkraw.viewer.hook</code> entry point adds its UI to the Extensions tab through
+<code>build_tab(parent, app)</code>.</p>
+<p><code>app</code> is the <code>ViewerController</code> instance at runtime. The main callbacks and state to integrate with are:</p>
+<ul>
+<li><code>app.on_viewer_jump(x, y, z)</code>: move the core Viewer position</li>
+<li><code>app.on_viewer_space_change(value)</code>: change the space</li>
+<li><code>app.register_viewer_space_listener(cb)</code>: subscribe to space changes</li>
+<li><code>app.state.dataset.selected_scan_id</code>, <code>app.state.dataset.selected_reco_id</code>: the current selection</li>
+<li><code>app.dataset.get_scan(scan_id)</code>: access a scan</li>
+</ul>
+<p>Related files:</p>
+<ul>
+<li><code>brkraw-viewer/src/brkraw_viewer/ui/tabs/extensions/window.py</code></li>
+<li><code>brkraw-viewer/src/brkraw_viewer/app/protocols.py</code></li>
+<li><code>brkraw-viewer/src/brkraw_viewer/app/controller/viewer.py</code></li>
+</ul>
+<h2 id="2-recommended-pattern-own-viewport-in-the-extensions-tab">2) Recommended pattern: own viewport in the Extensions tab<a class="headerlink" href="#2-recommended-pattern-own-viewport-in-the-extensions-tab" title="Permanent link">&para;</a></h2>
+<p>To handle overlays, colormaps and colorbars reliably, use <code>ViewportCanvas</code> directly inside the extension UI.</p>
+<pre><code class="language-python">import tkinter as tk
+from tkinter import ttk
+import numpy as np
+
+from brkraw_viewer.ui.components.viewport import ViewportCanvas, OverlaySpec
+
+
+def _make_lut_red_yellow() -&gt; np.ndarray:
+    lut = np.zeros((256, 3), dtype=np.uint8)
+    lut[:, 0] = 255
+    lut[:, 1] = np.arange(256, dtype=np.uint8)
+    return lut
+
+
+class MyExtensionPanel(ttk.Frame):
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self._app = app
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        self._vp = ViewportCanvas(self)
+        self._vp.grid(row=0, column=0, sticky=&quot;nsew&quot;)
+
+    def render_demo(self):
+        base = np.random.randn(128, 128).astype(np.float32)
+        overlay_map = np.random.rand(128, 128).astype(np.float32)
+        mask = overlay_map &gt; 0.6
+
+        ov = OverlaySpec(
+            data=overlay_map,
+            lut=_make_lut_red_yellow(),
+            alpha=0.65,
+            vmin=0.0,
+            vmax=1.0,
+            mask=mask,
+        )
+
+        self._vp.set_view(
+            base=base,
+            overlay=ov,
+            title=&quot;My Overlay&quot;,
+            show_colorbar=True,
+            colorbar_ticks=[(0.0, &quot;0&quot;), (0.5, &quot;0.5&quot;), (1.0, &quot;1.0&quot;)],
+            colorbar_label=&quot;Activation&quot;,
+        )
+</code></pre>
+<p>Key points:</p>
+<ul>
+<li><code>OverlaySpec</code> controls the LUT, alpha, mask and vmin/vmax</li>
+<li><code>show_colorbar=True</code> shows a colorbar on the right</li>
+<li><code>set_overlay_rgba(...)</code> adds an RGBA layer on top, independent of the parametric overlay</li>
+</ul>
+<p>Related files:</p>
+<ul>
+<li><code>brkraw-viewer/src/brkraw_viewer/ui/components/viewport.py</code></li>
+<li><code>brkraw-viewer/src/brkraw_viewer/ui/components/label_painter.py</code></li>
+</ul>
+<h2 id="3-when-you-need-to-control-the-core-viewer-tab-viewport">3) When you need to control the core Viewer tab viewport<a class="headerlink" href="#3-when-you-need-to-control-the-core-viewer-tab-viewport" title="Permanent link">&para;</a></h2>
+<h3 id="3-1-practical-alternative-recommended">3-1. Practical alternative (recommended)<a class="headerlink" href="#3-1-practical-alternative-recommended" title="Permanent link">&para;</a></h3>
+<p>Leave the core Viewer alone and apply a hook at the data level, then show the result in the Viewer.</p>
+<ul>
+<li>Change what <code>scan.get_dataobj(...)</code> returns through the options of the converter hook that fits the scan
+  (<code>hook_args</code>, the <code>Hook Options</code> button of the Viewer tab's Hook box), so the volume values are transformed
+  (the <code>Hook</code> of the Viewer tab applies a converter hook, not a viewer hook)</li>
+<li>If needed, return RGB data (3 channels on the last axis) and show it in the Viewer's RGB mode</li>
+</ul>
+<p>Note:</p>
+<ul>
+<li>This is not a way to add a separate overlay layer; it transforms or replaces the image.</li>
+</ul>
+<h3 id="3-2-internal-api-access-deprecated-fragile">3-2. Internal API access (deprecated, fragile)<a class="headerlink" href="#3-2-internal-api-access-deprecated-fragile" title="Permanent link">&para;</a></h3>
+<p><strong>Deprecated.</strong> Use the supported <code>viewer_api</code> instead: see <a href="../viewer-api/">viewer-api.md</a>.
+The private route below keeps working for now but may be removed; it only gets a deprecation notice.</p>
+<p>Walking the internal widget tree as below reaches the core Viewer viewport objects (<code>_xy</code>, <code>_xz</code>, <code>_zy</code>).
+It depends on private fields, so it breaks easily when the structure changes.</p>
+<pre><code class="language-python">def get_core_viewport(app, plane: str):
+    view = getattr(app, &quot;_view&quot;, None)
+    if view is None:
+        return None
+
+    tab = view.tabs.get_tab(&quot;Viewer&quot;)
+    tab_inst = getattr(tab, &quot;_tab_instance&quot;, None)
+    right = getattr(tab_inst, &quot;right&quot;, None)
+    if right is None:
+        return None
+
+    plane = plane.lower().strip()
+    if plane == &quot;xy&quot;:
+        return getattr(right, &quot;_xy&quot;, None)
+    if plane == &quot;xz&quot;:
+        return getattr(right, &quot;_xz&quot;, None)
+    if plane == &quot;zy&quot;:
+        return getattr(right, &quot;_zy&quot;, None)
+    return None
+</code></pre>
+<p>In practice:</p>
+<ul>
+<li>Use it only for research and internal experiments</li>
+<li>Do not use it in a distributed extension, or guard it (<code>getattr</code>, <code>None</code> checks)</li>
+</ul>
+<h2 id="4-extension-skeleton-minimal">4) Extension skeleton (minimal)<a class="headerlink" href="#4-extension-skeleton-minimal" title="Permanent link">&para;</a></h2>
+<pre><code class="language-python">from tkinter import ttk
+
+
+class MyViewerHook:
+    name = &quot;my-extension&quot;
+
+    def build_tab(self, parent, app):
+        frame = ttk.Frame(parent)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+
+        panel = MyExtensionPanel(frame, app)
+        panel.grid(row=0, column=0, sticky=&quot;nsew&quot;)
+        panel.render_demo()
+        return frame
+</code></pre>
+<p><code>pyproject.toml</code>:</p>
+<pre><code class="language-toml">[project.entry-points.&quot;brkraw.viewer.hook&quot;]
+my-extension = &quot;my_pkg.viewer_hook:MyViewerHook&quot;
+</code></pre>
+<h2 id="5-summary-of-the-guidance">5) Summary of the guidance<a class="headerlink" href="#5-summary-of-the-guidance" title="Permanent link">&para;</a></h2>
+<ol>
+<li>There is no official API yet that controls the core Viewer tab directly.</li>
+<li>The default strategy for overlays and colormaps is to implement them in the <code>ViewportCanvas</code> of the Extensions tab.</li>
+<li>To stay in sync with the core Viewer, connect through <code>app</code> callbacks (<code>on_viewer_jump</code>, the space listener, ...).</li>
+<li>If you must touch internal fields, state in the code and the docs that it depends on a private API.</li>
+</ol>
+<h2 id="6-proposal-an-official-api-draft">6) Proposal: an official API (draft)<a class="headerlink" href="#6-proposal-an-official-api-draft" title="Permanent link">&para;</a></h2>
+<p>This section proposed an official API that lets an extension or hook control the <code>Viewer</code> tab viewport safely.
+<strong>The API is implemented as <code>viewer_api</code> (version 1.0); see <a href="../viewer-api/">viewer-api.md</a> for the supported surface.</strong>
+The draft below is kept as design background; where it differs (for example <code>on_viewer_ready</code> and
+<code>on_viewer_invalidated</code> became the <code>viewer_ready</code> and <code>viewer_invalidated</code> events), viewer-api.md is authoritative.</p>
+<h3 id="6-1-goals">6-1. Goals<a class="headerlink" href="#6-1-goals" title="Permanent link">&para;</a></h3>
+<ol>
+<li>Extensions no longer depend on private fields (<code>_view</code>, <code>_xy</code>, <code>_xz</code>, <code>_zy</code>).</li>
+<li>Overlays, colormaps and annotations can be controlled per plane (<code>xy</code>, <code>xz</code>, <code>zy</code>).</li>
+<li>The lifecycle is explicit, so it works across detached tabs, refresh and reload.</li>
+<li>It is introduced in a backward compatible way, so existing extensions keep working.</li>
+</ol>
+<h3 id="6-2-non-goals">6-2. Non-goals<a class="headerlink" href="#6-2-non-goals" title="Permanent link">&para;</a></h3>
+<ol>
+<li>The first version does not let a plugin replace the whole viewport implementation.</li>
+<li>The first version does not let outside code change the render pipeline (zoom, fit, aspect) itself.</li>
+</ol>
+<h3 id="6-3-proposed-api-surface">6-3. Proposed API surface<a class="headerlink" href="#6-3-proposed-api-surface" title="Permanent link">&para;</a></h3>
+<p><code>ViewerController</code> exposes a "Viewer overlay service".</p>
+<ul>
+<li><code>app.viewer_api</code> (new): the official entry point for extensions</li>
+<li><code>app.viewer_api</code> starts with the minimum below</li>
+</ul>
+<pre><code class="language-python">class ViewerOverlayAPI(Protocol):
+    def set_param_overlay(
+        self,
+        plane: str,                  # &quot;xy&quot; | &quot;xz&quot; | &quot;zy&quot;
+        data: np.ndarray,            # (H, W)
+        *,
+        lut: np.ndarray,             # (256, 3) uint8
+        alpha: float = 0.6,
+        alpha_map: np.ndarray | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        mask: np.ndarray | None = None,
+        show_colorbar: bool = False,
+        colorbar_ticks: list[tuple[float, str]] | None = None,
+        colorbar_label: str = &quot;&quot;,
+        owner: str = &quot;default&quot;,      # extension namespace
+    ) -&gt; None: ...
+
+    def set_rgba_overlay(
+        self,
+        plane: str,
+        rgba: np.ndarray | None,     # (H, W, 4) uint8; None removes it
+        *,
+        owner: str = &quot;default&quot;,
+    ) -&gt; None: ...
+
+    def clear_overlay(
+        self,
+        plane: str | None = None,    # None means every plane
+        *,
+        owner: str | None = None,    # None means every owner
+    ) -&gt; None: ...
+
+    def get_view_shape(self, plane: str) -&gt; tuple[int, int] | None: ...
+    def request_redraw(self) -&gt; None: ...
+</code></pre>
+<p>Key design points:</p>
+<ul>
+<li>The <code>owner</code> concept keeps the overlays of different extensions from colliding</li>
+<li>The controller keeps state per owner; the final compositing happens in the UI layer</li>
+<li>The same owner calling again replaces its overlay; different owners are merged by a stacking policy</li>
+</ul>
+<h3 id="6-4-state-model">6-4. State model<a class="headerlink" href="#6-4-state-model" title="Permanent link">&para;</a></h3>
+<p>The controller gets the following internal state.</p>
+<ul>
+<li><code>_viewer_plane_overlays: dict[str, dict[str, OverlayState]]</code></li>
+<li>first key: plane (<code>xy</code>, <code>xz</code>, <code>zy</code>)</li>
+<li>second key: owner (<code>mrs</code>, <code>seg</code>, ...)</li>
+<li>value: <code>param_overlay</code>, <code>rgba_overlay</code>, <code>zindex</code>, <code>updated_at</code></li>
+</ul>
+<p>Initial merge policy:</p>
+<ol>
+<li>One <code>param_overlay</code> per owner (the last call wins)</li>
+<li>One <code>rgba_overlay</code> per owner (the last call wins)</li>
+<li>Between owners, composite in registration order (or by <code>zindex</code>), later on top</li>
+</ol>
+<h3 id="6-5-lifecycle-hooks-recommended-addition">6-5. Lifecycle hooks (recommended addition)<a class="headerlink" href="#6-5-lifecycle-hooks-recommended-addition" title="Permanent link">&para;</a></h3>
+<p>Proposed extension of the <code>brkraw.viewer.hook</code> protocol:</p>
+<pre><code class="language-python">class ViewerHook(Protocol):
+    ...
+    def on_viewer_ready(self, app: Any) -&gt; None: ...
+    def on_viewer_invalidated(self, app: Any, reason: str) -&gt; None: ...
+</code></pre>
+<p>Intent:</p>
+<ul>
+<li><code>on_viewer_ready</code>: tells the extension when to register its overlays again after the Viewer tab is attached, detached or rebuilt</li>
+<li><code>on_viewer_invalidated</code>: lets the extension clean up its state when the dataset closes, the scan or reco changes, or the tab is rebuilt</li>
+</ul>
+<h3 id="6-6-error-and-validation-policy">6-6. Error and validation policy<a class="headerlink" href="#6-6-error-and-validation-policy" title="Permanent link">&para;</a></h3>
+<ol>
+<li>A shape mismatch can be a warning plus a no-op instead of a <code>ValueError</code>, selectable by mode</li>
+<li>The plane string and array dtype are validated strictly at the API entry point</li>
+<li>A failure does not block the rendering of the whole app; only that owner's overlay is dropped</li>
+</ol>
+<p>Recommended defaults:</p>
+<ul>
+<li>Development mode: strict (<code>raise</code>)</li>
+<li>Distribution mode: tolerant (<code>warn + skip</code>)</li>
+</ul>
+<h3 id="6-7-phased-introduction">6-7. Phased introduction<a class="headerlink" href="#6-7-phased-introduction" title="Permanent link">&para;</a></h3>
+<ol>
+<li>Phase 1 (minimal API)</li>
+<li><code>viewer_api.set_param_overlay</code>, <code>set_rgba_overlay</code>, <code>clear_overlay</code></li>
+<li>Internal owner/plane state storage and compositing</li>
+<li>
+<p>Documentation and a sample extension</p>
+</li>
+<li>
+<p>Phase 2 (lifecycle)</p>
+</li>
+<li>Introduce <code>on_viewer_ready</code> and <code>on_viewer_invalidated</code></li>
+<li>
+<p>Provide an example of registering again after detach, attach and refresh</p>
+</li>
+<li>
+<p>Phase 3 (advanced)</p>
+</li>
+<li>Extend <code>zindex</code> and blending modes</li>
+<li>Provide performance options (throttle, partial update)</li>
+</ol>
+<h3 id="6-8-compatibility-strategy">6-8. Compatibility strategy<a class="headerlink" href="#6-8-compatibility-strategy" title="Permanent link">&para;</a></h3>
+<ol>
+<li>Existing extensions are not affected (<code>viewer_api</code> is an optional capability)</li>
+<li>For older versions without the official API:</li>
+<li>the extension checks <code>getattr(app, "viewer_api", None)</code> and falls back</li>
+<li>The private access route only gets a deprecation warning and is not removed at once</li>
+</ol>
+<h3 id="6-9-acceptance-criteria">6-9. Acceptance criteria<a class="headerlink" href="#6-9-acceptance-criteria" title="Permanent link">&para;</a></h3>
+<ol>
+<li>An extension can show a core Viewer overlay without touching private fields</li>
+<li>Overlays recover automatically after a tab is detached and attached</li>
+<li>No stale overlay remains after the dataset changes</li>
+<li>Two different extensions can register overlays at the same time and both show without conflict</li>
+<li>A failure of the overlay API does not stop the core Viewer from rendering or responding</li>
+</ol>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

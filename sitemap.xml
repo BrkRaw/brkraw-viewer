@@ -2,42 +2,78 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/STYLE/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/install-macos/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/install-windows/</loc>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/dev/contributors/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/dev/gui/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/dev/hooks/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
-         <loc>https://brkraw.github.io/brkraw-viewer/dev/release/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <loc>https://brkraw.github.io/brkraw-viewer/dev/howto/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/dev/releasing/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/dev/viewer-api/</loc>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/extensions/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/references/public-bruker-4d-datasets/</loc>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/user/addon-params/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/user/config/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/user/convert/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/user/examples/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/user/plugins/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://brkraw.github.io/brkraw-viewer/user/try-new-features/</loc>
+         <lastmod>2026-12-09</lastmod>
     </url>
     <url>
          <loc>https://brkraw.github.io/brkraw-viewer/user/viewer/</loc>
-         <lastmod>2026-01-19</lastmod>
+         <lastmod>2026-12-09</lastmod>
     </url>
 </urlset>
