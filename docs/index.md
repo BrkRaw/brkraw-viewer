@@ -19,7 +19,7 @@ modality-specific panels.
 - Layers with per-layer colormap, range and opacity, an underlay, label painting and temporary ROIs
 - Optional extensions via `brkraw.viewer.hook` entry points (no core edits required)
 
-The viewer requires `brkraw` 0.6.1rc3 or newer (below 0.7). See the [Viewer](user/viewer.md)
+The viewer requires `brkraw` 0.6.2b1 or newer (below 0.7). See the [Viewer](user/viewer.md)
 page for the controls and known limitations.
 
 ## Why these features exist

@@ -107,7 +107,7 @@ On macOS, use the `.dmg` installer (Apple silicon and Intel; the app is not
 notarized, so macOS asks you to confirm the first open); see
 [Install on macOS](docs/install-macos.md).
 
-The viewer needs Python 3.9 or newer and `brkraw` 0.6.1rc3 or newer, below 0.7 (the
+The viewer needs Python 3.9 or newer and `brkraw` 0.6.2b1 or newer, below 0.7 (the
 `brkraw` 0.6 API; older `brkraw` releases are not supported by this version).
 
 To install a beta (a pre-release) from TestPyPI with pip or uv, let the
