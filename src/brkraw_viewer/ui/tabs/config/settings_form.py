@@ -46,7 +46,7 @@ SECTIONS: List[str] = [
 SECTION_PREFIXES: Dict[str, str] = {
     "editor": "General", "logging": "General", "cache": "General", "config_version": "General",
     "output": "Output",
-    "viewer.display": "Viewer > Display", "viewer.worker": "Viewer > Display", "viewer.view": "Viewer > Display",
+    "viewer.display": "Viewer > Display", "viewer.hook": "Viewer > Display", "viewer.worker": "Viewer > Display", "viewer.view": "Viewer > Display",
     "viewer.view3d": "Viewer > 3D view",
     "viewer.scan_list": "Viewer > Scan list",
     "viewer.cache": "Viewer > Cache",
@@ -87,6 +87,7 @@ def builtin_fields() -> List[Field]:
         _f("output.slicepack_suffix", "str", "Output", "Suffix for slice packs; {index} is the pack number."),
         _f("output.float_decimals", "int", "Output", "Decimals of floats in sidecars.", range=(0, 12)),
         _f("viewer.worker.popup", "bool", "Viewer > Display", "Show the worker log window when a background task starts."),
+        _f("viewer.hook.auto_apply", "bool", "Viewer > Display", "Turn the hook's Apply on when a scan with a converter hook is opened (off: turn it on per scan)."),
         _f("viewer.view.flatten_frame_groups", "bool", "Viewer > Display", "Scans with several frame axes (5 or more dimensions): one frame slider over all frames in the order of brkraw convert -F (off: one slider per frame group)."),
         _f("viewer.view3d.step", "float", "Viewer > 3D view", "Ray step of the 3D view in voxels (smaller is finer and slower).", range=(0.25, 8), default=1.0),
         _f("viewer.view3d.ambient", "float", "Viewer > 3D view", "Ambient light share of the shaded 3D surfaces (0 to 1).", range=(0, 1), default=0.35),

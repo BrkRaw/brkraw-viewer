@@ -40,6 +40,10 @@ def default_viewer_config() -> Dict[str, Any]:
             # 2dseq files and hook results). The least recently used entries go first; 0 = no bound.
             "max_gb": 20,
         },
+        "hook": {
+            # True = Apply is on when a scan with a converter hook is opened; False = the user turns it on.
+            "auto_apply": False,
+        },
         "view": {
             # A scan with more than one frame axis (5 or more dimensions): False = the frame slider runs over the
             # first frame group and each other group has its own slider; True = one slider over all frames,

@@ -28,6 +28,7 @@ class HistogramRange(tk.Canvas):
         self._job: Optional[str] = None
         self._pending: Optional[Tuple[float, float]] = None
         self._enabled = True
+        self._message = ""
         self.bind("<Configure>", lambda _e: self._draw())
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<B1-Motion>", self._on_motion)
@@ -40,7 +41,17 @@ class HistogramRange(tk.Canvas):
         self._lo, self._hi = float(lo), float(hi)
         if not self._hi > self._lo:
             self._hi = self._lo + 1.0
+        self._message = ""
         self._draw()
+
+    def set_message(self, text: str) -> None:
+        """A note shown in place of the histogram (cleared by ``set_data``)."""
+        self._message = str(text)
+        self._draw()
+
+    @property
+    def message(self) -> str:
+        return self._message
 
     def set_window(self, vmin: float, vmax: float) -> None:
         if self._grab is not None:  # do not fight a drag in progress
@@ -97,6 +108,8 @@ class HistogramRange(tk.Canvas):
                 inside = x0 <= (bx0 + bx1) / 2 <= x1
                 self.create_rectangle(bx0, h - 2 - bh, max(bx1 - 1, bx0 + 1), h - 2,
                                       fill="#4a7fb5" if inside else "#b8c4d0", outline="")
+        if self._message:
+            self.create_text(w / 2, h / 2, text=self._message, fill="#606060")
         colour = "#c0392b" if self._enabled else "#9a9a9a"
         for x in (x0, x1):
             self.create_line(x, 0, x, h, fill=colour, width=2)

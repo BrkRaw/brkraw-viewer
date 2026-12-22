@@ -139,8 +139,7 @@ api.overlays.clear(owner, plane=None)
   so re-draw after `scan_changed`/`viewer_ready`).
 - An array whose shape does not match the shown plane raises `ValueError`; a failing overlay never stops rendering.
 
-Note: at the time of writing this section follows the approved spec (item B of the viewer API work); the overlay
-code was not yet merged in the tree this page was checked against, so confirm `getattr(api, "overlays", None)`.
+Overlays are not drawn while an [underlay](#underlay) is shown.
 
 ## Output helpers
 
@@ -303,7 +302,7 @@ Code: `src/brkraw_viewer/ui/tabs/config/settings_form.py` (`fields_from_schema`,
 
 ## Plugin manager window
 
-`brkraw_viewer.ui.windows.plugin_manager.open_plugin_manager(parent, on_changed=None, kinds=None, runner=...)` opens the one Plugin manager window and returns the `tk.Toplevel`. `kinds` filters the plugins by kind (the Extensions tab passes `["viewer-extension"]`, the Config tab's **Manage packages...** passes `["cli"]`); `on_changed(action, message)` is called after an install, update or remove. The main window has no Plugins tab: use the **+** button of the Extensions tab. See [Plugin manager](../user/plugins.md).
+`brkraw_viewer.ui.windows.plugin_manager.open_plugin_manager(parent, on_changed=None, kinds=None, runner=...)` opens the one Plugin manager window and returns the `tk.Toplevel`. `kinds` filters the plugins by kind (**Install extensions...** in the Extensions menu passes `["viewer-extension"]`, **Install hooks...** in the Hook gear menu passes `["hook"]`, and the Config tab's **Manage packages...** passes `["cli"]`); `on_changed(action, message)` is called after an install, update or remove. The main window has no Plugins tab: open the window from one of these entries. See [Plugin manager](../user/plugins.md).
 
 ## Underlay
 

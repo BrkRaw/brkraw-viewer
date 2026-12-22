@@ -6,15 +6,15 @@ visualization controls such as overlays and colormaps to a viewport.
 Given the current structure, the two most important points are:
 
 1. The official interface has no API that controls the existing viewport of the `Viewer` tab directly.
-2. For stable development, create and control your own viewport (`ViewportCanvas`) inside the `Extensions` tab.
+2. For stable development, create and control your own viewport (`ViewportCanvas`) inside your extension window.
 
 Sections 1 to 5 describe the current code. Section 6 is a design proposal (draft) that is not implemented yet:
 the current version has neither `app.viewer_api` nor the `on_viewer_ready` / `on_viewer_invalidated` calls.
 
 ## 1) What a hook can do today
 
-A hook loaded through the `brkraw.viewer.hook` entry point adds its UI to the Extensions tab through
-`build_tab(parent, app)`.
+A hook loaded through the `brkraw.viewer.hook` entry point shows its UI, through `build_tab(parent, app)`, in its own window
+opened from the Extensions menu.
 
 `app` is the `ViewerController` instance at runtime. The main callbacks and state to integrate with are:
 
@@ -30,7 +30,7 @@ Related files:
 - `brkraw-viewer/src/brkraw_viewer/app/protocols.py`
 - `brkraw-viewer/src/brkraw_viewer/app/controller/viewer.py`
 
-## 2) Recommended pattern: own viewport in the Extensions tab
+## 2) Recommended pattern: own viewport in the extension window
 
 To handle overlays, colormaps and colorbars reliably, use `ViewportCanvas` directly inside the extension UI.
 
@@ -175,7 +175,7 @@ my-extension = "my_pkg.viewer_hook:MyViewerHook"
 ## 5) Summary of the guidance
 
 1. There is no official API yet that controls the core Viewer tab directly.
-2. The default strategy for overlays and colormaps is to implement them in the `ViewportCanvas` of the Extensions tab.
+2. The default strategy for overlays and colormaps is to implement them in a `ViewportCanvas` of the extension window.
 3. To stay in sync with the core Viewer, connect through `app` callbacks (`on_viewer_jump`, the space listener, ...).
 4. If you must touch internal fields, state in the code and the docs that it depends on a private API.
 

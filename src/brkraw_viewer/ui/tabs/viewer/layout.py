@@ -13,6 +13,7 @@ MAX_SAVED_FRACTION = 0.6  # a saved width wider than this share of the window is
 MIN_PANEL_WIDTH = 260  # smallest width the user can drag the side panel to (pixels)
 MIN_TOOLS_HEIGHT = 60  # smallest height of the scrolling tools area above the Layers box (pixels)
 LABEL_CHARS = 8  # the shared label column is as wide as this many digits of the default font
+COMPACT_LINESPACE = 15  # default-font line height (pixels at 100 % scaling) above which the layout is compact
 
 
 def scaled(widget, pixels: int) -> int:
@@ -24,12 +25,31 @@ def scaled(widget, pixels: int) -> int:
     return max(int(round(pixels * factor)), 1)
 
 
+def compact(widget) -> bool:
+    """True when Tk draws large text for its scaling: X11 with Xft fonts (DejaVu Sans and the like).
+
+    Paddings, gaps and a few widths are then tighter, so that the same controls show in the same window.
+    With the smaller metrics (core X fonts, Windows, macOS) nothing changes.
+    """
+    try:
+        from tkinter import font as tkfont
+
+        if str(widget.tk.call("tk", "windowingsystem")) != "x11":
+            return False
+        # not nametofont(): it takes no root before Python 3.10
+        height = tkfont.Font(root=widget, name="TkDefaultFont", exists=True).metrics("linespace")
+        return int(height) > scaled(widget, COMPACT_LINESPACE)
+    except Exception:
+        return False
+
+
 def label_minsize(widget) -> int:
     """Pixel width of the label column every section of the side panel uses (one shared width)."""
     try:
         from tkinter import font as tkfont
 
-        return int(tkfont.nametofont("TkDefaultFont", root=widget).measure("0" * LABEL_CHARS))
+        font = tkfont.Font(root=widget, name="TkDefaultFont", exists=True)  # nametofont() has no root in 3.9
+        return int(font.measure("0" * LABEL_CHARS))
     except Exception:
         return 64
 

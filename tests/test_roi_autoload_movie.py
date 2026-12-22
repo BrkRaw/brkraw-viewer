@@ -107,35 +107,13 @@ def _preview_gui(gui, monkeypatch):  # noqa: F811
     return asked
 
 
-def test_play_in_preview_starts_the_full_load_and_does_not_play(gui, monkeypatch):
+def test_play_in_preview_is_off_and_starts_no_full_load(gui, monkeypatch):
     asked = _preview_gui(gui, monkeypatch)
     gui.right.set_play_axis("frame")
+    assert gui.right.play_button.instate(["disabled"])
     gui.right.play_button.invoke()
-    assert asked == [1] and not gui.right._player.playing
-
-
-def test_save_movie_dialog_in_preview_starts_the_full_load_and_disables_save(gui, monkeypatch, tmp_path):
-    asked = _preview_gui(gui, monkeypatch)
-    ready = {"v": False}
-    monkeypatch.setattr(gui.ctrl, "viewer_frame_ready", lambda: ready["v"])
-    gui.right.set_play_axis("frame")
-    dlg = gui.right.open_movie_dialog()
-    assert asked == [1]
-    assert dlg.save_button.instate(["disabled"])
-    assert "all frames" in dlg._msg.cget("text")
-    dlg.start(path=str(tmp_path / "m.png"))  # refused: nothing is written
-    assert dlg._job is None and not (tmp_path / "m.png").exists()
-    ready["v"] = True
-    assert gui.pump(lambda: not dlg.save_button.instate(["disabled"]), 3.0)
-    dlg.destroy()
-
-
-def test_spatial_axes_need_only_the_shown_frame_in_preview(gui, monkeypatch):
-    asked = _preview_gui(gui, monkeypatch)
-    gui.right.set_play_axis("z")
-    dlg = gui.right.open_movie_dialog()
-    assert asked == [] and not dlg.save_button.instate(["disabled"])
-    dlg.destroy()
+    gui.right._toggle_play()
+    assert asked == [] and not gui.right._player.playing
 
 
 def _axis_gui(gui, monkeypatch):  # noqa: F811
@@ -152,32 +130,68 @@ def _axis_gui(gui, monkeypatch):  # noqa: F811
     return st
 
 
-def test_picking_the_frame_axis_in_an_open_dialog_starts_the_load(gui, monkeypatch):
+def _choices(dlg):
+    return [str(v) for v in dlg.axis_box.cget("values")]
+
+
+def test_save_movie_on_the_frame_axis_is_off_in_preview_until_the_full_load(gui, monkeypatch):
     st = _axis_gui(gui, monkeypatch)
-    gui.right.set_play_axis("z")
+    gui.right.set_play_axis("frame")
+    button = gui.right.save_movie_button
+    assert button.instate(["disabled"]) and button.tooltip.text == "needs Full load"
+    button.invoke()
+    assert gui.right.open_movie_dialog() is None and st["asked"] == 0
+    st["ready"] = True
+    gui.right.set_load_state({"mode": "full"})
+    assert button.instate(["!disabled"]) and button.tooltip.text == "Save movie..."
     dlg = gui.right.open_movie_dialog()
-    assert st["asked"] == 0
-    dlg.axis_box.set("Frame")
-    dlg._axis_changed()
-    assert st["asked"] == 1 and "loading all frames" in dlg._msg.cget("text")
-    dlg.axis_box.set("Frame")
-    dlg._axis_changed()  # a load is running: no second start
-    assert st["asked"] == 1
+    assert dlg is not None and "Frame" in _choices(dlg) and not dlg.save_button.instate(["disabled"])
     dlg.destroy()
 
 
-def test_after_a_cancel_the_text_says_full_load_and_the_poll_does_not_restart(gui, monkeypatch):
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+def test_save_movie_works_on_a_slice_axis_in_preview_without_a_frame_choice(gui, monkeypatch, axis):
     st = _axis_gui(gui, monkeypatch)
-    gui.right.set_play_axis("z")
+    gui.right.set_play_axis(axis)
+    button = gui.right.save_movie_button
+    assert button.instate(["!disabled"]) and button.tooltip.text == "Save movie..."
     dlg = gui.right.open_movie_dialog()
-    dlg.axis_box.set("Frame")
+    assert dlg is not None and dlg.axis_name() == axis and not dlg.save_button.instate(["disabled"])
+    assert _choices(dlg) == ["X", "Y", "Z"] and dlg._axis_tip.text == "needs Full load"
+    dlg.axis_box.set("Frame")  # not a choice: the pick is undone
     dlg._axis_changed()
-    st["loading"] = False  # cancelled
-    gui.pump(lambda: False, 1.0)  # several 300 ms polls
-    text = dlg._msg.cget("text")
-    assert "loading all frames" not in text and "Full load" in text
-    assert st["asked"] == 1 and dlg.save_button.instate(["disabled"])
-    dlg.axis_box.set("Frame")
-    dlg._axis_changed()  # the user picks it again: a new start
-    assert st["asked"] == 2
+    assert dlg.axis_name() == axis and st["asked"] == 0
+    st["ready"] = True  # a Full load ran elsewhere
+    assert gui.pump(lambda: "Frame" in _choices(dlg), 3.0)
+    assert dlg._axis_tip.text == "" and st["asked"] == 0
+    dlg.destroy()
+
+
+def test_an_open_frame_dialog_that_goes_back_to_preview_saves_nothing(gui, monkeypatch, tmp_path):
+    st = _axis_gui(gui, monkeypatch)
+    st["ready"] = True
+    gui.right.set_play_axis("frame")
+    dlg = gui.right.open_movie_dialog()
+    st["ready"] = False
+    dlg.start(path=str(tmp_path / "m.png"))  # refused: nothing is written
+    assert dlg._job is None and not (tmp_path / "m.png").exists()
+    assert dlg.save_button.instate(["disabled"]) and "Full load" in dlg._msg.cget("text")
+    assert "Frame" not in _choices(dlg)
+    st["ready"] = True
+    assert gui.pump(lambda: not dlg.save_button.instate(["disabled"]), 3.0)
+    assert st["asked"] == 0
+    dlg.destroy()
+
+
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+def test_a_single_volume_scan_has_nothing_gated(gui, monkeypatch, axis):
+    st = _axis_gui(gui, monkeypatch)
+    right = gui.right
+    right.set_ranges(x=5, y=5, z=5, frames=1, slicepacks=1)
+    right.set_play_axis(axis)
+    for button in (right.play_button, right.save_movie_button):
+        assert button.instate(["!disabled"]) and button.tooltip.text != "needs Full load"
+    dlg = right.open_movie_dialog()
+    assert dlg is not None and not dlg.save_button.instate(["disabled"])
+    assert dlg._axis_tip.text == "" and st["asked"] == 0
     dlg.destroy()

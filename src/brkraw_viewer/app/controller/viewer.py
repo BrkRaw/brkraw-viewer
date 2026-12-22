@@ -1392,6 +1392,9 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
     def _drop_layer_data(self, layer_id: str) -> None:
         self._nifti_ids().discard(layer_id)
         self._layer_data.pop(layer_id, None)
+        self._forget_scan_histogram(layer_id)  # a later layer may reuse the id
+        self.__dict__.get("_style_scope", {}).pop(layer_id, None)
+        self.__dict__.get("_layer_partial", set()).discard(layer_id)
         self._layer_editors.pop(layer_id, None)
         self._layer_dirty.discard(layer_id)
         if self._selected_layer_id == layer_id:
@@ -4729,8 +4732,11 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         )
 
     def _default_hook_enabled(self) -> bool:
-        """Apply is ON whenever the selected scan has a usable hook (turning it off is the user's choice)."""
+        """Apply starts OFF; ``viewer.hook.auto_apply`` turns it on for a scan with a usable hook."""
         if not self._viewer_hook_name:
+            return False
+        hook_cfg = load_viewer_config().get("hook")
+        if not isinstance(hook_cfg, dict) or hook_cfg.get("auto_apply") is not True:
             return False
         try:
             brkapi.hook.resolve_hook(self._viewer_hook_name)

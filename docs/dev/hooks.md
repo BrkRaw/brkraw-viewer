@@ -1,8 +1,9 @@
 # Viewer Hooks
 
 Viewer hooks are discovered through the `brkraw.viewer.hook` entry point group.
-Each hook can provide a tab UI. The current host only calls `build_tab` when
-the extension is selected.
+Each hook can provide a panel UI. The current host only calls `build_tab` when
+the extension is opened from the Extensions menu; the panel is shown in its own
+window.
 
 Hooks keep modality-specific visualization in extension packages while the
 Viewer owns common display behavior. Viewer hooks can coexist with
@@ -27,8 +28,10 @@ any other return value is refused with a warning. An exception raised by
 point that fails to import is skipped with a warning. An entry point that is a
 class is instantiated without arguments; if that raises, the host logs a warning
 with the hook name and the reason, skips that hook only, and still loads the others
-and the Extensions tab. Other attributes, for example `priority`,
-are not read, and hooks are listed in the Extensions tab sorted by name.
+and the Extensions menu. Other attributes, for example `priority`,
+are not read, except `needs_data` (default true: the menu entry is disabled
+while no dataset is open), and hooks are listed in the Extensions menu sorted by
+name.
 
 ```python
 class MyHook:
@@ -135,9 +138,11 @@ app.layers_api.remove_overlay(layer_id)
 app.layers_api.remove_overlay(loaded_id)
 ```
 
-Hooks are loaded when the Extensions tab is built, and the panel is built again
-when you select it from the list or re-attach the tab. The selection is
-remembered for the session. A hook gets no call when a dataset or scan changes:
+Hooks are loaded when the main window is built and again on **Reload** in the
+Extensions menu (and after the plugin manager changes an extension). The panel is
+built each time the extension window is opened and destroyed when it is closed;
+the window size and position are remembered for the session. A hook gets no call
+when a dataset or scan changes:
 read the state when you build the panel, or follow Space through
 `register_viewer_space_listener`. There is no supported way to draw on the Viewer
 tab; the Viewer tab's **Hook** box applies the scan's *converter* hook, which is

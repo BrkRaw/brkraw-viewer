@@ -35,7 +35,7 @@ datasets you care about (in a JSONL file) and opens them from one window; the
 
 **Extensions/hooks**
 Extensions are delivered as viewer hooks discovered via the
-`brkraw.viewer.hook` entry point. Hooks add a panel to the Extensions tab without
+`brkraw.viewer.hook` entry point. Each hook opens from the Extensions menu in its own window without
 changing the Viewer host, and they coexist with converter hooks and
 CLI hooks so UI features can build on the same rule/spec system as brkraw.
 For converter hooks, the Convert tab and the Hook controls in the Viewer's top bar can render
@@ -67,6 +67,7 @@ Install the package and run:
 brkraw viewer
 ```
 
-The tabs are Viewer, Addons, Params, Convert, Extensions, and Config. Viewer
-hooks appear under the Extensions tab and are selected manually. You can also
+The tabs are Viewer, Params, Convert, Addons, and Config. Viewer hooks are listed
+in the **Extensions** menu, right of the Hook controls, and are opened manually,
+each in its own window. You can also
 pass a path and an initial scan: `brkraw viewer /path/to/study --scan 3 --reco 1`.

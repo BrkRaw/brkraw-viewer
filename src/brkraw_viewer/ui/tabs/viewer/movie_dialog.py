@@ -13,9 +13,11 @@ from tkinter import filedialog, ttk
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from brkraw_viewer.core import movie as mv
+from brkraw_viewer.ui.components.tooltip import Tooltip
 
 TICK_MS = 5
 READY_TIMEOUT_S = 30.0
+NEEDS_FULL_LOAD = "needs Full load"  # tooltip of the Axis box while Frame is left out of the list
 
 VIEW_LABELS = {"xy": "xy", "xz": "xz", "zy": "zy", "mosaic": "Mosaic", "3d": "3D"}
 
@@ -23,7 +25,9 @@ VIEW_LABELS = {"xy": "xy", "xz": "xz", "zy": "zy", "mosaic": "Mosaic", "3d": "3D
 class MovieExportDialog(tk.Toplevel):
     """``source`` offers ``axis_count(axis)``, ``axis_index(axis)``, ``goto(axis, index)``, ``ready()``,
     ``grab(view)`` (an RGB array, a callable giving one, or None) and ``probe(view)`` (native (w, h)).
-    ``axes`` lists the steppable axes (``frame``, ``x``, ``y``, ``z``); the range and fps apply to the one picked."""
+    ``axes`` lists the steppable axes (``frame``, ``x``, ``y``, ``z``); the range and fps apply to the one picked.
+    While frames are missing (preview) Frame is left out of the list (tooltip "needs Full load"); the popup never
+    starts a Full load."""
 
     def __init__(self, parent: tk.Misc, *, source: Any, views: Sequence[str], default_view: str,
                  fps: int, ask_path: Optional[Callable[[str, str], str]] = None,
@@ -68,7 +72,10 @@ class MovieExportDialog(tk.Toplevel):
         r += 1
         ttk.Label(body, text="Axis").grid(row=r, column=0, sticky="w", **pad)
         self.axis_box = ttk.Combobox(body, state="readonly", width=12, textvariable=self._axis,
-                                     values=[mv.AXIS_LABELS[a] for a in self._axes])
+                                     values=[mv.AXIS_LABELS[a] for a in self._axes],
+                                     postcommand=self._sync_axis_choices)
+        self._axis_tip = Tooltip(self.axis_box, "")
+        self._picked = first
         self.axis_box.grid(row=r, column=1, sticky="w", **pad)
         self.axis_box.bind("<<ComboboxSelected>>", lambda _e: self._axis_changed())
         r += 1
@@ -139,15 +146,26 @@ class MovieExportDialog(tk.Toplevel):
     def axis_name(self) -> str:
         return mv.normalize_axis(self._axis.get())
 
-    def _frames_missing(self) -> bool:
-        """True for the Frame axis while the scan holds frame 0 only (preview): such a movie would repeat it."""
+    def _preview(self) -> bool:
+        """True while a scan with more than one frame holds frame 0 only."""
         probe = getattr(self._src, "frames_ready", None)
-        if self.axis_name() != "frame" or not callable(probe):
+        if not callable(probe):
             return False
         try:
-            return not bool(probe())
+            return not bool(probe()) and int(self._src.axis_count("frame")) > 1
         except Exception:
             return False
+
+    def _frames_missing(self) -> bool:
+        """True for the Frame axis in preview: such a movie would repeat frame 0."""
+        return self.axis_name() == "frame" and self._preview()
+
+    def _sync_axis_choices(self) -> bool:
+        """Leave Frame out of the Axis choices in preview; returns True in preview."""
+        preview = self._preview()
+        self.axis_box.configure(values=[mv.AXIS_LABELS[a] for a in self._axes if not (preview and a == "frame")])
+        self._axis_tip.text = NEEDS_FULL_LOAD if preview else ""
+        return preview
 
     def _frames_loading(self) -> bool:
         probe = getattr(self._src, "frames_loading", None)
@@ -158,18 +176,15 @@ class MovieExportDialog(tk.Toplevel):
         except Exception:
             return False
 
-    def _request_frames(self) -> None:
-        """Ask the source to start the Full load (only on a user action, never from the poll)."""
-        ask = getattr(self._src, "request_frames", None)
-        if callable(ask):
-            try:
-                ask()
-            except Exception:
-                pass
-
     def _sync_ready(self) -> None:
-        """Save stays off for the Frame axis until every frame is loaded, and the popup says why."""
+        """Follows the load state: the Frame choice, and Save while the Frame axis is picked in preview."""
         self._ready_after = None
+        preview = self._sync_axis_choices()
+        if preview:  # poll until the Full load (started elsewhere) ends
+            try:
+                self._ready_after = self.after(300, self._sync_ready)
+            except tk.TclError:
+                self._ready_after = None
         if self._job is not None:
             return
         missing = self._frames_missing()
@@ -178,19 +193,17 @@ class MovieExportDialog(tk.Toplevel):
             if self._frames_loading():
                 self._msg.configure(text="Save needs all frames: loading all frames...")
             else:
-                self._msg.configure(text="Save needs all frames: run a Full load first (pick the Frame axis "
-                                         "again, or press Full load).")
-            try:
-                self._ready_after = self.after(300, self._sync_ready)
-            except tk.TclError:
-                self._ready_after = None
+                self._msg.configure(text="Save needs all frames: run a Full load first.")
         elif self._msg.cget("text").startswith("Save needs all frames"):
             self._msg.configure(text="")
 
     def _axis_changed(self) -> None:
-        """The range follows the picked axis: all its indices by default."""
-        if self._frames_missing() and not self._frames_loading():
-            self._request_frames()
+        """The range follows the picked axis: all its indices by default. Frame cannot be picked in preview."""
+        if self._frames_missing() and self._picked != "frame":
+            self._axis.set(mv.AXIS_LABELS[self._picked])
+            return
+        self._picked = self.axis_name()
+        self._stop_ready_poll()
         self._sync_ready()
         try:
             n = max(int(self._src.axis_count(self.axis_name())), 1)
@@ -227,7 +240,11 @@ class MovieExportDialog(tk.Toplevel):
     # ----- run -----
 
     def start(self, path: Optional[str] = None, *, step: int = 1) -> None:
-        if self._job is not None or self._frames_missing():
+        if self._job is not None:
+            return
+        if self._frames_missing():  # the scan went back to preview while the popup was open
+            self._stop_ready_poll()
+            self._sync_ready()
             return
         try:
             s = self.settings()
@@ -343,13 +360,16 @@ class MovieExportDialog(tk.Toplevel):
             self._msg.configure(text=f"Error: {err}")
         self.save_button.state(["!disabled"])
 
-    def destroy(self) -> None:
+    def _stop_ready_poll(self) -> None:
         after, self._ready_after = getattr(self, "_ready_after", None), None
         if after is not None:
             try:
                 self.after_cancel(after)
             except Exception:
                 pass
+
+    def destroy(self) -> None:
+        self._stop_ready_poll()
         super().destroy()
 
     def cancel(self) -> None:

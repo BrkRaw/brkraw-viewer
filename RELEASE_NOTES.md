@@ -12,7 +12,7 @@ Summary
 
 - The Timecourse panel is much taller and has its statistics and Export CSV beside the plot.
 - The ROI button and the ROI list read better, and drawing an ROI on a preview loads the frames by itself.
-- A movie can no longer be saved from a preview, and the Windows and macOS installers are built correctly again.
+- In a preview, the controls that need every frame are off; the hook is no longer applied until you ask; and the Windows and macOS installers are built correctly again.
 
 What you see
 
@@ -20,7 +20,15 @@ What you see
 - Plot labels: the y labels no longer overlap and are distinct; the frame axis shows whole frames.
 - The ROI button carries the word ROI and shows when it is on; the ROI list shows whole mean values.
 - Drawing an ROI on a preview loads all frames by itself and then shows the timecourse.
-- A Frame movie or Frame playback cannot start from a preview any more; 0.6.0b2 saved a movie that repeated the first frame. The dialog loads the frames first.
+- In a preview the controls that need all frames are off (tooltip "needs Full load"): the Frame slider, its entry and arrows, the frame-group sliders, Play, Stop, fps and Save movie on the Frame axis, and the Frame choice in the Save movie dialog. 0.6.0b2 saved a movie that repeated the first frame.
+- Playback and Save movie along X, Y and Z work in a preview, and Save movie never starts a Full load. A single-volume scan has nothing turned off.
+- Play and Pause react to every click.
+- The converter hook's Apply starts off for every scan you open; the new setting viewer.hook.auto_apply (Config tab, Viewer > Display, default off) restores the old behaviour.
+- A click on a scan, reco or NIfTI file highlights it at once with a busy cursor and then opens it; quick clicks open only the last one.
+- The plugin manager columns fit their content, and a cut description shows in full on hover.
+- New "Installer: Auto / pip / uv" choice in the plugin manager (setting viewer.plugins.installer, default auto), with a line saying which installer and Python are used.
+- The Layer box has a Range choice "Volume | Scan": the histogram and span come from the shown volume or from all frames of the scan; Scan needs a Full load.
+- The window also fits on Linux systems with a tall default font: no cut boxes and no hidden slider arrows.
 - The Windows and macOS installers are built with the brkraw version that the release needs; there were no installers for 0.6.0b2.
 - The Timecourse panel folds with a strip over its whole width at its top edge, like the right side panel; folded, only the strip stays. The "Timecourse" button is gone.
 - Voxel, ROI1, ROI2, ... are real tabs with the ROI colour and the close mark inside the tab; the last tab "+" adds an ROI. With many ROIs the mouse wheel over the tabs steps through them.
@@ -42,7 +50,6 @@ What you see
 - Every change of view fits the image to the width or height of its pane.
 - New "Direction labels" checkbox in the Control box (x+ x- y+ y- z+ z- in the scanner space, L R, A P, S I in subject RAS), with a small background so the crosshair does not run through a label; the choice is remembered.
 - Play and Save movie buttons beside the Frame slider, and a new Stop button right of Play: it ends the playback and goes back to the index where it began; Pause stays where it is. Another axis, a manual move of the slider or another scan end the playback where it is.
-- Save movie for a Frame movie, and Play on the Frame axis, start a Full load from a preview; press Play again afterwards.
 - The columns of the scan list and the ROI table fill their width: no empty space before the colour mark or after Mean.
 - Viewer API 1.1 for extensions: rois.selected, rois.update and ROI thickness, api.timecourse, api.loading, api.movie.export, view.layout, view.single_view, view.fit() and view.direction_labels, and the events roi_selected, load_changed and layout_changed. Test api.api_version. The Space buttons in Orientation follow a change made with api.view.space.
 

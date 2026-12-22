@@ -11,7 +11,7 @@ from brkraw_viewer.ui.components.colour_picker import ColourPicker, parse_colour
 
 
 @pytest.fixture
-def root():
+def root(gui_gate):
     try:
         r = tk.Tk()
     except tk.TclError:

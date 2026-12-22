@@ -16,7 +16,7 @@ def cfg_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def root():
+def root(gui_gate):
     try:
         r = tk.Tk()
     except tk.TclError:

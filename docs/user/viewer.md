@@ -24,7 +24,8 @@ always shown; right-click the list header to switch the optional columns **Frame
 dimensions beyond the first three (1 for a 3D shape). The columns fill the width of the list. Column widths and the chosen columns are kept in the viewer
 settings. Hover a method to see its full name. Right-click a scan or reco row and choose **Use as
 underlay** to use it as the [underlay](#underlay). The Reco column (reco ids) shows which reconstructions a scan has. A scan with one reco opens directly and has no
-arrow. Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
+arrow. A click on a scan, reco or NIfTI file row highlights it at once and shows a busy cursor, then opens it; if you click
+several rows quickly, only the last one is opened. Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
 Click a reco in the block to open it; press Esc or click another row to close the block. Right-click a reco
 in the block and choose **Use as underlay** to use it as the underlay. In a folder dataset, a scan without
 reconstructed data is listed as a grey row that cannot be opened; its tooltip is "No reconstructed data".
@@ -53,16 +54,23 @@ Opening a scan shows its **first volume** (frame 0) at once. While only that fra
 Viewer tab shows a **Preview 1/N** badge (N is the frame count) next to a **Full load** button. A scan
 with a single frame has no preview and opens as before.
 
-These features need every frame, so in a preview they show **Full load needed** (or wait) instead of
-loading by themselves: the frame slider past the first frame (it goes back to frame 0), the ROI series,
-the label plot and tSNR. Drawing an ROI on a preview is the exception: it starts the Full load by itself and the
-[ROI timecourse](#roi-timecourse) appears when the load ends. A **Frame movie** or **Frame playback** cannot start from a
-preview either (0.6.0b2 could save a movie that repeated the first frame): the Save movie dialog for a Frame movie, and **Play** on the Frame axis, start the Full load first. After such a load press **Play** again.
+In a preview, every control that needs all frames is off and its tooltip says "needs Full load":
+
+- the **Frame** slider, its entry and its arrows, and the frame-group sliders (**Dim 5**, **Dim 6**, ...);
+- on the **Frame** playback axis, **Play**, **Stop**, **fps** and **Save movie**;
+- in the **Save movie** dialog, the **Frame** choice of **Axis**.
+
+Playback and **Save movie** on the slice axes (**X**, **Y**, **Z**) work in a preview, and **Save movie** never starts a Full load.
+The ROI series, the label plot and tSNR also need every frame and show **Full load needed** (or wait). Drawing an ROI on a
+preview is the exception: it starts the Full load by itself and the [ROI timecourse](#roi-timecourse) appears when the load
+ends. A scan with a single volume has no preview, so nothing is off.
 
 The badge and the **Full load** button stand on the Frame line, to the left of the **Frame** label. The Frame slider
 gets shorter (from 160 down to 70 px) to make room; when even that is not enough, for example in a narrow window or with a
 slicepack or extra-dimension slider on the same line, the box moves to its own line below. While a load runs, a progress bar
-and **Cancel** take its place. A Full load starts by itself in three cases only: an ROI drawn on a preview (see [ROI timecourse](#roi-timecourse)), a Save movie dialog for a Frame movie, and **Play** on the Frame axis.
+and **Cancel** take its place. Among the preview controls, only drawing an ROI (see [ROI timecourse](#roi-timecourse))
+starts a Full load by itself; **Play** and **Save movie** do not. A converter hook without a preview is the other automatic
+case, described below.
 
 Press **Full load**, or right-click a scan row in the scan tree and choose **Full load** (the scan is
 opened first when it is not the shown one). A progress bar and a **Cancel** button replace the Full load
@@ -262,7 +270,8 @@ when you select another scan. PNG capture uses the current range. There is no se
   window on top of the viewer; every extension has its own window, and picking one that is already open raises its window. The viewer has no
   separate tab for extensions. See [Extensions](#extensions).
 - **Hook** (top bar, next to Study Date and Study Info): shows the name of the converter hook the rules select for the
-  scan; **Apply** is a play-icon toggle button (tooltip "Apply hook") between the name and the gear; when on, it displays the data as that hook returns it (it is on by default when the scan has a hook), and the
+  scan; **Apply** is a play-icon toggle button (tooltip "Apply hook") between the name and the gear; when on, it displays the data as that hook returns it. It starts
+  off for every scan you open; set [`viewer.hook.auto_apply`](config.md#viewer-settings) to `true` to have it on when the scan has a usable hook. The
   gear button opens a menu with **Hook options...** (edits the hook
   options; disabled when the scan has no hook) and **Install hooks...** (opens the Plugin manager on hook
   packages). This is the converter hook of the scan, not a viewer extension. The apply state and the options are
@@ -287,7 +296,8 @@ The **Control** box is the first box of the panel, above Orientation. It has thr
 
 The window opens at about 1350 px, and its minimum width is the side panel plus a minimum view width. The window never opens larger than the usable screen area
 (taskbar, menu bar and dock excluded) and is placed fully inside it; on a smaller screen the
-views shrink first, and the status bar at the bottom of the window stays visible.
+views shrink first, and the status bar at the bottom of the window stays visible. On Linux (X11) with a tall default font (for
+example DejaVu Sans 10) the panel uses a compact layout, so boxes are not cut and the slider arrows stay visible.
 
 The status line under the views shows space, hook, zoom and slicepack (the same values as the Status panel).
 Tabs can be detached into their own window and re-attached from the right-click menu on
@@ -351,6 +361,10 @@ kind (image, label or rgb) and a **Value** column.
   - **Colormap**: a drop-down of the built-in maps with a preview strip below it. For a label layer the frame shows the
     colour source instead and **Load table...** reads a colour look-up table (ITK-SNAP `.txt`, FreeSurfer ColorLUT,
     BIDS `dseg.tsv`, 3D Slicer `.ctbl`, or the viewer's `.json`); see [Label painting](#label-painting).
+  - **Volume** / **Scan** (beside the Range label): what the Range histogram and its span come from. **Volume** (the default)
+    is the shown volume; **Scan** is all frames of the scan, computed once and then kept ("computing..." shows while it runs).
+    The window you set is kept. In a preview **Scan** is off (its tooltip says "needs Full load"); it is also off for a layer
+    or underlay of which only the first volume is loaded.
   - **Range**: a histogram of the layer's values with two draggable handles, **Min** / **Max** entries, a preset
     drop-down (Auto 1-99 %, 0.5-99.5 %, Full range) and **Auto**, which keeps the automatic window. A **Min** that is not below
     **Max**, or text that is not a number, shows a message and changes nothing.
@@ -454,9 +468,10 @@ extensions (`viewer_api`) stay separate windows.
 
 The **Play**, **Stop** and **Save movie** buttons, with the fps and axis fields, live next to the Frame slider's arrows. Playback steps one axis, chosen with the axis box next to the fps field:
 **Frame** (default), **X**, **Y** or **Z**. It runs at the chosen fps (1 to 60, default 10), wraps at the end of the range, and does
-nothing while the chosen axis has only one value.
+nothing while the chosen axis has only one value. In a [preview](#preview-and-full-load), **Play**, **Stop**, **fps** and
+**Save movie** are off on the **Frame** axis (tooltip "needs Full load"); pick X, Y or Z, or run a Full load.
 
-**Play** turns into **Pause** while it runs; Pause stops where the slider is and Play goes on from there. **Stop** (right of Play) ends the playback and goes back to the index where it began. Picking another axis, moving the played slider by hand or opening another scan ends the playback where it is.
+**Play** turns into **Pause** while it runs; both react to every click. Pause stops where the slider is and Play goes on from there. **Stop** (right of Play) ends the playback and goes back to the index where it began. Picking another axis, moving the played slider by hand or opening another scan ends the playback where it is.
 
 The save button opens the **Save movie** dialog with these fields:
 
@@ -474,7 +489,8 @@ The save button opens the **Save movie** dialog with these fields:
 
 *Figure: the Save movie dialog.*
 
-In a preview (only frame 0 held) neither playback nor the dialog starts a Frame movie: both start a Full load first, and **Play** is pressed again when it has ended.
+In a preview (only frame 0 held) the dialog leaves **Frame** out of the **Axis** list (tooltip "needs Full load"), and movies on
+X, Y and Z can be saved. **Save movie** never starts a Full load: press **Full load** first for a Frame movie.
 
 ## Extensions
 

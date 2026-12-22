@@ -22,13 +22,14 @@ class CollapsibleSection(ttk.LabelFrame):
         *,
         expanded: bool = True,
         on_toggle: Optional[Callable[[bool], None]] = None,
+        dense: bool = False,
     ) -> None:
-        super().__init__(parent, text="", padding=2)  # a bordered card: header and body inside
+        super().__init__(parent, text="", padding=(2, 0) if dense else 2)  # a bordered card: header and body inside
         self._title = str(title)
         self._expanded = bool(expanded)
         self._on_toggle = on_toggle
         self.columnconfigure(0, weight=1)
-        self.header = ttk.Label(self, text="", cursor="hand2", padding=(2, 2))
+        self.header = ttk.Label(self, text="", cursor="hand2", padding=(2, 0) if dense else (2, 2))
         self.header.grid(row=0, column=0, sticky="ew")
         self.header.bind("<Button-1>", lambda _e: self.toggle())
         self.body = ttk.Frame(self)

@@ -20,7 +20,7 @@ from typing import Callable, Optional
 from brkraw_viewer.ui.components import colour_picker
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row, icon_toggle
-from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, empty_hint_style, two_columns
+from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, compact, empty_hint_style, two_columns
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 
 MODES = ("crosshair", "selection")
@@ -33,6 +33,9 @@ TOOLS = ("crosshair",) + ROI_TOOLS + PAINT_TOOLS
 class RoiToolBox(ttk.Frame):
     def __init__(self, parent: tk.Misc, *, callbacks, segment: Optional[SegmentToolBox] = None) -> None:
         super().__init__(parent, padding=FRAME_PAD)  # the section card carries the title and the border
+        dense = compact(self)
+        if dense:
+            self.configure(padding=(FRAME_PAD[0], 2))
         self._callbacks = callbacks
         self._listener: Optional[Callable[[], None]] = None
         self._roi_entries: list[tuple] = []
@@ -54,7 +57,7 @@ class RoiToolBox(ttk.Frame):
         tool_row.columnconfigure(2, weight=1)
         self.tool_buttons: dict[str, ttk.Radiobutton] = {}
         btn = icon_toggle(tool_row, "square", "ROI", variable=self.tool_var, value="square", command=self._on_roi_button)
-        btn.configure(compound="left", width=6, style=_pressed_toggle_style(self))  # the word ROI beside the icon
+        btn.configure(compound="left", width=0 if dense else 6, style=_pressed_toggle_style(self))  # the word ROI beside the icon
         btn.grid(row=0, column=0, sticky="ns")
         self.tool_buttons["square"] = btn
         # "crosshair" is the state with no tool pressed; its radio is never shown (the ROI toggle ends the tool)
@@ -63,6 +66,8 @@ class RoiToolBox(ttk.Frame):
             **self.tool_buttons,
         }
         self.add_button = ttk.Button(tool_row, text="+ Add ROI", command=self._on_add)
+        if dense:
+            self.add_button.configure(width=0)  # only as wide as its text
         self.add_button.grid(row=0, column=1, sticky="ns", padx=(COL_GAP // 2, 0))
         self.delete_button = icon_button(tool_row, "delete", "Delete ROI", self._on_delete, state="disabled")
         self.delete_button.grid(row=0, column=3, sticky="ns", padx=(COL_GAP, 0))
@@ -79,7 +84,7 @@ class RoiToolBox(ttk.Frame):
 
         # ROI list: one row per ROI (colour swatch, id, shape, n voxels); a click makes it active.
         self.roi_frame = ttk.Frame(self)
-        self.roi_frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        self.roi_frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(1 if dense else ROW_GAP, 0))
         self.roi_frame.columnconfigure(0, weight=1)
         rows = ttk.Frame(self.roi_frame)
         rows.grid(row=0, column=0, sticky="ew")

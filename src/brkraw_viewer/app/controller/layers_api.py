@@ -75,6 +75,7 @@ class LayersAPI:
         _main_thread()
         if not fields:
             self._ctl._layer_label_colors.pop(layer_id, None)
+            self._ctl._forget_scan_histogram(layer_id)
             for key in [k for k in self._ctl._layer_windows if k[0] == layer_id]:
                 self._ctl._layer_windows.pop(key, None)
         # one call: the stack checks every field (style, name, visibility, frames...) before it applies any,

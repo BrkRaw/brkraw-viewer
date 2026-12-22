@@ -383,7 +383,7 @@ def test_mosaic_tiles_stay_uniform_when_the_container_resizes(gui):
             assert len(set(_sizes(right))) == 1
 
 
-def test_mosaic_refit_rerenders_all_tiles_when_only_the_smallest_canvas_changes():
+def test_mosaic_refit_rerenders_all_tiles_when_only_the_smallest_canvas_changes(gui_gate):
     import types
     root = tk.Tk()
     try:

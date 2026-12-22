@@ -27,7 +27,7 @@ from brkraw_viewer.ui.components.popup import place_popup
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.ui import icons
 from brkraw_viewer.ui.components.tooltip import Tooltip
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, compact
 
 CMAPS = ALL_CMAPS
 _BOX = 13
@@ -93,6 +93,7 @@ def _make_disabled_box_image(master: tk.Misc) -> tk.PhotoImage:
     return img
 
 
+_SCOPE_SCAN_TIP = "Range and histogram of every volume of the scan"
 _BASE_TIP = "Base image: always shown"
 
 
@@ -110,7 +111,9 @@ class LayersBox(ttk.LabelFrame):
         self, parent: tk.Misc, *, callbacks, on_changed: Optional[Callable[[], None]] = None,
         style_parent: Optional[tk.Misc] = None,
     ) -> None:
-        super().__init__(parent, text="Layers", padding=FRAME_PAD)
+        dense = compact(parent)
+        super().__init__(parent, text="Layers", padding=(FRAME_PAD[0], 1) if dense else FRAME_PAD)
+        gap = 1 if dense else 3  # between the rows of the style controls
         self._callbacks = callbacks
         self._on_changed = on_changed
         self._rows: list[dict] = []
@@ -188,7 +191,7 @@ class LayersBox(ttk.LabelFrame):
         style_parent.columnconfigure(0, weight=1)
         # Underlay row: its Source (a scan of the study or none) sits above the style controls.
         self.source_frame = ttk.Frame(style_parent)
-        self.source_frame.grid(row=0, column=0, sticky="ew", pady=(0, 3))
+        self.source_frame.grid(row=0, column=0, sticky="ew", pady=(0, gap))
         self.source_frame.columnconfigure(1, weight=1)
         ttk.Label(self.source_frame, text="Source").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.underlay_var = tk.StringVar(master=self, value="none")
@@ -218,24 +221,37 @@ class LayersBox(ttk.LabelFrame):
         self.lut_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
         self.lut_button.grid_remove()
         self.cmap_preview = tk.Canvas(style, width=1, height=10, highlightthickness=0, background="#f4f4f4")
-        self.cmap_preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self.cmap_preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         self._preview_img: Optional[tk.PhotoImage] = None
         self._preview_big: Optional[tk.PhotoImage] = None
         self.cmap_preview.bind("<Configure>", lambda e: self._rescale_preview(int(e.width)))
         self._preview_name: Optional[str] = None
 
         self.range_frame = ttk.Frame(style)
-        self.range_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self.range_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         self.range_frame.columnconfigure(0, weight=1)
         ttk.Label(self.range_frame, text="Range").grid(row=0, column=0, sticky="w")
-        self.histogram = HistogramRange(self.range_frame, on_change=self._on_hist_change)
+        # Span and histogram of the shown volume or of the whole scan (per layer).
+        scope_row = ttk.Frame(self.range_frame)
+        scope_row.grid(row=0, column=1, sticky="e")
+        self.scope_var = tk.StringVar(master=self, value="volume")
+        scope_pad = {"padding": 0} if dense else {}  # about as tall as the Range label
+        self.scope_volume = ttk.Radiobutton(scope_row, text="Volume", value="volume", variable=self.scope_var,
+                                            command=self._on_scope, state="disabled", **scope_pad)
+        self.scope_volume.pack(side=tk.LEFT)
+        self.scope_scan = ttk.Radiobutton(scope_row, text="Scan", value="scan", variable=self.scope_var,
+                                          command=self._on_scope, state="disabled", **scope_pad)
+        self.scope_scan.pack(side=tk.LEFT, padx=(6, 0))
+        Tooltip(self.scope_volume, "Range and histogram of the shown volume")
+        self.scope_tip = Tooltip(self.scope_scan, _SCOPE_SCAN_TIP)
+        self.histogram = HistogramRange(self.range_frame, on_change=self._on_hist_change, height=44 if dense else 56)
         self.histogram.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.min_var = tk.StringVar(master=self, value="")
         self.max_var = tk.StringVar(master=self, value="")
         range_row = ttk.Frame(self.range_frame)
-        range_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        range_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         preset_row = ttk.Frame(self.range_frame)
-        preset_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        preset_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         ttk.Label(range_row, text="Min").pack(side=tk.LEFT, padx=(0, 4))
         self.min_entry = ttk.Entry(range_row, textvariable=self.min_var, width=4, state="disabled")
         self.min_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -260,7 +276,7 @@ class LayersBox(ttk.LabelFrame):
             row=3, column=0, columnspan=2, sticky="w"
         )
         self._typed: tuple = ("", "")
-        self._hist_key: Optional[int] = None
+        self._hist_key: Optional[tuple] = None
 
         # Opacity curve of the Composite 3D mode: under the Range histogram, only for that mode.
         self.curve_frame = ttk.Frame(self.range_frame)
@@ -279,7 +295,7 @@ class LayersBox(ttk.LabelFrame):
 
         # Opacity of the selected non-base layer (any kind), in the same Control section.
         opacity = ttk.Frame(style_parent)
-        opacity.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+        opacity.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
         opacity.columnconfigure(1, weight=1)
         self.opacity_title = ttk.Label(opacity, text="Opacity")
         self.opacity_title.grid(row=0, column=0, sticky="w", padx=(0, 4))
@@ -308,7 +324,7 @@ class LayersBox(ttk.LabelFrame):
 
         # One row under Opacity: how the selected layer is drawn in the 3D pane.
         self.row3d = ttk.Frame(style_parent)
-        self.row3d.grid(row=3, column=0, sticky="ew", pady=(3, 0))
+        self.row3d.grid(row=3, column=0, sticky="ew", pady=(gap, 0))
         self.row3d.columnconfigure(1, weight=1)
         ttk.Label(self.row3d, text="3D").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.mode3d_var = tk.StringVar(master=self, value=r3d.OFF)
@@ -710,6 +726,7 @@ class LayersBox(ttk.LabelFrame):
             self.histogram.set_enabled(False)
             self.histogram.set_data(None, 0.0, 1.0)
             self._hist_key = None
+            self._sync_scope(None)
             self.cmap_source_label.grid_remove()
             self.lut_button.grid_remove()
             self.range_frame.grid()
@@ -739,6 +756,7 @@ class LayersBox(ttk.LabelFrame):
         self.preset_combo.configure(state="readonly")
         self.auto_button.configure(state="normal")
         self.histogram.set_enabled(True)
+        self._sync_scope(info)
         used = info.get("used")
         key = (row["id"], info["cmap"], info["window"], used)
         if key != self._synced:  # do not overwrite what the user is typing on unrelated redraws
@@ -754,9 +772,31 @@ class LayersBox(ttk.LabelFrame):
             if used is not None:
                 self.histogram.set_window(used[0], used[1])
         if not label:
-            self._refresh_histogram(row["id"], used, info.get("range"))
+            self._refresh_histogram(row["id"], used, info.get("range"), bool(info.get("computing")))
 
-    def _refresh_histogram(self, row_id: str, used, span) -> None:
+    def _sync_scope(self, info: Optional[dict]) -> None:
+        usable = callable(getattr(self._callbacks, "on_viewer_style_scope", None))
+        info = info or {}
+        available = usable and bool(info.get("scope_available"))
+        note = str(info.get("scope_note") or "")
+        self.scope_var.set(str(info.get("scope") or "volume"))
+        # Volume stays usable where only Scan is not (a note says why); neither without an image
+        self.scope_volume.configure(state="normal" if available or (usable and note) else "disabled")
+        self.scope_scan.configure(state="normal" if available else "disabled")
+        self.scope_tip.text = f"{_SCOPE_SCAN_TIP} ({note})" if note else _SCOPE_SCAN_TIP
+
+    def _on_scope(self) -> None:
+        row = self._row(self._selected)
+        if row is None:
+            return
+        try:
+            self._call("on_viewer_style_scope", row["id"], self.scope_var.get())
+        except ValueError as exc:
+            self.error_var.set(str(exc))
+            return
+        self._after_change()
+
+    def _refresh_histogram(self, row_id: str, used, span, computing: bool = False) -> None:
         getter = getattr(self._callbacks, "viewer_style_histogram", None)
         data = None
         if callable(getter):
@@ -766,13 +806,16 @@ class LayersBox(ttk.LabelFrame):
                 data = None
         if data is None:
             self.histogram.set_data(None, *(span if span is not None else (0.0, 1.0)))
+            if computing:
+                self.histogram.set_message("computing...")
             self._hist_key = None
-        elif self._hist_key != id(data):
-            self._hist_key = id(data)
+        else:
             lo, hi = data["lo"], data["hi"]
             if span is not None:
                 lo, hi = min(lo, span[0]), max(hi, span[1])
-            self.histogram.set_data(data["counts"], lo, hi)
+            if self._hist_key != (id(data), lo, hi):
+                self._hist_key = (id(data), lo, hi)
+                self.histogram.set_data(data["counts"], lo, hi)
         if used is not None:
             self.histogram.set_window(used[0], used[1])
 

@@ -475,6 +475,7 @@ class MainWindow(ttk.Frame):
                 get_prefs=getattr(cb, "nifti_list_prefs", None),
                 on_prefs_change=getattr(cb, "on_nifti_list_prefs_change", None),
             )
+            self.sidebar.cancel_pending_open()
             self.sidebar.grid_remove()
             self.nifti_nav.grid(row=0, column=0, sticky="nsew", in_=self._left)
         self.nifti_nav.set_tree(tree, select)

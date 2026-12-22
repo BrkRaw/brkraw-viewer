@@ -255,7 +255,7 @@ def test_convert_shows_the_viewer_hook_enabled_state(controller):
         set_viewer_hook_state=lambda *a, **k: None,
         set_status=lambda *a, **k: None,
     )
-    controller._viewer_hook_enabled = True  # default: on when the scan has a hook
+    controller._viewer_hook_enabled = True  # the user turned Apply on
     controller.on_convert_hook_options_apply("sordino", {"ignore_samples": 4})
     assert shown[-1] == ("sordino", True, {"ignore_samples": 4})  # one flag for both tabs
     controller._viewer_hook_enabled = False  # the user's explicit choice

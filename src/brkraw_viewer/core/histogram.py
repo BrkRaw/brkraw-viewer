@@ -35,3 +35,51 @@ def log_histogram(
         hi = lo + 1.0
     counts, _ = np.histogram(finite, bins=int(bins), range=(lo, hi))
     return np.log10(1.0 + counts.astype(np.float64)), (lo, hi)
+
+
+#: Voxels one step of :class:`ScanHistogram` reads at least (whole volumes; the window stays responsive between steps).
+STEP_VOXELS = 4_000_000
+
+
+class ScanHistogram:
+    """Span and histogram over every volume of a scan, computed in steps.
+
+    ``get(i)`` returns volume ``i`` of ``count``. The span is the exact min and max over every finite value of
+    every volume (complex values: magnitude); the counts come from a strided subsample of each volume, at most
+    about ``max_samples`` values together.
+    """
+
+    def __init__(self, count: int, get, *, bins: int = BINS, max_samples: int = MAX_HISTOGRAM_SAMPLES) -> None:
+        self.count = max(int(count), 0)
+        self._get = get
+        self._bins = int(bins)
+        self._quota = max(1, -(-int(max_samples) // max(self.count, 1)))
+        self._next = 0
+        self._lo, self._hi = np.inf, -np.inf
+        self._samples: list = []
+
+    def step(self, max_voxels: int = STEP_VOXELS) -> bool:
+        """Read further volumes until ``max_voxels`` values were seen; True when all volumes are done."""
+        seen = 0
+        while self._next < self.count and seen < max_voxels:
+            vol = np.asarray(self._get(self._next))
+            if np.iscomplexobj(vol):
+                vol = np.abs(vol)
+            finite = vol[np.isfinite(vol)]
+            if finite.size:
+                self._lo = min(self._lo, float(finite.min()))
+                self._hi = max(self._hi, float(finite.max()))
+            sample = window_sample(vol, self._quota)
+            self._samples.append(sample[np.isfinite(sample)])
+            seen += int(vol.size)
+            self._next += 1
+        return self._next >= self.count
+
+    def result(self) -> dict:
+        """``{"counts", "lo", "hi"}`` like :func:`log_histogram` (no finite value: zero counts over (0, 1))."""
+        lo, hi = (self._lo, self._hi) if self._lo <= self._hi else (0.0, 1.0)
+        if not hi > lo:
+            hi = lo + 1.0
+        sample = np.concatenate(self._samples) if self._samples else np.empty(0)
+        counts, _ = np.histogram(sample, bins=self._bins, range=(lo, hi))
+        return {"counts": np.log10(1.0 + counts.astype(np.float64)), "lo": lo, "hi": hi}

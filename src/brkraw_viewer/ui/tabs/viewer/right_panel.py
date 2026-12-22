@@ -11,6 +11,7 @@ from brkraw_viewer.ui import icons
 from brkraw_viewer.core.roi import RoiDrag, plane_axis
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
+from brkraw_viewer.ui.tabs.viewer.layout import compact
 from brkraw_viewer.ui.tabs.viewer.movie_dialog import MovieExportDialog
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, make_icon
 from brkraw_viewer.ui.tabs.viewer.playback import DEFAULT_FPS, FramePlayer, clamp_fps
@@ -25,6 +26,7 @@ FRAME_SLIDER_FULL = 160
 FRAME_SLIDER_MIN = 70
 LOAD_BOX_PAD = 8
 LOAD_LINE_GAP = 10
+NEEDS_FULL_LOAD = "needs Full load"  # tooltip of a control that is off in preview
 
 
 class ViewerRightPanel(ttk.Frame):
@@ -34,10 +36,15 @@ class ViewerRightPanel(ttk.Frame):
         self._resize_job: Optional[str] = None
         self._stepped: dict = {}  # axis -> the index playback or an export set (an echo of it is not a manual edit)
         self._arrows: list = []  # (scale, var, left, right) of every slider row
+        self._row_parts: dict = {}  # scale -> (entry, tooltips) of a slider row below the viewports
+        self._gated: set = set()  # scales that are off until a Full load
         self._last_click_plane: Optional[str] = None
         self._movie_dialog: Optional[MovieExportDialog] = None
         self._axis_counts = {"x": 1, "y": 1, "z": 1}
         self._value_var = tk.StringVar(master=self, value="[ - ]")
+        self._dense = compact(self)  # large fonts: narrower slider rows and bottom bar
+        entry_chars = 4 if self._dense else 5  # of the slice, frame and slicepack entries
+        tight = 2 if self._dense else 4  # the gap after a slider row's label and entry
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
@@ -52,7 +59,7 @@ class ViewerRightPanel(ttk.Frame):
         self._axis_labels: dict = {}
 
         def _axis_box(parent: tk.Misc, axis: str, var: tk.IntVar, on_change, column: int):
-            pad_x = (0, 6) if column < 2 else (0, 0)
+            pad_x = (0, 4 if self._dense else 6) if column < 2 else (0, 0)
             box = ttk.Frame(parent)
             box.grid(row=0, column=column, sticky="new", padx=pad_x)
             box.columnconfigure(0, weight=1)
@@ -63,7 +70,7 @@ class ViewerRightPanel(ttk.Frame):
             # narrows the scale and never the arrows
             row.columnconfigure(3, weight=1)
             lbl = ttk.Label(row, text=axis)
-            lbl.grid(row=0, column=0, padx=(0, 4))
+            lbl.grid(row=0, column=0, padx=(0, tight))
             self._axis_boxes[axis.lower()] = box
             self._axis_labels[axis.lower()] = lbl
 
@@ -74,8 +81,8 @@ class ViewerRightPanel(ttk.Frame):
                 except Exception:
                     pass
 
-            entry = ttk.Entry(row, textvariable=var, width=5)
-            entry.grid(row=0, column=1, padx=(0, 4))
+            entry = ttk.Entry(row, textvariable=var, width=entry_chars)
+            entry.grid(row=0, column=1, padx=(0, tight))
             entry.bind("<Return>", _on_entry)
             entry.bind("<FocusOut>", _on_entry)
 
@@ -265,6 +272,10 @@ class ViewerRightPanel(ttk.Frame):
             load_box, text="Cancel", command=lambda: self._call(callbacks, "on_viewer_full_load_cancel")
         )
         self._load_notice = ttk.Label(bottom_bar, text="")
+        if self._dense:
+            self._load_badge.configure(font="TkSmallCaptionFont")
+            for button in (self._full_button, self._cancel_button):
+                button.configure(width=0, style="FrameRow.TButton")  # only as wide as its text
         self._bottom_bar = bottom_bar
         self._load_box = load_box
         self._load_wrapped = False
@@ -277,8 +288,6 @@ class ViewerRightPanel(ttk.Frame):
         self._returns = []
         bottom_bar.bind("<Configure>", lambda _e: self._schedule_place_load_box(), add="+")
         frame_inner.bind("<Configure>", lambda _e: self._schedule_place_load_box(), add="+")
-        self.set_load_state({"mode": "none"})
-
         self._win_drag: Optional[dict] = None  # the canvas window drag (the Window bar is gone, spec G)
 
         self._slicepack_box = slicepack_box
@@ -289,6 +298,8 @@ class ViewerRightPanel(ttk.Frame):
 
         self._last_indices: Optional[tuple[int, int, int]] = None
         self._suspend_callbacks = False
+        # last: the gate it runs reads the counts and rows set above
+        self.set_load_state({"mode": "none"})
 
     # ----- window / level of the base image -----
 
@@ -324,7 +335,8 @@ class ViewerRightPanel(ttk.Frame):
 
     def _create_slider_row(self, parent: tk.Misc, label: str, var: tk.IntVar, command, length: int = 140) -> tuple[ttk.Frame, tk.Scale]:
         row = ttk.Frame(parent)
-        ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 4))
+        tight = 2 if self._dense else 4
+        ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, tight))
         
         def _on_entry(_event):
             try:
@@ -333,8 +345,8 @@ class ViewerRightPanel(ttk.Frame):
             except Exception:
                 pass
 
-        entry = ttk.Entry(row, textvariable=var, width=5)
-        entry.pack(side=tk.LEFT, padx=(0, 4))
+        entry = ttk.Entry(row, textvariable=var, width=4 if self._dense else 5)
+        entry.pack(side=tk.LEFT, padx=(0, tight))
         entry.bind("<Return>", _on_entry)
         entry.bind("<FocusOut>", _on_entry)
 
@@ -354,6 +366,7 @@ class ViewerRightPanel(ttk.Frame):
         right = self._arrow_button(row, ">")
         right.pack(side=tk.LEFT)
         self._register_arrows(scale, var, command, left, right)
+        self._row_parts[scale] = (entry, [Tooltip(w, "") for w in (entry, left, scale, right)])
         return row, scale
 
     # ----- slider arrows -----
@@ -363,7 +376,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _arrow_button(self, parent: tk.Misc, text: str) -> tk.Button:
         """A small step button; holding it repeats (own timer, see ``_bind_hold_repeat``)."""
-        return tk.Button(parent, text=text, width=1, padx=2, pady=0, takefocus=0)
+        return tk.Button(parent, text=text, width=1, padx=1 if self._dense else 2, pady=0, takefocus=0)
 
     def _register_arrows(self, scale, var, command, left, right) -> None:
         self._bind_hold_repeat(left, lambda: self._step_slider(scale, var, command, -1))
@@ -455,7 +468,7 @@ class ViewerRightPanel(ttk.Frame):
         for scale, var, left, right in self._arrows:
             try:
                 lo, hi = self._slider_range(scale)
-                state = tk.NORMAL if hi > lo else tk.DISABLED
+                state = tk.NORMAL if hi > lo and scale not in self._gated else tk.DISABLED
                 left.configure(state=state)
                 right.configure(state=state)
                 alive.append((scale, var, left, right))
@@ -475,21 +488,23 @@ class ViewerRightPanel(ttk.Frame):
         self._fps_var = tk.IntVar(master=self, value=fps)
         self._play_axis_var = tk.StringVar(master=self, value=mv.AXIS_LABELS[mv.DEFAULT_AXIS])
         box = ttk.Frame(parent)
-        box.pack(side=tk.LEFT, padx=(8, 0))
+        gap = 2 if self._dense else 4
+        box.pack(side=tk.LEFT, padx=(2 * gap, 0))
         self._play_box = box
         self.play_button = icon_button(box, "play", "Play", self._toggle_play)
-        self.play_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.play_button.pack(side=tk.LEFT, padx=(0, gap))
         self.stop_button = icon_button(box, "stop", "Stop", self._stop_play)
-        self.stop_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.stop_button.pack(side=tk.LEFT, padx=(0, gap))
         ttk.Label(box, text="fps").pack(side=tk.LEFT, padx=(0, 2))
-        self.fps_spin = ttk.Spinbox(box, from_=1, to=60, width=3, textvariable=self._fps_var,
+        self.fps_spin = ttk.Spinbox(box, from_=1, to=60, width=2 if self._dense else 3, textvariable=self._fps_var,
                                     command=self._on_fps_edit)
-        self.fps_spin.pack(side=tk.LEFT, padx=(0, 4))
+        self.fps_spin.pack(side=tk.LEFT, padx=(0, gap))
         self.fps_spin.bind("<Return>", lambda _e: self._on_fps_edit())
         self.fps_spin.bind("<FocusOut>", lambda _e: self._on_fps_edit())
-        self.axis_combo = ttk.Combobox(box, state="readonly", width=6, textvariable=self._play_axis_var,
+        self._fps_tip = Tooltip(self.fps_spin, "")  # says why the box is off in preview
+        self.axis_combo = ttk.Combobox(box, state="readonly", width=5 if self._dense else 6, textvariable=self._play_axis_var,
                                        values=[mv.AXIS_LABELS[a] for a in mv.AXES])
-        self.axis_combo.pack(side=tk.LEFT, padx=(0, 4))
+        self.axis_combo.pack(side=tk.LEFT, padx=(0, gap))
         self.axis_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_play_axis_pick())
         self.save_movie_button = icon_button(box, "movie", "Save movie...", self.open_movie_dialog)
         self.save_movie_button.pack(side=tk.LEFT)
@@ -538,8 +553,32 @@ class ViewerRightPanel(ttk.Frame):
         return int(var.get())
 
     def _sync_playback_enabled(self) -> None:
-        if hasattr(self, "_player"):
-            self._set_playback_enabled(self.axis_count(self.play_axis()) > 1)
+        if not hasattr(self, "_player"):
+            return
+        needs_load = self.play_axis() == "frame" and self.axis_count("frame") > 1 and not self.frames_ready()
+        self._set_playback_enabled(self.axis_count(self.play_axis()) > 1 and not needs_load)
+        for btn, tip in ((self.play_button, "Play"), (self.stop_button, "Stop"),
+                         (self.save_movie_button, "Save movie...")):
+            if btn is self.play_button and self._player.playing:
+                continue  # its tooltip says Pause
+            btn.tooltip.text = NEEDS_FULL_LOAD if needs_load else tip  # type: ignore[attr-defined]
+        self._fps_tip.text = NEEDS_FULL_LOAD if needs_load else ""
+
+    def _sync_load_gate(self) -> None:
+        """In preview the controls that need every frame are off (Frame and frame group sliders, and, on the
+        Frame axis, Play, Stop, fps and Save movie); the end of the Full load enables them."""
+        self._gated = set() if self.frames_ready() else {self._frame_scale, *self._extra_dim_scales}
+        for scale, (entry, tips) in list(self._row_parts.items()):
+            if not scale.winfo_exists():
+                del self._row_parts[scale]
+                continue
+            off = scale in self._gated
+            entry.state(["disabled"] if off else ["!disabled"])
+            scale.configure(state=tk.DISABLED if off else tk.NORMAL)
+            for tip in tips:
+                tip.text = NEEDS_FULL_LOAD if off else ""
+        self._refresh_arrows()
+        self._sync_playback_enabled()
 
     def _pause_if_playing(self, axis: str) -> None:
         player = getattr(self, "_player", None)
@@ -582,18 +621,13 @@ class ViewerRightPanel(ttk.Frame):
         except Exception:
             return False
 
-    def request_frames(self) -> None:
-        self._request_frames()
-
-    def _request_frames(self) -> None:
-        handler = getattr(self._callbacks, "viewer_request_frames", None)
-        if callable(handler):
-            handler()
-
     def _toggle_play(self) -> None:
         if not self._player.playing and self.play_axis() == "frame" and not self.frames_ready():
-            self._request_frames()  # the frames come first; press Play again when they are loaded
-            return
+            return  # preview: only frame 0 is there (the button is off; Play starts no Full load)
+        if not self._player.playing:
+            # A tk.Scale calls its command later, from its redraw. One still pending from an index the
+            # controller set must run now: after the start it counts as a manual edit and stops playback.
+            self.update_idletasks()
         self._player.toggle()
 
     def _stop_play(self) -> None:
@@ -745,11 +779,9 @@ class ViewerRightPanel(ttk.Frame):
 
     def open_movie_dialog(self) -> Optional[MovieExportDialog]:
         axis = self.play_axis()
-        if self.axis_count(axis) <= 1:
-            return None
+        if self.axis_count(axis) <= 1 or (axis == "frame" and not self.frames_ready()):
+            return None  # a Frame movie from a preview would repeat frame 0; this starts no Full load
         self._player.pause()
-        if axis == "frame" and not self.frames_ready():
-            self._request_frames()
         if self._movie_dialog is not None:
             try:
                 if self._movie_dialog.winfo_exists():
@@ -1206,6 +1238,10 @@ class ViewerRightPanel(ttk.Frame):
             else:
                 box.grid_remove()
         single = self._layout.layout == "single"
+        if self._dense:  # large fonts: a third of the row is too narrow for the one slider of the single layout
+            for column, axis in enumerate(("y", "z", "x")):
+                if axis in shown:
+                    self._axis_boxes[axis].grid_configure(column=0 if single else column, columnspan=3 if single else 1)
         if single:
             self._picker.grid()
         else:
@@ -1462,7 +1498,7 @@ class ViewerRightPanel(ttk.Frame):
         inside = box.winfo_manager() == "pack"
         scale = self._frame_scale
         current = int(scale.cget("length"))
-        box_need = self._leaf_need(box) + LOAD_BOX_PAD
+        box_need = self._leaf_need(box) + (LOAD_BOX_PAD // 2 if self._dense else LOAD_BOX_PAD)
         inner = self._frame_line_need()
         extra = self._leaf_need(self._extra_frame_ref) if self._extra_frame_ref.winfo_manager() else 0
         pack = self._leaf_need(self._slicepack_ref) if self._slicepack_ref.winfo_manager() else 0
@@ -1515,7 +1551,7 @@ class ViewerRightPanel(ttk.Frame):
             if not inside:
                 box.grid_forget()
                 ref = self._frame_row if self._frame_row.winfo_manager() == "pack" else self._play_box
-                box.pack(side=tk.LEFT, padx=(0, 8), before=ref)
+                box.pack(side=tk.LEFT, padx=(0, 4 if self._dense else 8), before=ref)
             self._load_wrapped = False
 
     def set_load_state(self, state: dict) -> None:
@@ -1528,7 +1564,7 @@ class ViewerRightPanel(ttk.Frame):
             self._full_progress.stop()
         if mode == "preview" and frames > 1:
             self._load_badge.configure(text=f"Preview 1/{frames}")
-            self._load_badge.pack(side=tk.LEFT, padx=(0, 8))
+            self._load_badge.pack(side=tk.LEFT, padx=(0, 4 if self._dense else 8))
             self._full_button.pack(side=tk.LEFT)
         elif mode == "loading":
             self._load_badge.configure(text="")
@@ -1549,6 +1585,7 @@ class ViewerRightPanel(ttk.Frame):
         else:
             self._load_notice.grid_forget()
         self._load_mode = mode
+        self._sync_load_gate()
         self._place_load_box()
         self._schedule_place_load_box()
 
@@ -1566,8 +1603,7 @@ class ViewerRightPanel(ttk.Frame):
         else:
             self._frame_row.pack(side=tk.LEFT, before=self._play_box)
         self._frame_box.grid()
-        self._refresh_arrows()
-        self._sync_playback_enabled()
+        self._sync_load_gate()
         if self._slicepacks_count <= 1:
             self._slicepack_box.grid_remove()
         else:
@@ -1613,7 +1649,7 @@ class ViewerRightPanel(ttk.Frame):
                 self._extra_dim_vars[idx].set(int(indices[idx]))
         self._extra_frame.grid()
         self._place_load_box()
-        self._refresh_arrows()
+        self._sync_load_gate()
         self._update_bottom_visibility()
 
     def _extra_label(self, index: int) -> str:
@@ -1880,9 +1916,6 @@ class _MovieSource:
 
     def frames_loading(self) -> bool:
         return self._p.frames_loading()
-
-    def request_frames(self) -> None:
-        self._p.request_frames()
 
     def goto(self, axis: str, index: int) -> None:
         self._p._goto_axis(axis, index)

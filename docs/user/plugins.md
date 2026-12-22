@@ -10,8 +10,10 @@ Open the **Extensions** menu (top bar, right of the Hook controls) and choose th
 
 - Install a catalog plugin, update an installed one, or remove it.
 - Install by name: type a package name (for example `brkraw-dti`) to install a plugin that is not in the catalog.
-- The installer is uv when available, otherwise pip, and it acts on the running environment. The exact command is shown before it runs.
-- In the Windows and macOS installer builds the window uses the uv bundled with the installer. The viewer finds it through the `BRKRAW_UV` environment variable (set it to the path of uv if uv is installed elsewhere). When neither uv nor pip is available, the window says so and tells you what to do instead of failing silently.
+- **Installer: Auto / pip / uv** chooses the tool; the choice is saved as `viewer.plugins.installer` (default `auto`), and the line beside it says which installer and which Python are used. **Auto** takes uv for an environment made by uv (its `pyvenv.cfg` has a `uv` key, as in the environments the BrkRaw installers make) or without pip, else pip.
+- The installer acts on the running environment. The exact command is shown before it runs.
+- In the Windows and macOS installer builds the window can use the uv bundled with the installer. The viewer also looks for uv through the `BRKRAW_UV` environment variable (set it to the path of uv if uv is installed elsewhere), on the `PATH` and in the usual install places. When the chosen installer is not available, the window says so and tells you what to do instead of failing silently.
+- The columns of both lists fit their content; a description that is cut shows in full when you hover over it.
 - After an install, the list in the Extensions menu refreshes by itself, so a newly installed extension can be chosen at once. Updating or removing an extension that is already loaded needs a restart of the viewer; the window says so.
 
 ## niseg

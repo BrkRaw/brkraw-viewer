@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from brkraw_viewer.core.niftiinfo import TreeNode
 
+from .deferred_open import DeferredOpen
 from .sidebar import Sidebar
 from .status_panel import StatusPanel
 
@@ -84,6 +85,7 @@ class NiftiNavigator(ttk.Frame):
             self.tree.heading(key, text=title, anchor=anchor)
             self.tree.column(key, width=self._widths.get(key, width), minwidth=30, anchor=anchor, stretch=False)
         self._apply_columns()
+        self._opener = DeferredOpen(self.tree)
         self.tree.bind("<<TreeviewSelect>>", self._handle_select)
         self.tree.bind("<Button-3>", self._on_right_click)
         self.tree.bind("<ButtonRelease-1>", self._on_release, add="+")
@@ -106,6 +108,7 @@ class NiftiNavigator(ttk.Frame):
     # -- content
     def set_tree(self, root: TreeNode, select: Optional[str] = None) -> None:
         """Replace the rows with the tree of ``root``; ``select`` (a file path) is selected without a callback."""
+        self._opener.cancel()
         self.tree.delete(*self.tree.get_children(""))
         self._files = {}
         self._known_sel = ()
@@ -147,6 +150,7 @@ class NiftiNavigator(ttk.Frame):
         if iid is None:
             return
         if not notify:
+            self._opener.cancel()
             self._known_sel = (iid,)
         self.tree.selection_set(iid)
         self.tree.see(iid)
@@ -197,8 +201,11 @@ class NiftiNavigator(ttk.Frame):
             return
         self._known_sel = sel
         path = self._files.get(sel[0])
-        if path:
-            self._on_select(path)
+        if not path:  # a folder row: nothing to open, and no older file either
+            self._opener.cancel()
+            return
+        self.tree.focus(sel[0])
+        self._opener.request(lambda: self._on_select(path), "file")
 
     def _on_release(self, event: Any) -> None:
         if self.tree.identify_region(event.x, event.y) == "separator" and callable(self._on_prefs_change):
@@ -209,6 +216,7 @@ class NiftiNavigator(ttk.Frame):
 
     def _invoke(self, k: int) -> None:
         handler = self._handlers[k]
+        self._opener.flush()
         if self._target and callable(handler):
             handler(self._target)
 

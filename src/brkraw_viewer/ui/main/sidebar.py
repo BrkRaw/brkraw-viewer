@@ -5,6 +5,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from .deferred_open import DeferredOpen
+from ..components.tooltip import CellTip
 from .status_panel import StatusPanel
 
 # Column key -> (heading, default width, anchor). The ID lives in the tree column (#0) so that recos can
@@ -31,57 +33,6 @@ def _sid_of(iid: str) -> int:
 
 def _scan_iid(sid: int) -> str:
     return f"s{int(sid)}"
-
-
-class _RowTip:
-    """Hover tooltip for one tree cell (the full method name)."""
-
-    def __init__(self, tree: ttk.Treeview, text_at: Callable[[int, int], str], delay_ms: int = 500) -> None:
-        self.tree = tree
-        self.text_at = text_at
-        self.delay = delay_ms
-        self._after: Optional[str] = None
-        self._tip: Optional[tk.Toplevel] = None
-        self._key: Any = None
-        tree.bind("<Motion>", self._motion, add="+")
-        tree.bind("<Leave>", self._hide, add="+")
-        tree.bind("<ButtonPress>", self._hide, add="+")
-
-    def _motion(self, event: Any) -> None:
-        text = self.text_at(event.x, event.y)
-        key = (self.tree.identify_row(event.y), text)
-        if key == self._key:
-            return
-        self._hide()
-        self._key = key
-        if text:
-            self._after = self.tree.after(self.delay, lambda: self._show(text, event.x_root, event.y_root))
-
-    def _show(self, text: str, x: int, y: int) -> None:
-        self._after = None
-        try:
-            tip = tk.Toplevel(self.tree)
-            tip.wm_overrideredirect(True)
-            tip.wm_geometry(f"+{x + 12}+{y + 14}")
-            tk.Label(tip, text=text, background="#ffffe0", relief="solid", borderwidth=1, padx=4).pack()
-            self._tip = tip
-        except tk.TclError:
-            self._tip = None
-
-    def _hide(self, _event: object = None) -> None:
-        if self._after is not None:
-            try:
-                self.tree.after_cancel(self._after)
-            except tk.TclError:
-                pass
-            self._after = None
-        if self._tip is not None:
-            try:
-                self._tip.destroy()
-            except tk.TclError:
-                pass
-            self._tip = None
-        self._key = None
 
 
 class Sidebar(ttk.Frame):
@@ -163,6 +114,7 @@ class Sidebar(ttk.Frame):
         self._apply_columns()
         self._border = self._measure_border()
 
+        self._opener = DeferredOpen(self.tree)
         self.tree.bind("<<TreeviewSelect>>", self._handle_select)
         self.tree.bind("<Button-3>", self._on_right_click)
         self.tree.bind("<ButtonPress-1>", self._on_press, add="+")
@@ -185,7 +137,7 @@ class Sidebar(ttk.Frame):
         self._row_menu.add_command(label="Full load", command=self._full_load)
         self._row_target: tuple[Optional[int], Optional[int]] = (None, None)
         self.tree.tag_configure("disabled", foreground="#9a9a9a")
-        self._tip = _RowTip(self.tree, self.tooltip_at)
+        self._tip = CellTip(self.tree, self.tooltip_at)
 
         self.status_panel = StatusPanel(self)
         self.status_panel.grid(row=1, column=0, sticky="ew")
@@ -306,11 +258,13 @@ class Sidebar(ttk.Frame):
 
     def _use_underlay(self) -> None:
         sid, rid = self._row_target
+        self._opener.flush()
         if sid is not None and callable(self._on_use_underlay):
             self._on_use_underlay(int(sid), int(rid if rid is not None else 1))
 
     def _full_load(self) -> None:
         sid, rid = self._row_target
+        self._opener.flush()
         if sid is not None and callable(self._on_full_load):
             self._on_full_load(int(sid), int(rid if rid is not None else 1))
 
@@ -348,7 +302,7 @@ class Sidebar(ttk.Frame):
             self._sep_protocol = False
             self.tree.column("protocol", minwidth=self._proto_base)
             self._save_prefs()
-        elif region in ("tree", "cell") and self._block is None:
+        elif region in ("tree", "cell") and self._block is None and not self._opener.pending:
             iid = self.tree.identify_row(event.y)
             if iid and _sid_of(iid) not in self._disabled and tuple(self.tree.selection()) == (iid,):
                 self.show_reco_block(_sid_of(iid))  # a click on the selected scan reopens the block
@@ -391,6 +345,7 @@ class Sidebar(ttk.Frame):
         self._current_scan = None
         self._current_reco = None
         self.hide_reco_block()
+        self.cancel_pending_open()
         self._known_sel = ()
         for item in scans:
             if isinstance(item, Mapping):
@@ -452,6 +407,7 @@ class Sidebar(ttk.Frame):
             return
         iid = _scan_iid(sid)
         self.hide_reco_block()
+        self.cancel_pending_open()  # the caller opens this scan itself
         self._current_scan = sid
         self._current_reco = None
         self._known_sel = (iid,)
@@ -463,6 +419,8 @@ class Sidebar(ttk.Frame):
         sid = self._current_scan
         if sid is None or int(reco_id) not in self.reco_ids(sid):
             return
+        if self._opener.tag == "reco":
+            self.cancel_pending_open()
         self._current_reco = int(reco_id)
 
     def selected_ids(self) -> tuple[Optional[int], Optional[int]]:
@@ -494,8 +452,17 @@ class Sidebar(ttk.Frame):
         sid = _sid_of(sel[0])
         self._current_scan = sid
         self._current_reco = None
+        self.tree.focus(sel[0])
+        self._opener.request(lambda: self._open_scan(sid), "scan")
+
+    def _open_scan(self, sid: int) -> None:
         self._on_select_scan(sid)  # the controller then selects the first reco
-        self.show_reco_block(sid)
+        if self._current_scan == sid and not self._opener.pending:
+            self.show_reco_block(sid)
+
+    def cancel_pending_open(self) -> None:
+        """Drop a scan or reco open that has not started."""
+        self._opener.cancel()
 
     # -- temporary reco block (scans with 2+ recos)
     def _on_tree_open(self, _event: object = None) -> None:
@@ -582,15 +549,26 @@ class Sidebar(ttk.Frame):
                 pass
 
     def _on_block_click(self, event: Any) -> None:
-        bt, sid = self._block_tree, self._current_scan
-        if bt is None or sid is None:
+        bt = self._block_tree
+        if bt is None or self._current_scan is None:
             return
-        rid = self.block_row_ids(bt.identify_row(event.y))[1]
+        row = bt.identify_row(event.y)
+        rid = self.block_row_ids(row)[1]
         if rid is None:
             return
+        if self._opener.tag == "scan":  # the scan of this reco is opened first
+            self._opener.flush()
+            bt = self._block_tree
+            if bt is None or not bt.exists(row):
+                return
+        bt.selection_set(row)
+        bt.focus(row)
+        self._opener.request(lambda: self._open_reco(int(rid)), "reco")
+
+    def _open_reco(self, rid: int) -> None:
         self.hide_reco_block()
-        self._current_reco = int(rid)
-        self._on_select_reco(int(rid))
+        self._current_reco = rid
+        self._on_select_reco(rid)
 
     def _on_block_right_click(self, event: Any) -> Optional[str]:
         bt = self._block_tree

@@ -20,6 +20,7 @@ from brkraw_viewer.ui.tabs.viewer.layout import (
     ROW_GAP,
     SECTION_GAP,
     button_row,
+    compact,
     two_columns,
 )
 
@@ -118,9 +119,15 @@ class ViewerTopPanel(ttk.Frame):
             w.bind("<ButtonRelease-1>", self._on_sash_release)
             w.bind("<Double-Button-1>", self._on_vsash_reset)
 
+        dense = compact(self)  # large fonts: tighter paddings, so the same controls show
+        frame_pad = (FRAME_PAD[0], 2) if dense else FRAME_PAD
+        row_gap = 1 if dense else ROW_GAP
+        section_gap = 2 if dense else SECTION_GAP
+
         def section(title: str, expanded: bool) -> CollapsibleSection:
-            sec = CollapsibleSection(self._inner, title, expanded=expanded, on_toggle=lambda _o: self._after_fold())
-            sec.grid(row=len(self._sections), column=0, sticky="ew", pady=(0, SECTION_GAP))
+            sec = CollapsibleSection(self._inner, title, expanded=expanded, dense=dense,
+                                     on_toggle=lambda _o: self._after_fold())
+            sec.grid(row=len(self._sections), column=0, sticky="ew", pady=(0, section_gap))
             sec.body.columnconfigure(0, weight=1)
             self._sections[title] = sec
             return sec
@@ -233,7 +240,7 @@ class ViewerTopPanel(ttk.Frame):
         self.tool_box = RoiToolBox(sec_tool.body, callbacks=callbacks, segment=self.segment_box)
         self.tool_box.grid(row=0, column=0, sticky="nsew")
 
-        self.control_frame = ttk.Frame(sec_control.body, padding=FRAME_PAD)
+        self.control_frame = ttk.Frame(sec_control.body, padding=frame_pad)
         self.control_frame.grid(row=0, column=0, sticky="nsew")
         two_columns(self.control_frame)
 
@@ -303,19 +310,19 @@ class ViewerTopPanel(ttk.Frame):
             variable=self._dir_labels_var,
             command=lambda: self._on_direction_labels(callbacks),
         )
-        self.direction_labels_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(ROW_GAP, 0))
+        self.direction_labels_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(row_gap, 0))
         self._rgb_check = ttk.Checkbutton(
             self.control_frame,
             text="RGB",
             variable=self._rgb_var,
             command=lambda: self._on_rgb(callbacks),
         )
-        self._rgb_check.grid(row=1, column=1, sticky="e", pady=(ROW_GAP, 0))
+        self._rgb_check.grid(row=1, column=1, sticky="e", pady=(row_gap, 0))
         self._rgb_check.grid_remove()
 
-        ttk.Label(self.control_frame, text="Zoom").grid(row=2, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
+        ttk.Label(self.control_frame, text="Zoom").grid(row=2, column=0, sticky="w", padx=(0, COL_GAP), pady=(row_gap, 0))
         zoom_box = ttk.Frame(self.control_frame)
-        zoom_box.grid(row=2, column=1, sticky="ew", pady=(ROW_GAP, 0))
+        zoom_box.grid(row=2, column=1, sticky="ew", pady=(row_gap, 0))
         zoom_box.columnconfigure(0, weight=1)
         self._zoom_box = zoom_box
         self._zoom_inset = 0
@@ -339,8 +346,8 @@ class ViewerTopPanel(ttk.Frame):
         self._zoom_scale.set(1.0)
         self._zoom_scale.grid(row=0, column=0, sticky="ew")
 
-        self.layer_style_frame = ttk.LabelFrame(self.control_frame, text="Layer", padding=FRAME_PAD)
-        self.layer_style_frame.grid(row=3, column=0, columnspan=2, pady=(ROW_GAP, 0), sticky="ew")
+        self.layer_style_frame = ttk.LabelFrame(self.control_frame, text="Layer", padding=frame_pad)
+        self.layer_style_frame.grid(row=3, column=0, columnspan=2, pady=(row_gap, 0), sticky="ew")
         self.layer_style_frame.columnconfigure(0, weight=1)
 
         # Layers is not foldable: its own always-expanded frame, pinned to the bottom of the side panel
