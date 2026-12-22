@@ -217,7 +217,7 @@ def test_s3_open_dataset_select_scan_11_and_switch_roi_tool(real):
     g = real
     assert g.nrep > 1, f"scan {SCAN} repetitions read from the dataset: {g.nrep}"
     _open_scan(g)
-    for text in ("Square", "Circle"):
+    for text in ("Square",):
         g.choose(text)
         assert g.right._tool_box.radio_mode == "selection", "Selection not selected"
         assert g.radio(text).instate(["selected"]), f"ROI shape {text!r} not selected"
@@ -271,7 +271,7 @@ def _check_roi_and_plot(g, tool, shape):
     assert g.top.tool_box.plot_enabled()
     g.top.tool_box.plot_button.invoke()
     g.root.update()
-    win = roi["win"]  # Selection: Plot opens the ROI's own window
+    win = roi["win"]  # the ROI's tab in the Timecourse panel
     assert win is not None and win.exists()
     plot = win.plot
     assert g.pump(lambda: plot._mode == "lines", 30.0)
@@ -289,6 +289,3 @@ def test_s4_s5_square_roi_drag_and_timecourse_plot(real):
     _check_roi_and_plot(real, "Square", "rect")
 
 
-def test_s4_s5_circle_roi_drag_and_timecourse_plot(real):
-    _open_scan(real)
-    _check_roi_and_plot(real, "Circle", "ellipse")

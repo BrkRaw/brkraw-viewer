@@ -70,6 +70,9 @@ class ViewerTab:
         )
         self.top.layers_box.refresh()  # layers may have been added, removed, reordered or restyled
 
+    def stop_playback(self) -> None:
+        self.right.stop_playback()
+
     def set_3d(self, provider, key=None) -> None:
         self.right.set_3d(provider, key)
 
@@ -90,6 +93,12 @@ class ViewerTab:
 
     def set_zoom_value(self, value: float) -> None:
         self.top.set_zoom_value(value)
+
+    def set_load_state(self, state: dict) -> None:
+        self.right.set_load_state(state)
+
+    def set_frame_groups(self, state: dict) -> None:
+        self.right.set_frame_groups(state)
 
     def set_controls_enabled(self, enabled: bool) -> None:
         self.top.set_controls_enabled(enabled)

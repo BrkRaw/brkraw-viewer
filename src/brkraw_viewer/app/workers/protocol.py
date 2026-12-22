@@ -20,6 +20,8 @@ class ConvertRequest:
     sidecar_enabled: bool = False
     sidecar_format: str = "json"
     metadata_spec: Optional[str] = None
+    # brkraw convert -F (flatten_fg): the frame groups of a scan with more than one frame axis become one frame axis.
+    flatten_fg: bool = False
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,15 @@ class LoadVolumeRequest:
     # what is held for other data) is over this many bytes (a share of the installed memory).
     # 0 = do not ask for the peak.
     peak_limit_bytes: int = 0
+    # Preview-first open: the scan is not fully loaded in main. The worker answers with the
+    # requested frame only and says in ``LoadVolumeResult.preview`` whether the scan is in preview
+    # (a plain scan whose layout the scan cache can serve, or a hook that declares ``frame_range``).
+    preview: bool = False
+    # A scan with more than one frame group (5 or more dimensions): the volume asked for, one index per group in
+    # brkraw's normalized order (None = the first volume), and whether the frame slider runs over the flattened axis
+    # (``frames`` of the answer then counts every frame).
+    fg_index: Optional[Tuple[int, ...]] = None
+    flatten: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,6 +99,55 @@ class LoadVolumeResult:
     reason: str = ""
     peak_bytes: Optional[int] = None
     peak_limit_bytes: int = 0
+    # The scan is shown as a preview (frame 0 only): every other frame needs a Full load.
+    preview: bool = False
+    # A converter hook without ``frame_range``: the whole series was reconstructed (no preview).
+    hook_no_preview: bool = False
+    # With ``hook_no_preview``: nothing was read; main starts the whole reconstruction as a Full load.
+    needs_full: bool = False
+    # The scan was already fully loaded in the scan cache (reopen): the ``FullLoadResult.info`` dict.
+    full: Optional[Dict[str, Any]] = None
+    # A scan with more than one frame group: the group sizes (normalized order), the axis names brkraw resolves
+    # (``echo``, ``cycle`` ...) and brkraw's ``convert -F`` order ("F" or "C"). None for any other scan.
+    fg_shape: Optional[Tuple[int, ...]] = None
+    fg_names: Optional[Tuple[str, ...]] = None
+    fg_order: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class FullLoadRequest:
+    """Full load of one reco into the scan cache (memmap), reported with progress; cancel is a flag."""
+
+    job_id: str
+    path: str
+    scan_id: int
+    reco_id: int
+    hook_name: Optional[str] = None
+    hook_args: Optional[Dict[str, Any]] = None
+    slicepack_index: int = 0
+    memory_limit_bytes: int = 0
+    memory_confirmed: bool = False
+    keep: Optional[Tuple[Tuple[str, int, int], ...]] = None
+    other_held_bytes: int = 0
+    peak_limit_bytes: int = 0
+
+
+@dataclass(frozen=True)
+class FullLoadProgress:
+    job_id: str
+    done: int
+    total: int
+
+
+@dataclass(frozen=True)
+class FullLoadResult:
+    job_id: str
+    # ``info`` of a finished load: layout, path, key, kind ("raw" or "npy"), offset, frames.
+    info: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+    cancelled: bool = False
+    # A hook reconstruction over the memory limits: the question to ask (nothing was loaded).
+    confirm: Optional[LoadVolumeResult] = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +179,9 @@ class TimecourseRequest:
     # (the one loaded with this name and these options); None = the plain 2dseq.
     hook_name: Optional[str] = None
     hook_args: Optional[Dict[str, Any]] = None
+    # A scan with several frame groups: True = the series runs over the flattened frame axis (``extra_indices`` is then
+    # not used); False = over the first group with the other group indices fixed at ``extra_indices``.
+    flatten: bool = False
 
 
 @dataclass(frozen=True)

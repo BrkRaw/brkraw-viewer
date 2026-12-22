@@ -70,6 +70,10 @@ class MainWindow(ttk.Frame):
             callbacks=self._cb,
         )
         self.subject.pack(side="top", fill="x")
+        from brkraw_viewer.ui.tabs.extensions import ExtensionWindows
+
+        self.extensions = ExtensionWindows(self.winfo_toplevel(), self._cb)
+        self.subject.bind_extensions(self.extensions)
 
         # Status bar: packed before the body so it is never the widget that loses space.
         self.status = StatusBar(self, status_var=self._status_var, on_open_worker_log=self._open_worker_log)
@@ -93,6 +97,7 @@ class MainWindow(ttk.Frame):
             get_prefs=getattr(self._cb, "scan_list_prefs", None),
             on_prefs_change=getattr(self._cb, "on_scan_list_prefs_change", None),
             on_use_underlay=getattr(self._cb, "on_use_as_underlay", None),
+            on_full_load=getattr(self._cb, "on_full_load_scan", None),
         )
         self.nifti_nav: Optional[NiftiNavigator] = None
         self.tabs = TabsArea(paned, callbacks=self._cb)
@@ -428,9 +433,8 @@ class MainWindow(ttk.Frame):
 
     def set_tabs_enabled(self, enabled: bool, *, external: bool = False) -> None:
         self.tabs.set_tabs_enabled(enabled, external=external)
-        target = getattr(self.tabs.get_tab("Extensions"), "_tab_instance", None)
-        if target is not None and hasattr(target, "set_data_open"):
-            target.set_data_open(bool(enabled or external))
+        self.extensions.set_data_open(bool(enabled or external))
+        self.subject.refresh_extensions_menu()
 
     def get_selected_tab(self) -> Optional[str]:
         return self.tabs.get_selected_title()
@@ -439,9 +443,8 @@ class MainWindow(ttk.Frame):
         self.tabs.select_tab(title)
 
     def reload_extensions(self) -> None:
-        target = getattr(self.tabs.get_tab("Extensions"), "_tab_instance", None)
-        if target is not None and hasattr(target, "reload_extensions"):
-            target.reload_extensions()
+        self.extensions.reload()
+        self.subject.refresh_extensions_menu()
 
     def select_tab(self, title: str) -> None:
         self.tabs.select_tab(title)
@@ -502,6 +505,13 @@ class MainWindow(ttk.Frame):
                 layers=layers,
             )
 
+    def stop_viewer_playback(self) -> None:
+        """A scan change stops playback."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "stop_playback"):
+            target.stop_playback()
+
     def set_viewer_3d(self, provider, key=None) -> None:
         """The 3D pane's scene (a callable returning a ``render3d.Scene`` or None) and its change key."""
         tab = self.tabs.get_tab("Viewer")
@@ -515,6 +525,21 @@ class MainWindow(ttk.Frame):
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "right"):
             target.right.set_rois(rois or [])
+
+    def viewer_timecourse_panel(self):
+        """The Timecourse panel under the viewports of the Viewer tab, or None."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        right = getattr(target, "right", None)
+        return getattr(right, "timecourse", None)
+
+    def viewer_roi_tool_on(self) -> None:
+        """Press the ROI toggle of the ROI tool box (the next drag on a slice view draws a ROI)."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        top = getattr(target, "top", None)
+        if top is not None:
+            top.tool_box.set_tool("square")
 
     def set_viewer_roi_list(self, entries: list | None, active: str | None) -> None:
         """Fill the ROI list of the ROI tool box: ``(id, colour, shape, n_voxels)`` each."""
@@ -562,6 +587,27 @@ class MainWindow(ttk.Frame):
                 right.set_window(vmin, vmax, lo, hi, auto=auto)
             except Exception:
                 pass
+
+    def set_viewer_load_state(self, state: dict) -> None:
+        """Preview badge, Full load button, progress with Cancel and the hook notice of the Viewer tab."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_load_state"):
+            target.set_load_state(state)
+
+    def set_viewer_frame_groups(self, state: dict) -> None:
+        """Flatten toggle, frame label and group names of a scan with several frame groups (Viewer tab)."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_frame_groups"):
+            target.set_frame_groups(state)
+
+    def set_convert_flatten(self, enabled: bool) -> None:
+        """The Convert tab's Flatten frame groups (-F) option follows the Viewer toggle."""
+        tab = self.tabs.get_tab("Convert")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_flatten"):
+            target.set_flatten(enabled)
 
     def set_viewer_controls_enabled(self, enabled: bool) -> None:
         tab = self.tabs.get_tab("Viewer")

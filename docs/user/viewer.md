@@ -44,6 +44,52 @@ Before it reads a scan, the viewer estimates the size of the data and asks first
 when it is larger than `viewer.cache.memory_limit_mb`; see
 [Config](config.md#memory-notice).
 
+## Preview and Full load
+
+Opening a scan shows its **first volume** (frame 0) at once. While only that frame is held, the
+Viewer tab shows a **Preview 1/N** badge (N is the frame count) next to a **Full load** button. A scan
+with a single frame has no preview and opens as before.
+
+These features need every frame, so in a preview they show **Full load needed** (or wait) instead of
+loading by themselves: the frame slider past the first frame (it goes back to frame 0), the
+[ROI timecourse](#roi-timecourse), the ROI series, the label plot and tSNR.
+
+Press **Full load**, or right-click a scan row in the scan tree and choose **Full load** (the scan is
+opened first when it is not the shown one). A progress bar and a **Cancel** button replace the Full load
+button while it runs, and the status line shows the percentage. Cancel stops at the next block; the scan
+stays in preview and no partial file is left. When the load ends the badge goes away and the features
+above work on the whole series. If a hook reconstruction would pass the memory limits, the viewer asks
+before it goes on; answering no leaves the scan in preview.
+
+**Reopening.** When the cache holds a valid entry for the scan (same source file size and time, same
+shape and, for a hook, the same hook name, version and options), opening the scan shows it fully loaded
+at once, without the preview.
+
+**Where the data lives.**
+
+- A scan in a plain folder: the `2dseq` file is memory-mapped in place. Nothing is copied and no
+  space is used in the cache.
+- A scan from a zip archive or a `.PvDatasets` package, a copy from a network file system, and
+  converter hook results: stored under `<cache>/viewer/scans`. The folder is bounded by
+  `viewer.cache.max_gb` (default 20 GB, `0` = no bound); the least recently used entries are removed first
+  when a new one would pass the bound. See [Config](config.md#viewer-settings).
+
+**Converter hooks.** A hook that declares `frame_range` opens with a preview (frames 0:1) and
+reconstructs the whole series on Full load. Any other hook has no preview: the viewer starts the
+whole reconstruction at once as a cancellable Full load and shows the notice "This hook has no
+preview: the whole series is reconstructed"; the first frame appears when it ends.
+
+**Scans without a preview.** Only a plain scan with a 4D shape, frames on the last axis and more than
+one frame is served by the cache. A scan with several slice packs, frames not on the last axis, a
+truncated `2dseq` (fewer complete frames than the header says), complex data or no raw layout keeps the
+earlier behaviour: it is read in full when opened, and Full load is not offered for it.
+
+### Displayed values
+
+The viewer shows **slope/offset-scaled** values, per frame where Bruker gives per-frame values, and
+the same values in preview and after Full load. Earlier versions showed the stored `2dseq` integers, so
+intensities, the brightness range and ROI statistics of a scan can differ from those versions.
+
 ## Layouts
 
 Three small icon toggles at the right end of the slice-slider row switch the layout. The choice is kept in
@@ -57,11 +103,15 @@ the viewer settings (`viewer.ui.viewport`) and restored at the next start. The o
 
 Resizing the window keeps the views square-ish and the crosshair in sync across views.
 
-![The 2x2 layout: three orthogonal slice views and the 3D view](img/layout-2x2.png)
+![The 2x2 layout: three orthogonal slice views and the 3D view (screenshot from 0.6.0b1, outdated)](img/layout-2x2.png)
+
+*Screenshot from 0.6.0b1; the current window differs (see the text).*
 
 *Figure: the 2x2 layout (default) with the 3D view in the fourth cell.*
 
-![The single layout showing one view](img/layout-single.png)
+![The single layout showing one view (screenshot from 0.6.0b1, outdated)](img/layout-single.png)
+
+*Screenshot from 0.6.0b1; the current window differs (see the text).*
 
 *Figure: the single layout, one view filling the area.*
 
@@ -78,7 +128,9 @@ In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagit
 - Start, Step and Columns you change are kept when you open another volume; a new orientation starts from
   the defaults again.
 
-![The mosaic layout, a grid of axial slices](img/mosaic.png)
+![The mosaic layout, a grid of axial slices (screenshot from 0.6.0b1, outdated)](img/mosaic.png)
+
+*Screenshot from 0.6.0b1; the current window differs (see the text).*
 
 *Figure: the mosaic layout with Orientation, Start, Step and Columns in the slider row.*
 
@@ -87,11 +139,15 @@ In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagit
 The 3D view is the fourth cell of the 2x2 layout, or the **3D** choice in the single layout. It needs no extra
 dependency: it is rendered with numpy.
 
-![3D view as a maximum intensity projection](img/3d-mip.png)
+![3D view as a maximum intensity projection (screenshot from 0.6.0b1, outdated)](img/3d-mip.png)
+
+*Screenshot from 0.6.0b1; the current window differs (see the text).*
 
 *Figure: the 3D view as a maximum intensity projection.*
 
-![3D view as a composite rendering](img/3d-composite.png)
+![3D view as a composite rendering (screenshot from 0.6.0b1, outdated)](img/3d-composite.png)
+
+*Screenshot from 0.6.0b1; the current window differs (see the text).*
 
 *Figure: the 3D view as a composite rendering.*
 
@@ -172,9 +228,15 @@ when you select another scan. PNG capture uses the current range. There is no se
 - **RGB**: show data whose fourth axis has three channels as colour; the indicator is on only for data the
   scan declares as colour, and it is off for other data
 - **Zoom**: scale the view from 1x to 4x
-- **Value**: the value at the crosshair. For multi-frame data the button opens a
-  **Timecourse** window with the voxel's time series; clicking the plot moves to
-  that frame, and its capture button saves the plot as PNG.
+- **Value**: the value at the crosshair is listed in the [Layers box](#layers-box). For multi-frame data the time series
+  of the crosshair voxel is the **Voxel** tab of the [Timecourse panel](#roi-timecourse); clicking the plot moves to that frame.
+- **Slider arrows**: every index slider (X, Y, Z, Frame and the extra-dimension sliders of 5-D data) has a left and a right arrow button.
+  A click steps one index; holding the button repeats until you release it or the end of the range is reached (no wrap). The
+  arrows are disabled while the slider has one value.
+- **Play / pause, fps, axis, Save movie**: next to the Frame slider's arrows. See [Playback and movie export](#playback-and-movie-export).
+- **Extensions** (top bar, right of the Hook controls): a menu that lists the installed viewer extensions. Picking one opens it in its own
+  window on top of the viewer; every extension has its own window, and picking one that is already open raises its window. The viewer has no
+  separate tab for extensions. See [Extensions](#extensions).
 - **Hook** (top bar, next to Study Date and Study Info): shows the name of the converter hook the rules select for the
   scan; **Apply** is a play-icon toggle button (tooltip "Apply hook") between the name and the gear; when on, it displays the data as that hook returns it (it is on by default when the scan has a hook), and the
   gear button opens a menu with **Hook options...** (edits the hook
@@ -203,17 +265,22 @@ the tab title. The icon at the right of the main status bar opens the [Log windo
 
 ## ROI tool box
 
-![The ROI tool box in Drawing mode](img/roi-tool-box.png)
+![The ROI tool box in Drawing mode (screenshot from 0.6.0b1, outdated)](img/roi-tool-box.png)
+
+*Screenshot from 0.6.0b1; the current window differs (see the text).*
 
 The **ROI tool** box sits in the side panel below **Orientation**. Its tools are icon toggle buttons
 that decide what the mouse does on the three views; exactly one tool owns the mouse at a time. The same group
-holds the paint tools of the [Segment tool](#label-painting) box, so exactly one of crosshair, square, circle, brush, eraser,
+holds the paint tools of the [Segment tool](#label-painting) box, so exactly one of crosshair, ROI, brush, eraser,
 fill and lasso is pressed.
 
 - **Crosshair** (default): a click moves the crosshair, as before.
-- **Selection**: a one-shot ROI tool. A second row, **Shape** (**Square** or **Circle**, Square by
-  default), is shown only in this mode. Drag with the left button; when you release, the ROI is
-  set and the mode returns to Crosshair. See [ROI timecourse](#roi-timecourse).
+- **ROI**: the one ROI tool, a square. While it is on, a drag on any slice view draws (or redraws) the selected ROI; the first drag
+  draws ROI1. The toggle stays on until you press it again, choose another tool or press **Esc**. There is no circle tool and no
+  Shape row. See [ROI timecourse](#roi-timecourse).
+- **+ Add ROI**: adds the next ROI (ROI2, ROI3, ...) and selects it; the next drag draws it.
+- **Plot** and **Delete ROI** (right end of the row): Plot shows the selected ROI's timecourse (with no ROI selected, the crosshair
+  voxel); Delete ROI removes the selected ROI. Below the row the ROI list names every ROI.
 - **Brush**, **Eraser**, **Fill**, **Lasso** (Segment tool box): paint tools; the left button paints and the right button erases voxels of the
   selected label layer (on macOS, where the right button is Button-2, that button erases). See
   [Label painting](#label-painting). Pressing a paint tool when there is no editable label layer makes a new one.
@@ -303,30 +370,62 @@ The ROI list keeps its column headings when it holds no ROIs. An empty ROI list 
 
 ## ROI timecourse
 
-The **Selection** mode of the ROI tool box draws a temporary region of interest on one view and
-plots its mean timecourse.
+The **Timecourse** panel sits directly under the views of the Viewer tab, in a resizable split (drag the sash between them). Click its
+header button to fold or unfold it. It is folded until the first ROI is drawn and then unfolds by itself. It replaces the
+per-ROI plot windows of earlier versions: there is no popup for an ROI any more.
 
-1. Choose **Selection**, then **Square** or **Circle**. While Selection is on, clicking a view
-   does not move the crosshair.
-2. Press in a view and drag: the shape is drawn as you move. A square spans the two corners
-   of the drag; a circle has the drag as its diameter.
-3. Release the button: the ROI is set on the slice shown in that view, the mode returns to
-   Crosshair, and the Timecourse
-   window (open it with the **Value** button) shows the mean of the voxels inside the ROI for
-   each frame. The title gives the shape and the voxel count.
-4. **Esc** (with the pointer or focus on a view) removes the ROI; the plot returns to the voxel
-   timecourse. The ROI stays shown until the next selection or Esc. In Crosshair mode, clicking
-   works as before.
+Tabs in the panel header:
 
-Limits: one ROI at a time, in 2D on one slice of one view, never saved. It is cleared when you
-change the slice on its axis (scrolling, the sliders, a click in another view), the scan,
-reconstruction, hook or hook options, slicepack or flip. Changing the frame does not clear it.
-A drag that is only a click sets nothing. Values that are not finite are left out of the mean.
-Python access is described under [Viewer hooks](../dev/hooks.md) (provisional).
+- **Voxel**: the timecourse of the voxel under the crosshair.
+- **ROI1, ROI2, ...**: one tab per ROI, each with its colour swatch and an **x** button that deletes that ROI. Deleting a tab falls back to the Voxel tab.
+- **+**: adds the next ROI, the same as **+ Add ROI** in the ROI tool box.
+
+Drawing an ROI:
+
+1. Press the **ROI** toggle in the [ROI tool box](#roi-tool-box). While it is on, clicking a view does not move the crosshair.
+2. Press in a view and drag: a square is drawn between the two corners of the drag.
+3. Release the button: the ROI is set on the slice shown in that view and its tab shows the mean of the voxels inside it for each frame.
+   The plot shows the mean, a shaded band of the standard error, the voxel count n, tSNR, a marker for lost frames, and a Y range control.
+   For 3D data (no frames) the tab shows the statistics read-out instead of a line.
+4. Drag again: the drag redraws the selected ROI (ROI1 at first) and the panel updates at once. To draw another ROI press **+**
+   (or **+ Add ROI**), then drag.
+5. **Esc** returns to the crosshair tool.
+
+**Export CSV** in the panel writes the shown timecourse as CSV, and the capture button saves the plot as PNG. Clicking the plot moves to that frame.
+
+Limits: ROIs are 2D squares on one slice of one view and are never saved. Values that are not finite are left out of the mean.
+Python access is described under [Viewer hooks](../dev/hooks.md) (provisional). The Segment tool's label plots and the plot windows of
+extensions (`viewer_api`) stay separate windows.
 
 ![Timecourse window showing the mean of an ROI](img/roi-timecourse.png)
 
-*Figure: the mean timecourse of a selected ROI.*
+*Screenshot from 0.6.0b1; the current window differs (see the text).*
+
+*Figure (outdated): this screenshot is from an earlier version, where an ROI timecourse opened in its own window; it is now shown in the Timecourse panel.*
+
+## Playback and movie export
+
+Play, pause and speed live next to the Frame slider's arrows. Playback steps one axis, chosen with the axis box next to the fps field:
+**Frame** (default), **X**, **Y** or **Z**. It runs at the chosen fps (1 to 60, default 10), wraps at the end of the range, and does
+nothing while the chosen axis has only one value. Changing the axis pauses playback.
+
+The save button opens the **Save movie** dialog with these fields:
+
+- **View**: the view to render.
+- **Axis**: Frame, X, Y or Z. The range and fps apply to that axis.
+- **Range**: first and last index on the axis.
+- **fps**: 1 to 60.
+- **Format**: APNG (lossless, default) or GIF. GIF keeps up to 256 colours and the dialog warns when it reduces them. There is no MP4.
+- **Scale**: whole-number enlargement. Frames are rendered at the data's native pixel grid and enlarged by whole-pixel replication only;
+  there is no interpolation and the smooth display option does not apply.
+
+**Save...** asks for a file name and exports with progress; **Cancel** stops it.
+
+## Extensions
+
+The **Extensions** menu in the top bar, right of the Hook controls, lists the installed viewer extensions. Picking one opens it in
+its own window; picking an extension whose window is open raises that window. Disabled entries are greyed out in the menu.
+Install or remove extensions with the [Plugin manager](plugins.md). Extension authors: see [Viewer API](../dev/viewer-api.md).
 
 Screenshots on this page use the BOLD-EPI scan of PV5.1 data from
 [BrkRaw/brkraw-dataset](https://github.com/BrkRaw/brkraw-dataset), CC BY 4.0, UNC CAMRI.
@@ -399,7 +498,7 @@ open. The `+` menu can also add a study folder or an archive file.
   A fast diagonal drag on an oblique layer grid can leave gaps (no gap filling there).
 - Brightness is one range per frame unless you change it in the Layer frame of the [Layers box](#layers-box).
 - NIfTI images are placed by their affine only: nothing is resampled, and the Space is fixed to subject RAS while one is shown.
-- Extensions add layers, ROIs and plots to the Viewer tab through `viewer_api`; see [the viewer API](../dev/viewer-api.md). They can still add a panel in the Extensions tab.
+- Extensions add layers, ROIs and plots to the Viewer tab through `viewer_api`; see [the viewer API](../dev/viewer-api.md). An extension that has a panel opens it from the Extensions menu, in its own window.
 
 ## Config output preview
 

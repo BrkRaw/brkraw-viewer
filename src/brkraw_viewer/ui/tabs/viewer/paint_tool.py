@@ -247,6 +247,11 @@ class PaintTool:
 
     def refresh(self) -> None:
         """Enable the widgets from the controller's state; drawing only for an editable label layer."""
+        try:
+            if not self._source.winfo_exists():
+                return
+        except Exception:
+            return
         getter = getattr(self._callbacks, "viewer_paint_state", None)
         state = getter() if callable(getter) else {}
         enabled = bool(state.get("enabled"))
@@ -504,6 +509,8 @@ class PaintTool:
         self._rows = rows
         self._quiet = True
         try:
+            if not self.table.winfo_exists():
+                return
             for item in self.table.get_children():
                 self.table.delete(item)
             self._swatches = []

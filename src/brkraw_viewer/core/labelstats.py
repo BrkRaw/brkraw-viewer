@@ -132,3 +132,27 @@ def labels_csv_text(
             row += [f"{float(s['mean'][i]):.10g}", f"{float(s['sd'][i]):.10g}", f"{float(s['sem'][i]):.10g}", str(int(s["n"][i]))]
         lines.append(",".join(row))
     return "\n".join(lines) + "\n"
+
+
+def label_series_chunked(
+    data: np.ndarray, labels: np.ndarray, *, chunk_bytes: int = 64 * 1024 * 1024
+) -> Dict[int, Dict[str, np.ndarray]]:
+    """``label_series`` of a 4-D array read a few frames at a time (a memmap is never copied whole).
+
+    Each frame is independent, so the per-frame arrays of the chunks are joined. ``chunk_bytes`` bounds the
+    float64 working copy of one chunk (at least one frame). 3-D data is passed on as it is.
+    """
+    if getattr(data, "ndim", None) != 4:  # a lazy series (ScaledSeries) or a memmap is kept as it is: no copy
+        return label_series(np.asarray(data), labels)
+    voxels = int(np.prod(data.shape[:3])) or 1
+    step = max(1, int(chunk_bytes // (8 * voxels)))
+    n_frames = int(data.shape[3])
+    if n_frames <= step:
+        return label_series(data, labels)
+    parts = [label_series(data[..., a : a + step], labels) for a in range(0, n_frames, step)]
+    out: Dict[int, Dict[str, np.ndarray]] = {}
+    for value in parts[0]:
+        out[value] = {"n_voxels": parts[0][value]["n_voxels"]}
+        for key in ("mean", "sd", "sem", "n"):
+            out[value][key] = np.concatenate([p[value][key] for p in parts])
+    return out

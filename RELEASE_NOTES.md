@@ -1,3 +1,35 @@
+# Release v0.6.0b2
+
+Date: unreleased
+
+This is the second beta of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b1
+
+Summary
+
+- Timecourse panel under the views, one square ROI tool, slider arrows, playback and movie export on any axis, and an Extensions menu with one window per extension.
+- Preview and Full load now cover 5-D scans and scans outside the first preview path; study and scan open read less.
+
+New features
+
+- Timecourse panel (WI-0634): a collapsible panel directly under the views of the Viewer tab, in a resizable split. Tabs: Voxel (crosshair voxel), one per ROI (ROI1, ROI2, ...) with a colour swatch and a delete button, and "+". It is folded until the first ROI is drawn. It replaces the per-ROI plot windows; mean, standard-error band, n, tSNR, lost-frame marker, y range and CSV export are kept, and 3D data shows the statistics read-out.
+- One square ROI tool (WI-0634): the crosshair/square/circle toggles became the crosshair and one "ROI" toggle plus "+ Add ROI". A drag redraws the selected ROI and its tab updates at once; "+" adds the next ROI. The circle ROI is gone from the UI; ROI masks and the CSV format are unchanged.
+- Slider arrows (WI-0636): X, Y, Z, Frame and the extra-dimension sliders have left and right arrow buttons; a click steps one index and holding repeats, clamped at the range ends.
+- Playback and movie export (WI-0636): play/pause and fps next to the Frame slider, restored from 0.5.0b8 and extended to slices. An axis box (Frame, X, Y, Z) picks the stepped axis, and the Save movie dialog has an Axis choice; range and fps apply to it. Formats are APNG (lossless, default) and GIF; no interpolation.
+- Extensions menu (WI-0635): the Extensions tab is removed. An "Extensions" menu right of the Hook controls lists the installed extensions; each opens in its own window, and picking an open one raises it.
+- 5-D scans (WI-0622, A-0018): preview and Full load work for 5-D scans, with an option to flatten frame groups (also a convert option, as `brkraw convert -F`).
+- Wider preview and scaled values (WI-0620): preview, Full load and slope/offset-scaled values also for scans outside the first preview path (frames off the frame axis, truncated 2dseq, archive Full load).
+
+Changes
+
+- Preview first and Full load (WI-0617, office#386): preview badge, Full load button with progress and cancel, notices for features that need every frame, and the scan cache used by the worker. Scan cache service (WI-0615) bounded by `viewer.cache.max_gb` (WI-0616 documents it).
+- Faster open (WI-0612, office#379): opening a study reads metadata only, opening a scan reads the first volume, and there is no exit cache walk.
+- Version 0.6.0b2 requires brkraw >=0.6.2b1,<0.7 (WI-0639).
+- Documentation: docs/user/viewer.md describes the Timecourse panel, the ROI tool, slider arrows, playback and movie export, and the Extensions menu. docs/user/plugins.md and docs/user/examples.md describe the Extensions menu.
+
 # Release v0.6.0b1
 
 Date: unreleased
@@ -17,6 +49,13 @@ New features
 
 - Accelerator (WI-0316, WI-0481): install `brkraw-viewer[accel]` to add the `brkraw-viewer-accel` wheel (0.6.0b1). The 3D view then renders MIP, composite, mask surface and atlas surfaces with the Rust kernel. Parity tests compare it with the numpy path in every mode. Measured on a 128^3 volume, 256x256 image, 8 CPUs: full quality is 6.2x to 10.7x faster with 8 threads (about 0.7 s down to under 0.1 s per render); fast quality gains 1.1x to 3.9x, because the time there is mostly Python-side preparation shared by both engines.
 - Without the accelerator nothing changes. Set `BRKRAW_VIEWER_3D=numpy` to force the numpy path. See docs/user/viewer.md.
+- Preview first (office#386): opening a scan shows its first volume with a "Preview 1/N" badge. Features that need every frame (frame slider past frame 0, ROI timecourse and series, label plot, tSNR) show "Full load needed" until a Full load. Scans with several slice packs, frames not on the last axis or a truncated 2dseq keep the full read.
+- Full load: a button (and a scan-row menu entry) with progress and Cancel. A hook with `frame_range` previews; other hooks run the whole reconstruction as a cancellable Full load with a notice.
+- Scan cache: plain-folder 2dseq is memory-mapped in place; archive, network and hook data are cached under `<cache>/viewer/scans`, bounded by `viewer.cache.max_gb` (default 20, 0 = no bound). Reopening a scan with a valid entry opens it fully loaded.
+
+Changes
+
+- Displayed values: the viewer shows slope/offset-scaled values (per frame where Bruker gives per-frame values), the same in preview and Full load. Earlier versions showed the stored 2dseq integers. See docs/user/viewer.md.
 
 Fixes carried over from 0.5.0rc2
 

@@ -106,7 +106,7 @@ class Gui:
         return "normal" if self.ctrl.viewer_paint_state()["enabled"] else "disabled"  # a paint target exists
 
     def roi(self, text):
-        self.box.all_tool_buttons[text.lower()].invoke()
+        self.box.set_tool(text.lower())  # never toggles the tool off (a button press on a pressed ROI toggle does)
         self.root.update()
 
     def xy_of(self, plane, row, col):

@@ -1,11 +1,12 @@
 """The "ROI tool" box of the Viewer tab's top row.
 
-One row of three icon toggles (crosshair, square, circle) and, at the right end, the Plot and Delete
-buttons; below it the ROI list. The Segment tool section (segment_tool_box.py) adds brush, eraser and
-fill to the same exclusive group: ``tool_var`` is shared, exactly one of the six is pressed. Crosshair
-(default) means clicks move the crosshair; square and circle are sticky ROI drags (each drag adds a
-ROI) until another tool is chosen or Esc. ``mode`` reads "drawing" while a paint tool is pressed; Esc
-returns to the crosshair. Plot follows the ROI list: a selected ROI plots that ROI, else the crosshair voxel
+One row with the "ROI" toggle (a square ROI), the "+ Add ROI" button and, at the right end, the Plot and
+Delete buttons; below it the ROI list. The Segment tool section (segment_tool_box.py) adds brush, eraser,
+fill and lasso to the same exclusive group: ``tool_var`` is shared. With no tool pressed ("crosshair")
+clicks move the crosshair; the ROI toggle is sticky: a drag redraws the selected ROI (the first drag
+draws ROI1, "+ Add ROI" makes the next drag draw the next ROI) until the toggle is pressed again,
+another tool is chosen or Esc. ``mode`` reads "drawing" while a paint tool is pressed; Esc returns to
+the crosshair. Plot follows the ROI list: a selected ROI plots that ROI, else the crosshair voxel
 timecourse. The view panel reads the mode and registers a listener for mode changes.
 """
 
@@ -21,10 +22,10 @@ from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, emp
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 
 MODES = ("crosshair", "selection")
-SHAPES = ("square", "circle")
-ROI_TOOLS = ("crosshair", "square", "circle")
+SHAPES = ("square",)
+ROI_TOOLS = ("square",)
 PAINT_TOOLS = ("brush", "eraser", "fill", "lasso")
-TOOLS = ROI_TOOLS + PAINT_TOOLS
+TOOLS = ("crosshair",) + ROI_TOOLS + PAINT_TOOLS
 
 
 class RoiToolBox(ttk.Frame):
@@ -49,16 +50,22 @@ class RoiToolBox(ttk.Frame):
         two_columns(self)
         tool_row = ttk.Frame(self)
         tool_row.grid(row=0, column=0, columnspan=2, sticky="ew")
-        tool_row.columnconfigure(3, weight=1)
+        tool_row.columnconfigure(2, weight=1)
         self.tool_buttons: dict[str, ttk.Radiobutton] = {}
-        for idx, (tool, tip) in enumerate(zip(ROI_TOOLS, ("Crosshair", "Square ROI", "Circle ROI"))):
-            btn = icon_toggle(tool_row, tool, tip, variable=self.tool_var, value=tool, command=self._on_tool)
-            btn.grid(row=0, column=idx, sticky="ns", padx=(0 if idx == 0 else COL_GAP // 2, 0))
-            self.tool_buttons[tool] = btn
+        btn = icon_toggle(tool_row, "square", "ROI", variable=self.tool_var, value="square", command=self._on_roi_button)
+        btn.grid(row=0, column=0, sticky="ns")
+        self.tool_buttons["square"] = btn
+        # "crosshair" is the state with no tool pressed; its radio is never shown (the ROI toggle ends the tool)
+        self.tool_buttons = {
+            "crosshair": ttk.Radiobutton(tool_row, variable=self.tool_var, value="crosshair", command=self._on_tool),
+            **self.tool_buttons,
+        }
+        self.add_button = ttk.Button(tool_row, text="+ Add ROI", command=self._on_add)
+        self.add_button.grid(row=0, column=1, sticky="ns", padx=(COL_GAP // 2, 0))
         self.plot_button = icon_button(tool_row, "plot", "Plot", self._on_plot, state="disabled")
         self.delete_button = icon_button(tool_row, "delete", "Delete ROI", self._on_delete, state="disabled")
-        self.plot_button.grid(row=0, column=4, sticky="ns", padx=(COL_GAP, 0))
-        self.delete_button.grid(row=0, column=5, sticky="ns", padx=(COL_GAP // 2, 0))
+        self.plot_button.grid(row=0, column=3, sticky="ns", padx=(COL_GAP, 0))
+        self.delete_button.grid(row=0, column=4, sticky="ns", padx=(COL_GAP // 2, 0))
 
         self.all_tool_buttons: dict[str, ttk.Radiobutton] = {**self.tool_buttons, **segment.tool_buttons}  # all six tools
         segment.set_listener(self._on_paint_toggled)
@@ -105,7 +112,7 @@ class RoiToolBox(ttk.Frame):
 
     @property
     def radio_mode(self) -> str:
-        """The ROI tool chosen: "selection" for square / circle, else "crosshair"."""
+        """The ROI tool chosen: "selection" when the square ROI tool is on, else "crosshair"."""
         return "selection" if self._tool in SHAPES else "crosshair"
 
     @property
@@ -146,6 +153,20 @@ class RoiToolBox(ttk.Frame):
         self.segment.apply_tool()  # one mouse owner: a paint tool turns drawing on, any other off
         self._sync_plot_button()
         self._notify()
+
+    def _on_roi_button(self) -> None:
+        """The ROI toggle: pressing it again (it was on) ends the ROI tool, back to the crosshair."""
+        if self._tool == "square" and str(self.tool_var.get()) == "square":
+            self.tool_var.set("crosshair")
+        self._on_tool()
+
+    def _on_add(self) -> None:
+        """+ Add ROI: the next drag draws the next ROI (the ROI tool turns on)."""
+        handler = getattr(self._callbacks, "on_viewer_roi_add", None)
+        if callable(handler):
+            handler()
+        if self._tool != "square":
+            self.set_tool("square")
 
     def _on_plot(self) -> None:
         """Plot: the selected ROI's plot, else the crosshair voxel timecourse."""

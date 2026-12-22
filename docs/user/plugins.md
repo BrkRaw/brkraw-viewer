@@ -4,7 +4,7 @@ Viewer extensions (brkraw-fmri, brkraw-backup, brkraw-dti, brkraw-mrs, brkraw-bi
 
 ## Open it
 
-Open the **Extensions** tab and press the **+** button next to the extension list (or **Install**, shown when no extension is installed). The Plugin manager window lists the installed viewer extensions and a catalog of known ones. The main window has no Plugins tab. In the Config tab, **Manage packages...** in the Packages section opens the same window for CLI plugins.
+Open the **Extensions** menu (top bar, right of the Hook controls) and choose the plugin manager entry, or press the **+** button where it is shown. The Plugin manager window lists the installed viewer extensions and a catalog of known ones. The main window has no Plugins tab. In the Config tab, **Manage packages...** in the Packages section opens the same window for CLI plugins.
 
 ## Actions
 
@@ -12,7 +12,7 @@ Open the **Extensions** tab and press the **+** button next to the extension lis
 - Install by name: type a package name (for example `brkraw-dti`) to install a plugin that is not in the catalog.
 - The installer is uv when available, otherwise pip, and it acts on the running environment. The exact command is shown before it runs.
 - In the Windows and macOS installer builds the window uses the uv bundled with the installer. The viewer finds it through the `BRKRAW_UV` environment variable (set it to the path of uv if uv is installed elsewhere). When neither uv nor pip is available, the window says so and tells you what to do instead of failing silently.
-- After an install, the extension list in the Extensions tab refreshes by itself, so a newly installed extension can be chosen at once. Updating or removing an extension that is already loaded needs a restart of the viewer; the window says so.
+- After an install, the list in the Extensions menu refreshes by itself, so a newly installed extension can be chosen at once. Updating or removing an extension that is already loaded needs a restart of the viewer; the window says so.
 
 ## niseg
 
