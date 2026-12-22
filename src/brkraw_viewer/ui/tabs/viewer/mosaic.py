@@ -12,9 +12,17 @@ from __future__ import annotations
 import math
 import tkinter as tk
 from tkinter import ttk
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from PIL import Image
+
+from brkraw_viewer.ui.assets import load_icon
+from brkraw_viewer.ui.components.icon_button import IconButton
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
+
+MOSAIC_BACKGROUND = "#000000"
+_ALL = object()  # show_tiles(selected_index=...) not given: every tile may draw the crosshair
 
 # orientation -> (slice axis, view plane); axial slices run along z and are shown in the xy plane.
 ORIENTATIONS: Dict[str, Tuple[str, str]] = {
@@ -165,33 +173,115 @@ class MosaicControls(ttk.Frame):
         self._on_change()
 
 
-class MosaicView(ttk.Frame):
-    """Tile area: one ``ViewportCanvas`` per shown slice."""
+class MosaicView(tk.Frame):
+    """Tile area: one ``ViewportCanvas`` per shown slice, abutting on the view background."""
 
-    def __init__(self, parent: tk.Misc, *, on_click: Callable[[str, int, int, int], None]) -> None:
-        super().__init__(parent)
+    def __init__(self, parent: tk.Misc, *, on_click: Callable[[str, int, int, int], None],
+                 on_capture: Optional[Callable[[], None]] = None) -> None:
+        super().__init__(parent, background=MOSAIC_BACKGROUND, borderwidth=0, highlightthickness=0, padx=0, pady=0)
         self._on_click = on_click
+        self._on_capture = on_capture
         self.tiles: List[ViewportCanvas] = []
         self.shown: List[Tuple[int, ViewportCanvas]] = []  # (slice index, tile) now drawn
         self._plane = "xy"
+        self._grid = (1, 1)
+        self._tile_binder: Optional[Callable[[ViewportCanvas], None]] = None
+        self._refit_job = None
+        self.bind("<Configure>", lambda _e: self._schedule_refit(), add="+")
+        icon = load_icon("viewport-capture.png", size=(12, 12), invert=True, master=self)
+        self._icon = icon
+        if icon is not None:
+            self.capture_button: tk.Widget = IconButton(self, image=icon, command=self._capture_clicked,
+                                                        bg=MOSAIC_BACKGROUND)
+        else:
+            self.capture_button = tk.Button(self, text="\u25c9", width=1, height=1, bg=MOSAIC_BACKGROUND,
+                                            fg="#f6f6f6", activebackground="#3a3a3a", highlightthickness=0,
+                                            borderwidth=0, command=self._capture_clicked)
+        self.capture_button.place(relx=1.0, rely=0.0, x=-3, y=3, anchor="ne")
+
+    def set_capture_callback(self, cb: Optional[Callable[[], None]]) -> None:
+        self._on_capture = cb
+
+    def _capture_clicked(self) -> None:
+        if self._on_capture is not None:
+            try:
+                self._on_capture()
+            except Exception:
+                pass
 
     def _tile(self, i: int) -> ViewportCanvas:
         while len(self.tiles) <= i:
-            tile = ViewportCanvas(self)
+            tile = ViewportCanvas(self, background=MOSAIC_BACKGROUND)
+            tile.set_capture_button_visible(False)
+            tile.set_fit_size_provider(self._common_fit_size)
+            tile.set_resize_hook(self._schedule_refit)
             k = len(self.tiles)
             tile.set_click_callback(lambda r, c, k=k: self._tile_clicked(k, r, c))
             self.tiles.append(tile)
+            if self._tile_binder is not None:
+                self._tile_binder(tile)
         return self.tiles[i]
+
+    def _common_fit_size(self) -> Optional[Tuple[int, int]]:
+        """The smallest canvas of the shown tiles: every tile is fitted to it, so all draw at one scale."""
+        sizes = [t.get_canvas_size() for _, t in self.shown]
+        sizes = [s for s in sizes if s[0] >= 8 and s[1] >= 8]
+        if not sizes:
+            return None
+        return (min(s[0] for s in sizes), min(s[1] for s in sizes))
+
+    def _schedule_refit(self) -> None:
+        if self._refit_job is not None:
+            return
+        try:
+            self._refit_job = self.after(16, self._refit)
+        except Exception:
+            self._refit_job = None
+
+    def _refit(self) -> None:
+        """Re-render every shown tile whose fit differs from the common size (the mosaic owns the re-render)."""
+        self._refit_job = None
+        for _i, tile in self.shown:
+            try:
+                if tile._last_base is None:
+                    continue
+                if tile._render_state is None or tile._rendered_size != tile._render_key():
+                    tile._render()
+            except Exception:
+                pass
+
+    def set_tile_binder(self, binder: Optional[Callable[[ViewportCanvas], None]]) -> None:
+        """``binder(tile)`` wires the drawing-tool events of a tile; called for every tile, now and later."""
+        self._tile_binder = binder
+        if binder is not None:
+            for tile in self.tiles:
+                binder(tile)
+
+    @property
+    def plane(self) -> str:
+        return self._plane
+
+    def slice_of(self, tile: ViewportCanvas) -> Optional[int]:
+        """Slice index the tile shows now (None when it is not shown)."""
+        for index, shown in self.shown:
+            if shown is tile:
+                return int(index)
+        return None
 
     def _tile_clicked(self, k: int, row: int, col: int) -> None:
         if k < len(self.shown):
             self._on_click(self._plane, int(self.shown[k][0]), int(row), int(col))
 
     def show_tiles(self, plane: str, tiles: Sequence[dict], columns: int, *, show_crosshair: bool,
-                   zoom_scale: Optional[float] = None) -> None:
-        """Draw ``tiles`` (dicts: index, base, res, crosshair, window, layers) in a grid of ``columns``."""
+                   zoom_scale: Optional[float] = None, selected_index=_ALL) -> None:
+        """Draw ``tiles`` (dicts: index, base, res, crosshair, window, layers) in a grid of ``columns``.
+
+        Only the tile whose slice index equals ``selected_index`` draws the crosshair (none when that
+        slice is not shown or ``selected_index`` is None).
+        """
         self._plane = plane
         rows, cols = grid_shape(len(tiles), columns)
+        self._grid = (rows, cols)
         for i in range(max(rows, 1) + 1):
             self.rowconfigure(i, weight=1 if i < rows else 0, uniform="mrow" if i < rows else "")
         for j in range(MAX_COLUMNS):
@@ -199,21 +289,27 @@ class MosaicView(ttk.Frame):
         self.shown = []
         for i, info in enumerate(tiles):
             tile = self._tile(i)
-            tile.grid(row=i // cols, column=i % cols, sticky="nsew", padx=1, pady=1)
+            tile.grid(row=i // cols, column=i % cols, sticky="nsew", padx=0, pady=0)
+            index = int(info["index"])
+            draws = bool(show_crosshair) and (selected_index is _ALL or (selected_index is not None
+                                                                         and index == int(selected_index)))
             tile.set_view(
                 base=info["base"],
                 title=str(info["index"]),
                 res=info.get("res", (1.0, 1.0)),
                 crosshair=info.get("crosshair"),
                 focus_rc=info.get("crosshair"),
-                show_crosshair=show_crosshair,
+                show_crosshair=draws,
                 zoom_scale=zoom_scale,
+                zoom_fit=True,
                 window=info.get("window"),
                 layers=info.get("layers"),
             )
-            self.shown.append((int(info["index"]), tile))
+            self.shown.append((index, tile))
         for tile in self.tiles[len(tiles):]:
             tile.grid_remove()
+        self.capture_button.lift()
+        self._schedule_refit()
 
     def clear(self) -> None:
         self.shown = []
@@ -228,3 +324,31 @@ class MosaicView(ttk.Frame):
     def set_smooth(self, smooth: bool) -> None:
         for tile in self.tiles:
             tile.set_smooth(smooth)
+
+    def snapshot_image(self) -> Optional[Image.Image]:
+        """The whole mosaic as one picture: tiles in their grid at their shown size, no gaps."""
+        if not self.shown:
+            return None
+        self.update_idletasks()
+        rows, cols = self._grid
+        tw = min(int(t.winfo_width()) for _i, t in self.shown)
+        th = min(int(t.winfo_height()) for _i, t in self.shown)
+        out = Image.new("RGB", (cols * tw, rows * th), (0, 0, 0))
+        for k, (_i, tile) in enumerate(self.shown):
+            pic = tile.snapshot_image()
+            if pic is None:
+                continue
+            out.paste(pic.crop((0, 0, tw, th)) if pic.size != (tw, th) else pic, ((k % cols) * tw, (k // cols) * th))
+        return out
+
+    def capture_to_file(self, path) -> bool:
+        pic = self.snapshot_image()
+        if pic is None:
+            return False
+        out = Path(path)
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            pic.save(out, format="PNG")
+        except Exception:
+            return False
+        return True

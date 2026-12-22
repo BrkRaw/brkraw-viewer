@@ -150,15 +150,22 @@ class Sidebar(ttk.Frame):
         self.tree.configure(
             yscrollcommand=self._yscroll, xscrollcommand=self._auto(self._sb_x)
         )
-        self.tree.heading("#0", text="ID", anchor="center")
+        self.tree.heading("#0", text="ID", anchor="e")
         self.tree.column("#0", width=self._widths.get("id", ID_WIDTH), minwidth=36, anchor="e", stretch=False)
         for key, (title, width, anchor) in COLUMNS.items():
             self.tree.heading(key, text=title, anchor=anchor)
             self.tree.column(key, width=self._widths.get(key, width), minwidth=30, anchor=anchor, stretch=False)
+        self._proto_base = int(self._widths.get("protocol", COLUMNS["protocol"][1]))  # the saved width, never the filled one
+        self.tree.column("protocol", minwidth=self._proto_base, stretch=True)  # native fill: the free width goes here
+        self._press_width = int(self.tree.column("protocol", "width"))
+        self._sep_press = False
+        self._sep_protocol = False
         self._apply_columns()
+        self._border = self._measure_border()
 
         self.tree.bind("<<TreeviewSelect>>", self._handle_select)
         self.tree.bind("<Button-3>", self._on_right_click)
+        self.tree.bind("<ButtonPress-1>", self._on_press, add="+")
         self.tree.bind("<ButtonRelease-1>", self._on_release, add="+")
         self.tree.bind("<<TreeviewOpen>>", self._on_tree_open, add="+")
         self.tree.bind("<<TreeviewClose>>", self.hide_reco_block, add="+")
@@ -207,6 +214,40 @@ class Sidebar(ttk.Frame):
         self.hide_reco_block()
         self.tree.configure(displaycolumns=list(DEFAULT_COLUMNS) + list(self._shown_optional))
 
+    def _column_sum(self) -> int:
+        total = int(self.tree.column("#0", "width"))
+        for key in self.shown_columns():
+            total += int(self.tree.column(key, "width"))
+        return total
+
+    def _measure_border(self) -> int:
+        try:
+            return max(0, int(self.tree.winfo_reqwidth()) - self._column_sum())
+        except Exception:
+            return 0
+
+    def _refill_protocol(self) -> None:
+        """After a column change set Protocol so the shown columns fill the inner width (once, no update)."""
+        try:
+            if not self.tree.winfo_ismapped():
+                return
+            inner = int(self.tree.winfo_width()) - self._border
+            others = self._column_sum() - int(self.tree.column("protocol", "width"))
+            self.tree.column("protocol", width=max(self._proto_base, inner - others))
+        except Exception:
+            pass
+
+    def _on_press(self, event: Any) -> None:
+        """A heading separator is pressed: free the Protocol minwidth so the drag can shrink it."""
+        self._sep_press = False
+        self._sep_protocol = False
+        if self.tree.identify_region(event.x, event.y) == "separator":
+            self._sep_press = True
+            # only the Protocol column's own right separator may change the base width
+            self._sep_protocol = self.tree.identify_column(event.x) == self._display_column_id("protocol")
+            self._press_width = int(self.tree.column("protocol", "width"))
+            self.tree.column("protocol", minwidth=30)
+
     def shown_columns(self) -> list[str]:
         """Column keys now displayed after the ID column."""
         return list(DEFAULT_COLUMNS) + list(self._shown_optional)
@@ -222,12 +263,14 @@ class Sidebar(ttk.Frame):
         if key in self._col_vars:
             self._col_vars[key].set(key in self._shown_optional)
         self._apply_columns()
+        self._refill_protocol()
         self._save_prefs()
 
     def column_widths(self) -> dict[str, int]:
         out = {"id": int(self.tree.column("#0", "width"))}
         for key in COLUMNS:
             out[key] = int(self.tree.column(key, "width"))
+        out["protocol"] = int(self._proto_base)  # the base width, not the filled one
         return out
 
     def prefs(self) -> dict:
@@ -297,7 +340,13 @@ class Sidebar(ttk.Frame):
 
     def _on_release(self, event: Any) -> None:
         region = self.tree.identify_region(event.x, event.y)
-        if region == "separator":
+        if self._sep_press:  # finish the press on any release, wherever the pointer is
+            self._sep_press = False
+            width = int(self.tree.column("protocol", "width"))
+            if self._sep_protocol and width != self._press_width:
+                self._proto_base = width  # the user's width is the base
+            self._sep_protocol = False
+            self.tree.column("protocol", minwidth=self._proto_base)
             self._save_prefs()
         elif region in ("tree", "cell") and self._block is None:
             iid = self.tree.identify_row(event.y)

@@ -114,8 +114,10 @@ class MovieExportDialog(tk.Toplevel):
         self.cancel_button = ttk.Button(btns, text="Cancel", command=self.cancel)
         self.cancel_button.pack(side=tk.LEFT)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
+        self._ready_after: Optional[str] = None
         self._view_changed()
         self._format_changed()
+        self._sync_ready()
 
     # ----- inputs -----
 
@@ -137,8 +139,59 @@ class MovieExportDialog(tk.Toplevel):
     def axis_name(self) -> str:
         return mv.normalize_axis(self._axis.get())
 
+    def _frames_missing(self) -> bool:
+        """True for the Frame axis while the scan holds frame 0 only (preview): such a movie would repeat it."""
+        probe = getattr(self._src, "frames_ready", None)
+        if self.axis_name() != "frame" or not callable(probe):
+            return False
+        try:
+            return not bool(probe())
+        except Exception:
+            return False
+
+    def _frames_loading(self) -> bool:
+        probe = getattr(self._src, "frames_loading", None)
+        if not callable(probe):
+            return False
+        try:
+            return bool(probe())
+        except Exception:
+            return False
+
+    def _request_frames(self) -> None:
+        """Ask the source to start the Full load (only on a user action, never from the poll)."""
+        ask = getattr(self._src, "request_frames", None)
+        if callable(ask):
+            try:
+                ask()
+            except Exception:
+                pass
+
+    def _sync_ready(self) -> None:
+        """Save stays off for the Frame axis until every frame is loaded, and the popup says why."""
+        self._ready_after = None
+        if self._job is not None:
+            return
+        missing = self._frames_missing()
+        self.save_button.state(["disabled" if missing else "!disabled"])
+        if missing:
+            if self._frames_loading():
+                self._msg.configure(text="Save needs all frames: loading all frames...")
+            else:
+                self._msg.configure(text="Save needs all frames: run a Full load first (pick the Frame axis "
+                                         "again, or press Full load).")
+            try:
+                self._ready_after = self.after(300, self._sync_ready)
+            except tk.TclError:
+                self._ready_after = None
+        elif self._msg.cget("text").startswith("Save needs all frames"):
+            self._msg.configure(text="")
+
     def _axis_changed(self) -> None:
         """The range follows the picked axis: all its indices by default."""
+        if self._frames_missing() and not self._frames_loading():
+            self._request_frames()
+        self._sync_ready()
         try:
             n = max(int(self._src.axis_count(self.axis_name())), 1)
         except Exception:
@@ -173,8 +226,8 @@ class MovieExportDialog(tk.Toplevel):
 
     # ----- run -----
 
-    def start(self, path: Optional[str] = None) -> None:
-        if self._job is not None:
+    def start(self, path: Optional[str] = None, *, step: int = 1) -> None:
+        if self._job is not None or self._frames_missing():
             return
         try:
             s = self.settings()
@@ -187,7 +240,7 @@ class MovieExportDialog(tk.Toplevel):
             return
         if not target.lower().endswith(suffix):
             target += suffix
-        self._frames = list(range(s["start"], s["end"] + 1))
+        self._frames = list(range(s["start"], s["end"] + 1, max(int(step), 1)))
         self._pos = 0
         self._axis_run = s["axis"]
         self._origin = int(self._src.axis_index(self._axis_run))
@@ -289,6 +342,15 @@ class MovieExportDialog(tk.Toplevel):
         else:
             self._msg.configure(text=f"Error: {err}")
         self.save_button.state(["!disabled"])
+
+    def destroy(self) -> None:
+        after, self._ready_after = getattr(self, "_ready_after", None), None
+        if after is not None:
+            try:
+                self.after_cancel(after)
+            except Exception:
+                pass
+        super().destroy()
 
     def cancel(self) -> None:
         """Cancel a running export (the partial file is removed), else close the popup."""

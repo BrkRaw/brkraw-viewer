@@ -57,7 +57,7 @@ def test_entry_point_and_version(env):
     api = env.viewer_api
     assert isinstance(api, ViewerAPI)
     assert env.viewer_api is api
-    assert api.api_version == "1.0" and isinstance(api.api_version, str)
+    assert api.api_version == "1.1" and isinstance(api.api_version, str)
     assert getattr(env, "viewer_api", None) is api
 
 
@@ -85,7 +85,7 @@ def test_rois_add_list_remove_clear(env, api):
     assert (a, b) == ("R1", "R2")
     rows = api.rois.list()
     assert [r["id"] for r in rows] == ["R1", "R2"]
-    assert set(rows[0]) == {"id", "shape", "axis", "index", "n", "colour", "geometry"}
+    assert set(rows[0]) == {"id", "shape", "axis", "index", "thickness", "n", "colour", "geometry"}
     assert rows[0]["shape"] == "rect" and rows[0]["axis"] == 2 and rows[0]["index"] == 1 and rows[0]["n"] == 4
     assert rows[0]["colour"] != rows[1]["colour"]
     api.rois.remove("R1")
@@ -238,7 +238,7 @@ def test_event_names_are_the_specified_set():
     assert set(EVENT_NAMES) == {
         "crosshair_changed", "frame_changed", "scan_changed", "roi_added", "roi_removed",
         "roi_changed", "viewer_ready", "viewer_invalidated", "external_opened", "external_closed", "derived_shown", "derived_closed",
-        "window_changed", "underlay_changed",
+        "window_changed", "underlay_changed", "roi_selected", "load_changed", "layout_changed",
     }
 
 

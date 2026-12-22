@@ -10,7 +10,8 @@ from brkraw_viewer.app.services.viewer_config import REGISTRY_PATH_ENV
 
 _ICON_REF: tk.PhotoImage | None = None
 
-WINDOW_WIDTH = 1350
+# 1350 plus the 30 px fold strip of the left panel, so the views keep their width.
+WINDOW_WIDTH = 1380
 WINDOW_HEIGHT = 640
 MIN_WIDTH = 800
 MIN_HEIGHT = 600

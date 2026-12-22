@@ -1,6 +1,6 @@
-"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.0).
+"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.1).
 
-One facade with ``layers``, ``rois``, ``view`` and ``events``. Every call is main-thread
+One facade with ``layers``, ``rois``, ``view``, ``timecourse``, ``loading``, ``movie`` and ``events``. Every call is main-thread
 only (RuntimeError elsewhere); bad input raises ValueError and is never clamped silently.
 It imports no Tk.
 """
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("brkraw_viewer.viewer_api")
 
-API_VERSION = "1.0"
+API_VERSION = "1.1"
 EVENT_NAMES = (
     "crosshair_changed",
     "frame_changed",
@@ -37,6 +37,9 @@ EVENT_NAMES = (
     "derived_shown",
     "derived_closed",
     "underlay_changed",
+    "roi_selected",
+    "load_changed",
+    "layout_changed",
 )
 SPACES = ("raw", "scanner", "subject_ras")
 
@@ -89,18 +92,69 @@ class ROIsAPI:
 
     def list(self) -> List[dict]:
         """ROIs in creation order: ``id``, ``shape``, ``geometry`` (list of numbers), ``axis``, ``index``,
-        ``n`` (voxels) and ``colour``."""
+        ``thickness`` (slices), ``n`` (voxels in all its slices) and ``colour``."""
         _main_thread()
         return [
             {"id": r["id"], "shape": r["shape"], "geometry": [float(v) for v in r["geometry"]],
-             "axis": r["axis"], "index": r["index"],
+             "axis": r["axis"], "index": r["index"], "thickness": int(r["thickness"]),
              "n": int(r["n_mask"]), "colour": r["colour"]}
             for r in self._ctl.rois()
         ]
 
-    def add(self, shape: str, geometry: Sequence[float], axis: int = 2, index: Optional[int] = None) -> str:
+    def add(
+        self, shape: str, geometry: Sequence[float], axis: int = 2, index: Optional[int] = None, thickness: int = 1
+    ) -> str:
+        """Add a ROI; ``thickness`` (odd, 1 or more) is the number of slices along ``axis`` it covers."""
         _main_thread()
-        return self._ctl.set_roi(shape, geometry, axis=axis, index=index)
+        return self._ctl.set_roi(shape, geometry, axis=axis, index=index, thickness=thickness)
+
+    @property
+    def selected(self) -> Optional[str]:
+        """The id of the selected ROI, or None (the Voxel tab). Set an id or None like clicking a ROI tab."""
+        _main_thread()
+        rid = self._ctl._active_roi_id
+        return rid if rid in self._ctl._rois else None
+
+    @selected.setter
+    def selected(self, roi_id: Optional[str]) -> None:
+        _main_thread()
+        if roi_id is not None and roi_id not in self._ctl._rois:
+            raise ValueError(f"roi_id: got {roi_id!r}, expected None or one of {sorted(self._ctl._rois)}")
+        self._ctl.on_viewer_roi_select(roi_id)
+
+    def update(
+        self,
+        roi_id: str,
+        *,
+        geometry: Optional[Sequence[float]] = None,
+        axis: Optional[int] = None,
+        index: Optional[int] = None,
+        thickness: Optional[int] = None,
+    ) -> None:
+        """Redraw ROI ``roi_id`` in place (id, colour and tab stay); an argument left None keeps its value.
+
+        Fires ``roi_changed`` for the redraw and again when the new timecourse is in. ValueError for an unknown ROI, a ROI without a drawing yet, a ROI drawn on
+        the underlay, or bad geometry, axis, index or thickness (nothing changes then)."""
+        _main_thread()
+        ctl = self._ctl
+        roi = ctl._rois.get(roi_id)
+        if roi is None:
+            raise ValueError(f"roi_id: got {roi_id!r}, expected one of {sorted(ctl._rois)}")
+        if roi.get("mask") is None:
+            raise ValueError(f"roi_id: {roi_id!r} has no drawing yet, expected a drawn ROI (use add)")
+        if roi.get("view") is not None:
+            raise ValueError(f"roi_id: {roi_id!r} was drawn on the underlay, expected a ROI of the shown scan (remove and add)")
+        ctl._roi_replace = roi_id
+        try:
+            ctl.set_roi(
+                roi["shape"],
+                roi["geometry"] if geometry is None else geometry,
+                axis=roi["axis"] if axis is None else _int("axis", axis),
+                index=roi["index"] if index is None else _int("index", index),
+                thickness=int(roi["thickness"]) if thickness is None else _int("thickness", thickness),
+            )
+        finally:
+            ctl._roi_replace = None
 
     def remove(self, roi_id: str) -> None:
         _main_thread()
@@ -268,6 +322,180 @@ class ViewAPI:
             raise ValueError(f"space: got {value!r}, expected one of {list(SPACES)}")
         self._ctl.on_viewer_space_change(value)
 
+    @property
+    def layout(self) -> str:
+        """The viewport layout: ``"1x3"`` (the three views in a row, the default), ``"2x2"``, ``"single"`` or ``"mosaic"`` (the layout icons follow)."""
+        _main_thread()
+        return str(self._ctl.viewport_layout_state()["layout"])
+
+    @layout.setter
+    def layout(self, value: str) -> None:
+        _main_thread()
+        from ...ui.tabs.viewer.viewport_layout import LAYOUTS
+
+        if value not in LAYOUTS:
+            raise ValueError(f"layout: got {value!r}, expected one of {list(LAYOUTS)}")
+        self._ctl.set_viewport_layout(layout=value)
+
+    @property
+    def single_view(self) -> str:
+        """The view the single layout shows: ``"x"``, ``"y"``, ``"z"`` or ``"3d"`` (the view picker follows)."""
+        _main_thread()
+        return str(self._ctl.viewport_layout_state()["single_view"])
+
+    @single_view.setter
+    def single_view(self, value: str) -> None:
+        _main_thread()
+        from ...ui.tabs.viewer.viewport_layout import AXES
+
+        if value not in AXES:
+            raise ValueError(f"single_view: got {value!r}, expected one of {list(AXES)}")
+        self._ctl.set_viewport_layout(single_view=value)
+
+    def fit(self) -> None:
+        """Zoom 1x: the image fits its pane (the zoom control follows)."""
+        _main_thread()
+        self._ctl.fit_view()
+
+    @property
+    def direction_labels(self) -> bool:
+        """Whether the orientation direction labels are drawn (the Direction labels checkbox follows)."""
+        _main_thread()
+        return bool(self._ctl.direction_labels_enabled())
+
+    @direction_labels.setter
+    def direction_labels(self, value: bool) -> None:
+        _main_thread()
+        if not isinstance(value, bool):
+            raise ValueError(f"direction_labels: got {value!r}, expected True or False")
+        self._ctl.on_viewer_direction_labels_change(value)
+
+
+class TimecourseAPI:
+    """The Timecourse panel under the viewports."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    @property
+    def is_open(self) -> bool:
+        """True while the panel is unfolded; set True to unfold, False to fold."""
+        _main_thread()
+        panel = self._ctl._timecourse_panel()
+        return False if panel is None else not bool(panel.folded)
+
+    @is_open.setter
+    def is_open(self, value: bool) -> None:
+        _main_thread()
+        if not isinstance(value, bool):
+            raise ValueError(f"is_open: got {value!r}, expected True or False")
+        panel = self._ctl._timecourse_panel()
+        if panel is None:
+            raise ValueError("timecourse: got no Viewer tab window, expected a running viewer window")
+        panel.unfold() if value else panel.fold()
+
+    @property
+    def selected(self) -> str:
+        """The shown tab: ``"voxel"`` or a ROI id; set it like clicking that tab."""
+        _main_thread()
+        panel = self._ctl._timecourse_panel()
+        if panel is not None:
+            return str(panel.current)
+        rid = self._ctl._active_roi_id
+        return rid if rid in self._ctl._rois else "voxel"
+
+    @selected.setter
+    def selected(self, key: str) -> None:
+        _main_thread()
+        ctl = self._ctl
+        if key != "voxel" and key not in ctl._rois:
+            raise ValueError(f"selected: got {key!r}, expected 'voxel' or one of {sorted(ctl._rois)}")
+        ctl.on_viewer_timecourse_select(key)
+        ctl._sync_panel_selection()
+
+
+class LoadingAPI:
+    """Preview and Full load of the shown scan."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    @property
+    def state(self) -> dict:
+        """``{"mode": "none" | "preview" | "loading", "frames": int, "percent": float or None}``
+        (``percent`` only while loading)."""
+        _main_thread()
+        st = self._ctl._load_state()
+        mode = str(st["mode"])
+        return {"mode": mode, "frames": int(st["frames"]),
+                "percent": float(st["percent"]) if mode == "loading" else None}
+
+    def full_load(self, *, wait: bool = False, timeout: Optional[float] = None) -> bool:
+        """Start a Full load like the button. Returns True when all frames are loaded already, or when the
+        load started (``wait=False``) or finished (``wait=True``; the Tk loop keeps running, TimeoutError after
+        ``timeout`` seconds, ValueError when the load ends without the frames: cancelled or failed).
+        False when a load cannot start."""
+        _main_thread()
+        ctl = self._ctl
+        if ctl._full_job_id is None:
+            if not ctl._in_preview():
+                return True
+            if not ctl.start_full_load():
+                return False
+        if not wait:
+            return True
+        end = None if timeout is None else time.monotonic() + float(timeout)
+        while True:
+            if ctl._full_job_id is None:
+                if ctl._in_preview():
+                    raise ValueError("Full load: ended without the frames (cancelled or failed)")
+                return True
+            if end is not None and time.monotonic() >= end:
+                raise TimeoutError(f"Full load not finished after {float(timeout):g} s.")
+            ctl._pump_events()
+            time.sleep(0.005)
+
+    def cancel(self) -> None:
+        """Cancel a running Full load (no-op when none runs)."""
+        _main_thread()
+        self._ctl.cancel_full_load()
+
+
+class MovieAPI:
+    """Movie export of the shown views, as the Save movie dialog does it."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    def export(
+        self,
+        path: Any,
+        *,
+        view: str,
+        axis: str,
+        start: Optional[int] = None,
+        stop: Optional[int] = None,
+        step: int = 1,
+        fps: Optional[int] = None,
+        scale: int = 1,
+        fmt: Optional[str] = None,
+    ) -> int:
+        """Write a movie of ``view`` (``xy``, ``xz``, ``zy``, ``mosaic`` in the mosaic layout, or ``3d``) stepping
+        ``axis`` (``frame``, ``x``, ``y`` or ``z``); returns the number of frames.
+
+        ``start`` (first index, default 0), ``stop`` (end, exclusive, default the axis length) and ``step`` pick the
+        indices; ``fps`` defaults to the playback speed of the Frame row (1..60); ``scale`` is the whole-pixel
+        enlargement 1..8; ``fmt`` is ``"apng"`` or ``"gif"`` (default: from the ``path`` suffix, else apng). A
+        missing suffix is added. The viewer is put back where it was. ValueError for bad input or a Frame movie from
+        a preview (run ``loading.full_load(wait=True)`` first)."""
+        _main_thread()
+        if not isinstance(path, (str, Path)) or not str(path):
+            raise ValueError(f"path: got {path!r}, expected a file path")
+        return self._ctl.export_movie(
+            path, view=view, axis=axis, start=0 if start is None else start, stop=stop,
+            step=step, fps=fps, scale=scale, fmt=fmt,
+        )
+
 
 class PlotsAPI:
     """Curves of extensions in the label plot window (one window per key)."""
@@ -432,6 +660,9 @@ class ViewerAPI:
         self.rois = ROIsAPI(ctl)
         self.view = ViewAPI(ctl)
         self.plots = PlotsAPI(ctl)
+        self.timecourse = TimecourseAPI(ctl)
+        self.loading = LoadingAPI(ctl)
+        self.movie = MovieAPI(ctl)
 
     def log(self, text: str, level: str = "INFO", source: Optional[str] = None) -> None:
         """Write ``text`` to the viewer's Log window (safe from any thread).

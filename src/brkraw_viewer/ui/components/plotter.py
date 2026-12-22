@@ -483,22 +483,28 @@ class PlotCanvas(ttk.Frame):
         ny: int = 4,
         x_fmt: Callable[[float], str] | None = None,
         y_fmt: Callable[[float], str] | None = None,
+        frame_axis: bool = False,
     ) -> None:
         c = self._canvas
         x_fmt = x_fmt or (lambda v: f"{v:g}")
-        y_fmt = y_fmt or (lambda v: f"{v:g}")
+        span_x = x_max - x_min
 
-        # x labels
-        for i in range(nx + 1):
-            x = l + int((r - l) * i / nx)
-            v = x_min + (x_max - x_min) * i / nx
+        # x labels: a frame axis shows whole frames only (each at its own position)
+        x_values = [x_min + span_x * i / nx for i in range(nx + 1)]
+        if frame_axis:
+            x_values = whole_frame_ticks(x_min, x_max, nx)
+            x_fmt = lambda v: str(int(round(v)))  # noqa: E731
+        for v in x_values:
+            x = l + int(round((r - l) * (v - x_min) / span_x)) if span_x else l
             c.create_text(x, b + 6, text=x_fmt(v), fill=self.theme.tick, anchor="n")
 
-        # y labels
-        for j in range(ny + 1):
+        # y labels: fewer ticks when the plot is low, and distinct labels
+        ny = max(1, min(ny, int((b - t) // Y_TICK_MIN_PX)))
+        y_values = [y_min + (y_max - y_min) * j / ny for j in range(ny + 1)]
+        labels = distinct_labels(y_values, y_fmt)
+        for j, text in enumerate(labels):
             y = b - int((b - t) * j / ny)
-            v = y_min + (y_max - y_min) * j / ny
-            c.create_text(l - 6, y, text=y_fmt(v), fill=self.theme.tick, anchor="e")
+            c.create_text(l - 6, y, text=text, fill=self.theme.tick, anchor="e")
 
     def _draw_lines(self, l: int, t: int, r: int, b: int) -> None:
         if self._x is None or not self._ys:
@@ -555,6 +561,7 @@ class PlotCanvas(ttk.Frame):
             y_max=y_max,
             x_fmt=self._x_fmt,
             y_fmt=self._y_fmt,
+            frame_axis=self._x_fmt is None and str(self._meta.x_label).strip().lower() == "frame",
         )
 
         # Downsample
@@ -739,6 +746,32 @@ class PlotCanvas(ttk.Frame):
             self._on_click(float(x_val))
         except Exception:
             return
+
+
+Y_TICK_MIN_PX = 28  # the least height (px) one y tick label may take
+
+
+def whole_frame_ticks(x_min: float, x_max: float, n: int = 4) -> list[float]:
+    """Tick values for a frame axis: whole frames, at most ``n + 1`` of them, ends included, no repeats."""
+    out: list[float] = []
+    for i in range(n + 1):
+        v = float(round(x_min + (x_max - x_min) * i / max(n, 1)))
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def distinct_labels(values: Sequence[float], fmt: Callable[[float], str] | None = None) -> list[str]:
+    """Label texts of ``values`` with ``fmt``; when two different values read the same, show more digits."""
+    fmt = fmt or (lambda v: f"{v:g}")
+    labels = [fmt(v) for v in values]
+    if len(set(labels)) == len(set(values)):
+        return labels
+    for digits in range(2, 10):
+        labels = [f"{v:.{digits}g}" for v in values]
+        if len(set(labels)) == len(set(values)):
+            break
+    return labels
 
 
 def _downsample_indices(n: int, max_points: int) -> list[int]:

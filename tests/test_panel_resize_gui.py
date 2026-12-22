@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import pytest
 from tkinter import ttk
 
 from brkraw_viewer.app.controller import viewer as viewer_module
@@ -197,8 +198,7 @@ def test_roi_and_orientation_buttons_right_aligned(gui):
     for button in (panel.tool_box.delete_button, panel._reset_button):
         row = button.master
         assert row.winfo_width() - (button.winfo_x() + button.winfo_width()) <= 1, button
-    plot = panel.tool_box.plot_button
-    assert plot.master is panel.tool_box.delete_button.master and plot.winfo_x() < panel.tool_box.delete_button.winfo_x()
+    assert not hasattr(panel.tool_box, "plot_button")
     assert int(panel.tool_box.tree.cget("height")) == 4
 
 
@@ -207,7 +207,7 @@ def test_roi_tools_and_plot_share_one_row(gui):
     _expand_all(gui, panel)
     box = panel.tool_box
     _settle(gui)
-    ys = {b.winfo_rooty() for b in (*box.tool_buttons.values(), box.plot_button, box.delete_button)}
+    ys = {b.winfo_rooty() for b in (*box.tool_buttons.values(), box.delete_button)}
     assert max(ys) - min(ys) <= 2
 
 
@@ -222,7 +222,10 @@ def test_reset_sits_on_the_flip_row(gui):
     assert reset.winfo_rootx() > max(w.winfo_rootx() for w in flips)  # RESET at the right end
     assert abs(reset.winfo_rooty() - flips[0].winfo_rooty()) <= 8
     assert int(reset.master.grid_info()["row"]) == 3  # no separate button row below Flip
-    assert not [w for w in panel.orientation_frame.grid_slaves(row=4)]
+    assert panel.orientation_frame.grid_slaves(row=4) == []  # Direction labels moved to Control (WI-0673)
+    assert panel.direction_labels_check.master is panel.control_frame
+    assert int(panel.direction_labels_check.grid_info()["row"]) == 1
+    assert int(panel._zoom_entry.master.grid_info()["row"]) == 2
 
 
 def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
@@ -230,14 +233,15 @@ def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
     panel.sections["Control"].set_expanded(True)
     _settle(gui)
     entry, scale = panel._zoom_entry, panel._zoom_scale
-    assert int(entry.cget("width")) == 8
+    assert int(entry.cget("width")) == 6
     assert int(entry.grid_info()["row"]) == int(scale.grid_info()["row"])
     assert abs(entry.winfo_rooty() + entry.winfo_height() // 2 - scale.winfo_rooty() - scale.winfo_height() // 2) <= 12
     zoom_box = scale.master
-    assert int(zoom_box.grid_columnconfigure(1)["weight"]) == 1
+    assert int(zoom_box.grid_columnconfigure(0)["weight"]) == 1
     sticky = str(scale.grid_info()["sticky"])
     assert "e" in sticky and "w" in sticky
-    assert scale.winfo_x() + scale.winfo_width() >= zoom_box.winfo_width() - 2
+    assert scale.winfo_rootx() + scale.winfo_width() <= entry.winfo_rootx() + 1  # the field is at the right end
+    assert entry.winfo_x() + entry.winfo_width() >= zoom_box.winfo_width() - 2
     assert scale.winfo_width() > entry.winfo_width()
     # the RGB indicator is hidden until the data is RGB
     assert not panel._rgb_check.winfo_ismapped()
@@ -257,18 +261,33 @@ def test_sections_are_framed_cards(gui):
 # ---- compact default width and icon buttons (WI-0246) ----
 
 
-def test_default_width_is_compact_and_not_driven_by_content(gui):
+def test_default_width_is_compact_and_fits_all_sections_open(gui):
     from brkraw_viewer.ui.tabs.viewer.layout import DEFAULT_PANEL_WIDTH, scaled
 
     panel = _panel(gui)
     _expand_all(gui, panel)
-    want = max(scaled(panel, DEFAULT_PANEL_WIDTH), MIN_PANEL_WIDTH)
-    assert panel.default_width() == want
+    want = panel.default_width()
+    assert want >= max(scaled(panel, DEFAULT_PANEL_WIDTH), MIN_PANEL_WIDTH)
     if float(panel.tk.call("tk", "scaling")) <= 96.0 / 72.0 + 0.01:
         assert panel.default_width() <= 360
     assert panel.reset_panel_width() == panel.default_width()
     _settle(gui)
     assert panel.winfo_width() == want
+
+
+@pytest.mark.parametrize("size", ["1380x900", "1920x1080"])
+def test_no_horizontal_bar_at_the_start_width(gui, size):
+    from test_control_box_layout_gui import _add_image, _select
+
+    gui.root.geometry(size)
+    panel = _panel(gui)
+    _settle(gui)
+    _select(gui, _add_image(gui, "img"))
+    panel.reset_panel_width()
+    _expand_all(gui, panel)
+    _settle(gui)
+    assert not panel._hscroll.winfo_ismapped()
+    assert panel._inner.winfo_reqwidth() <= panel._canvas.winfo_width()
 
 
 def test_each_section_requests_no_more_than_the_default_width(gui):
@@ -302,7 +321,7 @@ def test_tool_buttons_are_icons_with_tooltips(gui):
     names = {
         "Add": seg.paint.add_button, "Remove": seg.paint.remove_button, "Rename": seg.paint.rename_button,
         "Plot": seg.plot_button, "Import labels...": seg.paint._import, "Save label...": seg.paint._save,
-        "Undo": seg.paint._undo_btn, "Delete ROI": roi.delete_button, "ROI Plot": roi.plot_button,
+        "Undo": seg.paint._undo_btn, "Delete ROI": roi.delete_button,
     }
     for name, btn in names.items():
         assert str(btn.cget("compound")) == "image", name

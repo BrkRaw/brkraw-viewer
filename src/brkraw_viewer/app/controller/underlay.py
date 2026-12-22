@@ -642,7 +642,7 @@ class UnderlayMixin:
 
     # ----- ROIs drawn on the underlay -----
 
-    def _set_roi_from_view(self, shape: str, geometry: Any, axis: int) -> str:
+    def _set_roi_from_view(self, shape: str, geometry: Any, axis: int, thickness: int = 1) -> str:
         """A ROI drawn in render pixels: it measures the shown scan's voxels whose centres fall inside."""
         render, shown = self._ul_grid, self._display_grid()
         if render is None or shown is None or self._ul_cursor is None:
@@ -653,7 +653,7 @@ class UnderlayMixin:
             shape, geometry, axis, vi, render.affine, shown.affine, shown.shape, render.shape
         )
         view = (str(shape), tuple(float(g) for g in geometry), axis, vi, render.shape, render.affine.tobytes())
-        return self._add_roi(shape, geom_s, axis_s, index_s, mask, view=view)
+        return self._add_roi(shape, geom_s, axis_s, index_s, mask, view=view, thickness=thickness)
 
     def _underlay_outline(self, roi: dict) -> Optional[tuple]:
         """``(shape, geometry, axis)`` of a ROI in render pixels, or None when it cannot be placed."""

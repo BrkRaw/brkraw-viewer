@@ -8,6 +8,7 @@ from typing import Optional, Sequence, Any, cast
 from brkraw.api.types import AffineSpace, SubjectType, SubjectPose
 from brkraw_viewer.app.protocols import MainCallbacks, ViewerView
 
+from brkraw_viewer.ui.components.tooltip import Tooltip
 from .top import TopBar
 from .subject_bar import SubjectBar
 from .sidebar import Sidebar
@@ -90,8 +91,23 @@ class MainWindow(ttk.Frame):
         paned.columnconfigure(0, weight=1)
         paned.rowconfigure(0, weight=1)
 
+        # Left pane: the panel (scan tree or NIfTI navigator) and a fold strip on its inner (right) edge, the
+        # same kind of strip as the one of the right panel of the Viewer tab.
+        self._left = ttk.Frame(paned)
+        self._left.columnconfigure(0, weight=1)
+        self._left.columnconfigure(1, weight=0)
+        self._left.rowconfigure(0, weight=1)
+        self._left_open = True
+        self._left_width: Optional[int] = None  # remembered open width
+        self._left_applied = False
+        self._auto_width: int | None = None
+        self._last_sash: int | None = None
+        self._left_handle = ttk.Button(self._left, text="\u25c2", width=2, command=self.toggle_left_panel)
+        self._left_handle.grid(row=0, column=1, sticky="ns", padx=(2, 0))
+        self._left_tip = Tooltip(self._left_handle, "Show or hide the file panel")
+
         self.sidebar = Sidebar(
-            paned,
+            self._left,
             on_select_scan=self._cb.on_select_scan,
             on_select_reco=self._cb.on_select_reco,
             get_prefs=getattr(self._cb, "scan_list_prefs", None),
@@ -108,11 +124,13 @@ class MainWindow(ttk.Frame):
             self.tabs.register_tab(title, lambda parent, b=builder: b(parent, self._cb))
         self.tabs.build_tabs()
 
-        paned.add(self.sidebar, weight=0)
+        self.sidebar.grid(row=0, column=0, sticky="nsew", in_=self._left)
+        paned.add(self._left, weight=0)
         paned.add(self.tabs, weight=1)
         self._paned = paned
         self._restore_sidebar_width()
         paned.bind("<ButtonRelease-1>", self._save_sidebar_width, add="+")
+        paned.bind("<Configure>", self._on_paned_configure, add="+")
 
     def _scan_list_prefs(self) -> dict:
         getter = getattr(self._cb, "scan_list_prefs", None)
@@ -121,31 +139,132 @@ class MainWindow(ttk.Frame):
         except Exception:
             return {}
 
+    _LEFT_MIN = 150
+
+    # ``_left_width`` is the width of the panel WITHOUT the fold strip, as the user chose it (saved as
+    # ``sidebar_width``); None means "the width the panel asks for". The sash is that width plus the strip.
+
     def _restore_sidebar_width(self) -> None:
-        width = self._scan_list_prefs().get("sidebar_width")
-        if not isinstance(width, (int, float)) or int(width) < 120:
+        prefs = self._scan_list_prefs()
+        width = prefs.get("sidebar_width")
+        if isinstance(width, (int, float)) and int(width) >= self._LEFT_MIN:
+            self._left_width = int(width)
+        else:
+            self._left_width = None
+        self._left_open = prefs.get("sidebar_open") is not False
+        self._apply_left_state()
+        self.after_idle(self._apply_left_width)
+
+    def _on_paned_configure(self, _event: object = None) -> None:
+        # The sash cannot be placed before the paned window has a size: place it on the first real size.
+        if self._left_applied:
             return
+        self._apply_left_width()
 
-        def _apply() -> None:
+    def _handle_width(self) -> int:
+        try:
+            return int(self._left_handle.winfo_reqwidth()) + 2
+        except tk.TclError:
+            return 30
+
+    def _panel_width(self) -> int:
+        """Width of the open panel without the strip: the saved one, else what the panel asks for."""
+        if self._left_width:
+            return int(self._left_width)
+        if self._auto_width is None:
+            # Taken once, when the pane gets its first real size; no idle work is run here.
             try:
-                self._paned.sashpos(0, int(width))
+                self._auto_width = max(self._LEFT_MIN, int(self._left_panel().winfo_reqwidth()))
             except tk.TclError:
-                pass
+                return self._LEFT_MIN
+        return self._auto_width
 
-        self.after_idle(_apply)
+    def _apply_left_width(self) -> None:
+        try:
+            if int(self._paned.winfo_width()) <= 1:
+                return
+            if self._left_open:
+                sash = self._panel_width() + self._handle_width()
+            else:
+                sash = self._handle_width()
+            if int(self._paned.sashpos(0)) != int(sash):
+                self._paned.sashpos(0, int(sash))
+            self._last_sash = int(sash)
+            self._left_applied = True
+        except tk.TclError:
+            pass
+
+    def _left_panel(self) -> tk.Misc:
+        return self.nifti_nav if self.nifti_nav is not None else self.sidebar
+
+    def _apply_left_state(self) -> None:
+        panel = self._left_panel()
+        if self._left_open:
+            panel.grid()
+            self._left_handle.configure(text="\u25c2")
+        else:
+            panel.grid_remove()
+            self._left_handle.configure(text="\u25b8")
+
+    def left_panel_open(self) -> bool:
+        return self._left_open
+
+    def toggle_left_panel(self) -> None:
+        self.set_left_panel_open(not self._left_open)
+
+    def _remember_dragged_width(self) -> None:
+        """Keep the panel width when the user moved the sash (a width nobody chose stays automatic)."""
+        try:
+            width = int(self._paned.sashpos(0)) - self._handle_width()
+        except tk.TclError:
+            return
+        sash = width + self._handle_width()
+        if self._last_sash is None or abs(sash - self._last_sash) <= 2:
+            return  # the sash is where the program put it: nobody chose this width
+        if width >= self._LEFT_MIN:
+            self._left_width = width
+
+    def set_left_panel_open(self, is_open: bool, *, save: bool = True) -> None:
+        is_open = bool(is_open)
+        if is_open == self._left_open:
+            return
+        if not is_open:
+            self._remember_dragged_width()
+        self._left_open = is_open
+        self._apply_left_state()
+        self._apply_left_width()
+        if save:
+            self._save_sidebar_width()
+
+    def unfold_left_panel(self) -> None:
+        """Opening data shows the file panel, even when it was folded."""
+        if self._left_open:
+            self._apply_left_state()
+            self._apply_left_width()
+            return
+        self.set_left_panel_open(True)
 
     def sidebar_width(self) -> int:
+        """Width of the left panel without the fold strip."""
         try:
-            return int(self._paned.sashpos(0))
+            return int(self._paned.sashpos(0)) - self._handle_width()
         except tk.TclError:
-            return int(self.sidebar.winfo_width())
+            return int(self._left.winfo_width()) - self._handle_width()
 
     def _save_sidebar_width(self, _event: object = None) -> None:
+        if self._left_open:
+            self._remember_dragged_width()
+        else:
+            self._apply_left_width()  # folded: the sash stays at the strip
         handler = getattr(self._cb, "on_scan_list_prefs_change", None)
         if not callable(handler):
             return
         prefs = self.sidebar.prefs()
-        prefs["sidebar_width"] = self.sidebar_width()
+        if self._left_width:
+            prefs["sidebar_width"] = int(self._left_width)
+        else:
+            prefs.pop("sidebar_width", None)
+        prefs["sidebar_open"] = bool(self._left_open)
         try:
             handler(prefs)
         except Exception:
@@ -177,7 +296,7 @@ class MainWindow(ttk.Frame):
             tab_w = int(self.tabs.get_tab("Viewer")._tab_instance.frame.winfo_width())  # type: ignore[attr-defined]
             chrome = int(self.winfo_toplevel().winfo_width()) - tab_w
             if tab_w <= 1 or chrome < 0:
-                chrome = int(self.sidebar.winfo_reqwidth()) + 60
+                chrome = int(self._left.winfo_reqwidth()) + 60
             return box_w + chrome
         except Exception:
             return 0
@@ -344,14 +463,10 @@ class MainWindow(ttk.Frame):
 
     def show_nifti_navigator(self, tree: Any, select: Optional[str] = None) -> None:
         """Replace the scan tree by the file navigator of ``tree`` (a ``niftiinfo.TreeNode``); keep the sash."""
-        try:
-            width = int(self._paned.sashpos(0))
-        except tk.TclError:
-            width = 0
         if self.nifti_nav is None:
             cb = self._cb
             self.nifti_nav = NiftiNavigator(
-                self._paned,
+                self._left,
                 on_select=getattr(cb, "on_nifti_select", lambda p: None),
                 on_open=getattr(cb, "on_nifti_select", None),
                 on_add_image=getattr(cb, "on_nifti_add_image", None),
@@ -360,37 +475,19 @@ class MainWindow(ttk.Frame):
                 get_prefs=getattr(cb, "nifti_list_prefs", None),
                 on_prefs_change=getattr(cb, "on_nifti_list_prefs_change", None),
             )
-            try:
-                self._paned.forget(self.sidebar)
-            except tk.TclError:
-                pass
-            self._paned.insert(0, self.nifti_nav, weight=0)
-            if width > 120:
-                self.after_idle(lambda: self._set_sash(width))
+            self.sidebar.grid_remove()
+            self.nifti_nav.grid(row=0, column=0, sticky="nsew", in_=self._left)
         self.nifti_nav.set_tree(tree, select)
+        self.unfold_left_panel()
 
     def hide_nifti_navigator(self) -> None:
         if self.nifti_nav is None:
             return
-        try:
-            width = int(self._paned.sashpos(0))
-        except tk.TclError:
-            width = 0
-        try:
-            self._paned.forget(self.nifti_nav)
-        except tk.TclError:
-            pass
+        self.nifti_nav.grid_forget()
         self.nifti_nav.destroy()
         self.nifti_nav = None
-        self._paned.insert(0, self.sidebar, weight=0)
-        if width > 120:
-            self.after_idle(lambda: self._set_sash(width))
-
-    def _set_sash(self, width: int) -> None:
-        try:
-            self._paned.sashpos(0, int(width))
-        except tk.TclError:
-            pass
+        self.sidebar.grid(row=0, column=0, sticky="nsew", in_=self._left)
+        self._apply_left_state()
 
     def nifti_navigator_active(self) -> bool:
         return self.nifti_nav is not None
@@ -398,6 +495,12 @@ class MainWindow(ttk.Frame):
     def set_nifti_selected(self, path: str) -> None:
         if self.nifti_nav is not None:
             self.nifti_nav.select_path(path, notify=False)
+
+    def set_viewer_space(self, space: str) -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_space"):
+            target.set_space(space)
 
     def set_viewer_space_locked(self, locked: bool, tooltip: str = "") -> None:
         tab = self.tabs.get_tab("Viewer")
@@ -407,6 +510,8 @@ class MainWindow(ttk.Frame):
 
     def set_scan_list(self, scan_ids: Sequence[Any]) -> None:
         self.sidebar.set_scan_list(list(scan_ids))
+        if len(list(scan_ids)) and self.nifti_nav is None:
+            self.unfold_left_panel()
 
     def set_reco_list(self, reco_ids: Sequence[tuple[int, str]] | Sequence[int]) -> None:
         # Normalize to the exact list type expected by Sidebar.
@@ -487,6 +592,7 @@ class MainWindow(ttk.Frame):
         zoom_scale: float | None = None,
         window: tuple[float, float] | None = None,
         layers: dict | None = None,
+        direction_labels: dict | None = None,
     ) -> None:
         tab = self.tabs.get_tab("Viewer")
         target = getattr(tab, "_tab_instance", None)
@@ -503,6 +609,7 @@ class MainWindow(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers,
+                direction_labels=direction_labels,
             )
 
     def stop_viewer_playback(self) -> None:
@@ -532,6 +639,20 @@ class MainWindow(ttk.Frame):
         target = getattr(tab, "_tab_instance", None)
         right = getattr(target, "right", None)
         return getattr(right, "timecourse", None)
+
+    def viewer_right_panel(self):
+        """The right panel of the Viewer tab (viewports, layout, frame row, movie), or None."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        return getattr(target, "right", None)
+
+    def set_viewer_direction_labels(self, enabled: bool) -> None:
+        """Make the Direction labels checkbox of the Viewer tab show ``enabled``."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        top = getattr(target, "top", None)
+        if top is not None and hasattr(top, "set_direction_labels"):
+            top.set_direction_labels(enabled)
 
     def viewer_roi_tool_on(self) -> None:
         """Press the ROI toggle of the ROI tool box (the next drag on a slice view draws a ROI)."""

@@ -76,3 +76,144 @@ class YRangeControl(ttk.Frame):
         self._ylim = parsed
         self._on_change()
         return True
+
+
+def _fmt_limit(v: float) -> str:
+    return f"{v:.6g}"
+
+
+class YRangeColumn(ttk.Frame):
+    """Compact Y-axis control for a side column: an Auto / Manual combobox over min and max fields.
+
+    Same page API as ``YRangeControl`` (``ylim``, ``set_auto``, ``set_manual``, ``apply``, ``mode_var``,
+    ``min_var``, ``max_var``, ``message_var``) but no Apply button. Auto: the fields are disabled and show the
+    range in use (``set_in_use``). Manual: the fields are enabled and start with that range; Return and focus out
+    apply; a wrong range is marked and not applied.
+    """
+
+    def __init__(self, parent: tk.Misc, on_change: Callable[[], None]) -> None:
+        super().__init__(parent)
+        self._on_change = on_change
+        self._ylim: Optional[Tuple[float, float]] = None
+        self._in_use: Optional[Tuple[float, float]] = None
+        self.mode_var = tk.StringVar(master=self, value="auto")
+        self.min_var = tk.StringVar(master=self, value="")
+        self.max_var = tk.StringVar(master=self, value="")
+        self.message_var = tk.StringVar(master=self, value="")
+        self._choice = tk.StringVar(master=self, value="Auto")
+        try:
+            ttk.Style(self).configure("YBad.TEntry", foreground="#b00020", fieldbackground="#fde8ea")
+        except tk.TclError:
+            pass
+        self.columnconfigure(1, weight=1)
+        ttk.Label(self, text="Y axis").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.combo = ttk.Combobox(
+            self, textvariable=self._choice, values=("Auto", "Manual"), state="readonly", width=7
+        )
+        self.combo.grid(row=0, column=1, columnspan=2, sticky="ew")
+        self.combo.bind("<<ComboboxSelected>>", self._chosen)
+        fields = ttk.Frame(self)
+        fields.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(3, 0))
+        fields.columnconfigure(0, weight=1)
+        fields.columnconfigure(2, weight=1)
+        self.min_entry = ttk.Entry(fields, textvariable=self.min_var, width=6, justify="right")
+        self.min_entry.grid(row=0, column=0, sticky="ew")
+        ttk.Label(fields, text="-").grid(row=0, column=1, padx=3)
+        self.max_entry = ttk.Entry(fields, textvariable=self.max_var, width=6, justify="right")
+        self.max_entry.grid(row=0, column=2, sticky="ew")
+        for entry in (self.min_entry, self.max_entry):
+            entry.bind("<Return>", lambda _e: self._commit())
+            entry.bind("<FocusOut>", lambda _e: self._commit())
+        self._sync()
+
+    @property
+    def ylim(self) -> Optional[Tuple[float, float]]:
+        """None for Auto, else the applied (min, max)."""
+        return self._ylim
+
+    # ----- state -----
+
+    def _manual(self) -> bool:
+        return self.mode_var.get() == "manual"
+
+    def _sync(self) -> None:
+        state = "normal" if self._manual() else "disabled"
+        self.min_entry.configure(state=state)
+        self.max_entry.configure(state=state)
+        self._choice.set("Manual" if self._manual() else "Auto")
+        if not self._manual():
+            self._show_in_use()
+
+    def _show_in_use(self) -> None:
+        if self._in_use is None:
+            self.min_var.set("")
+            self.max_var.set("")
+        else:
+            self.min_var.set(_fmt_limit(self._in_use[0]))
+            self.max_var.set(_fmt_limit(self._in_use[1]))
+
+    def _mark(self, bad: bool) -> None:
+        style = "YBad.TEntry" if bad else "TEntry"
+        for entry in (self.min_entry, self.max_entry):
+            entry.configure(style=style)
+
+    def set_in_use(self, lim: Optional[Tuple[float, float]]) -> None:
+        """The range the plot uses now (shown while Auto; the start of Manual)."""
+        self._in_use = None if lim is None else (float(lim[0]), float(lim[1]))
+        if not self._manual():
+            self._show_in_use()
+
+    # ----- actions -----
+
+    def _chosen(self, _e=None) -> None:
+        if self._choice.get() == "Manual":
+            self.mode_var.set("manual")
+            self._sync()
+            if self._in_use is not None:
+                self._show_in_use()
+                self.apply()
+        else:
+            self._auto()
+
+    def _auto(self) -> None:
+        self.mode_var.set("auto")
+        self._ylim = None
+        self.message_var.set("")
+        self._mark(False)
+        self._sync()
+        self._on_change()
+
+    def set_auto(self) -> None:
+        self._auto()
+
+    def set_manual(self, lo, hi) -> bool:
+        """Switch to Manual with these limits (what typing them and pressing Return does)."""
+        self.mode_var.set("manual")
+        self._sync()
+        self.min_var.set(str(lo))
+        self.max_var.set(str(hi))
+        return self.apply()
+
+    def _commit(self) -> None:
+        if not self._manual():
+            return
+        parsed = parse_range(self.min_var.get(), self.max_var.get())
+        if parsed is not None and parsed == self._ylim:
+            return  # focus out without a change
+        self.apply()
+
+    def apply(self) -> bool:
+        parsed = parse_range(self.min_var.get(), self.max_var.get())
+        if parsed is None:
+            if self._manual():
+                self.message_var.set("Invalid range")
+                self._mark(True)
+            return False
+        self.message_var.set("")
+        self._mark(False)
+        if not self._manual():
+            self.mode_var.set("manual")
+            self._sync()
+        self._ylim = parsed
+        self._on_change()
+        return True

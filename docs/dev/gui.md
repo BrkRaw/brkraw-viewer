@@ -81,8 +81,7 @@ The Tk tests are skipped unless `BRKRAW_VIEWER_SMOKE=1` is set and a display exi
 - `tests/test_checklist_gui.py` drives the real Tk windows (checklist sections,
   including the ROI tool box and zoom).
 - `tests/test_roi_tool_box_gui.py` drives the ROI tool box (placement, modes, mouse buttons,
-  colour). To write the screenshot of the user guide, run it under Xvfb with
-  `BRKRAW_VIEWER_SHOT=docs/user/img/roi-tool-box.png`.
+  colour).
 - `tests/test_layers_box_gui.py` drives the Layers box (placement, list order, selection and
   Drawing, New label layer, Up/Down, Delete, colormap and range, the Python layers API).
 - With the Tk 9 wheel, send `<MouseWheel>` events (not Button-4/5) when simulating scrolling.

@@ -1,8 +1,9 @@
 """The collapsible "Timecourse" panel under the viewports of the Viewer tab.
 
-One shared plot area (Y range control, legend, plot, statistics read-out, Export CSV) and a header with
-the tabs: "Voxel" (the crosshair voxel timecourse), one tab per ROI (colour swatch, label, delete button)
-and a "+" button. A click on the header's fold button folds and unfolds the body.
+One shared plot area (the plot over the whole body height, and to its right one column with the statistics
+table, the Y axis control and Export CSV) under a real tab strip (a ttk.Notebook, styled like the tabs of the main window): "Voxel" (the crosshair voxel timecourse),
+one tab per ROI (colour swatch, label and a close mark inside the tab) and a last "+" tab that adds the next ROI. A
+slim handle over the whole width at the top edge folds and unfolds the panel (like the right side panel's handle).
 
 Each tab owns a *page*: an object with the plot-like API the controller already uses for the old ROI plot
 windows (``set_message``, ``set_lines``, ``set_vline``, ``set_stats``, ``set_panel``, ``set_title``,
@@ -14,16 +15,94 @@ registers pages and reacts to ``on_select`` / ``on_delete`` / ``on_add`` / ``on_
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Any, Callable, Optional
 
 from brkraw_viewer.ui.components.plotter import LineStyle, PlotCanvas, PlotMeta
-from brkraw_viewer.ui.components.yrange import YRangeControl
+from brkraw_viewer.ui.components.yrange import YRangeColumn
 
 VOXEL = "voxel"
 VOXEL_COLOUR = "#3b6ea5"
-LEGEND = "Shaded band: mean +/- 1 SEM (SD / sqrt(n finite voxels))"
+STATS_WRAP = 190  # px; wrap of a free text line in the statistics column
+MORE_WIDTH = 5  # characters of the "hidden tabs" button
+CLOSE_MARK = "\u00d7"
+CLOSE_MARK_HOT = "\u2716"
+TAB_PAD_X = 8
+STRIP_Y = 8  # px below the top edge of the notebook: inside the tab strip
+FOLD_OPEN = "\u25be"
+FOLD_FOLDED = "\u25b4"
+TIP_OPEN = "Hide timecourse"
+TIP_FOLDED = "Show timecourse"
+LEGEND = "mean \u00b1 SEM"
+LEGEND_TIP = "Shaded band: mean +/- 1 SEM (SD / sqrt(n finite voxels))"
+
+# short names of the statistics lines (``core.roi.format_series_statistics``) and what each one computes
+STAT_NAMES = {
+    "n voxels": "Voxels",
+    "temporal mean": "Mean",
+    "temporal sd": "SD",
+    "min (of mean)": "Min",
+    "max (of mean)": "Max",
+    "min": "Min",
+    "max": "Max",
+    "mean": "Mean",
+    "sd": "SD",
+    "tsnr": "tSNR",
+    "n finite per frame": "Finite",
+}
+STAT_TIPS = {
+    "Voxels": "Number of voxels in the ROI mask.",
+    "Mean": "Temporal mean: the mean over the frames of the ROI mean curve (frames whose mean is not finite are left out).",
+    "SD": "Temporal SD: the sample standard deviation (n - 1) over the frames of the ROI mean curve; 0 for a single frame.",
+    "Min": "Lowest value of the ROI mean curve over the frames.",
+    "Max": "Highest value of the ROI mean curve over the frames.",
+    "tSNR": "Temporal mean divided by temporal SD of the ROI mean curve; - when the SD is 0 or undefined.",
+    "Finite": "Least to most finite (non-NaN) voxels the ROI has in a frame.",
+}
+
+
+def format_stat_value(text: str) -> str:
+    """Thousands separators and at most 6 significant digits; whole numbers in full; other text unchanged."""
+    raw = str(text).strip()
+    try:
+        v = float(raw.replace(",", ""))
+    except ValueError:
+        return raw
+    if not math.isfinite(v):
+        return raw
+    if v.is_integer() and abs(v) < 1e15:
+        return f"{int(v):,}"
+    if abs(v) >= 1e6:
+        return f"{v:,.0f}"
+    return f"{v:,.6g}"
+
+
+def parse_stat_line(line: str) -> Optional[tuple[str, str]]:
+    """(short name, formatted value) of a "name: value" line, None for any other line (free text)."""
+    name, sep, value = str(line).partition(":")
+    name, value = name.strip(), value.strip()
+    if not sep or not name or not value or len(name) > 24 or len(value) > 24:
+        return None
+    short = STAT_NAMES.get(name.lower(), name)
+    return short, format_stat_value(value)
+
+
+def _auto_range(args: tuple) -> Optional[tuple[float, float]]:
+    """The y range an Auto plot of these ``set_lines`` arguments uses (data and band), None without data."""
+    try:
+        _x, ys, _meta, _fmt, band, _xlim, _lost = args
+        vals = [float(v) for y in ys for v in y if math.isfinite(float(v))]
+        if band is not None:
+            vals += [float(v) for seq in band for v in seq if math.isfinite(float(v))]
+    except (TypeError, ValueError):
+        return None
+    if not vals:
+        return None
+    lo, hi = min(vals), max(vals)
+    return (lo, hi + 1.0) if hi == lo else (lo, hi)
 
 
 class TimecoursePage:
@@ -110,7 +189,7 @@ class TimecoursePage:
         return self.panel.plot
 
     @property
-    def yrange(self) -> YRangeControl:
+    def yrange(self) -> YRangeColumn:
         return self.panel.yrange
 
     @property
@@ -179,44 +258,90 @@ class TimecoursePanel(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
-        # header: fold button, tabs, "+"
-        self.header = ttk.Frame(self)
-        self.header.grid(row=0, column=0, sticky="ew")
-        self.fold_button = ttk.Button(self.header, text="Timecourse", width=12, command=self.toggle)
-        self.fold_button.pack(side=tk.LEFT, padx=(4, 6), pady=2)
-        self.tab_row = ttk.Frame(self.header)
-        self.tab_row.pack(side=tk.LEFT, fill="x")
-        self.add_button = ttk.Button(self.header, text="+", width=3, command=self._add_clicked)
-        self.add_button.pack(side=tk.LEFT, padx=(4, 0), pady=2)
-        self.caption_var = tk.StringVar(master=self, value="")
-        ttk.Label(self.header, textvariable=self.caption_var, anchor="e").pack(side=tk.RIGHT, padx=8)
-        self.header.bind("<Button-1>", lambda _e: self.toggle())
+        # fold handle over the whole width at the top edge, then the tab strip (the body hangs inside the notebook)
+        self.fold_handle = ttk.Button(self, text=FOLD_FOLDED, command=self.toggle)
+        self.fold_handle.grid(row=0, column=0, sticky="ew", pady=(0, 2))
+        self.fold_button = self.fold_handle  # old name
+        self.fold_tip = TIP_FOLDED
+        self._tip = _Tip(self.fold_handle, lambda: self.fold_tip)
+        style = ttk.Style(self)
+        try:
+            style.configure("Timecourse.BrkRaw.TNotebook", padding=0)
+            style.configure("Timecourse.BrkRaw.TNotebook.Tab", padding=(TAB_PAD_X, 2))
+        except tk.TclError:
+            pass
+        self.tabs = ttk.Notebook(self, style="Timecourse.BrkRaw.TNotebook", width=1, height=1, padding=0)
+        self.caption_var = tk.StringVar(master=self, value="")  # the plot title carries the caption; not shown twice
+        self._busy = False
+        self._fit_job: Optional[str] = None
+        self._hot: Optional[str] = None
+        self._mark_w = int(tkfont.nametofont("TkDefaultFont").measure(CLOSE_MARK_HOT)) + TAB_PAD_X + 4
+        self._plus_frame = ttk.Frame(self.tabs, width=1, height=1)
+        self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self.tabs.bind("<ButtonPress-1>", self._on_tab_press, add="+")
+        self.tabs.bind("<Motion>", self._on_tab_motion, add="+")
+        self.tabs.bind("<Leave>", lambda _e: self._set_hot(None), add="+")
+        self.tabs.bind("<MouseWheel>", self._on_tab_wheel, add="+")
+        self.tabs.bind("<Button-4>", lambda e: self._step_tab(-1), add="+")
+        self.tabs.bind("<Button-5>", lambda e: self._step_tab(1), add="+")
+        self.tabs.bind("<Configure>", lambda _e: self._fit_later(), add="+")
 
-        # body: the shared plot area
-        self.body = ttk.Frame(self)
-        self.yrange = YRangeControl(self.body, self._y_changed)
-        self.yrange.pack(side=tk.TOP, fill="x", padx=6, pady=2)
+        # body: the plot over the whole height, and one column to its right
+        self.body = ttk.Frame(self.tabs)
         self.legend_var = tk.StringVar(master=self, value=LEGEND)
-        self.legend_label = ttk.Label(self.body, textvariable=self.legend_var, anchor="w")
-        self.legend_label.pack(side=tk.TOP, fill="x", padx=8)
+        self.body.columnconfigure(0, weight=1)
+        self.body.rowconfigure(0, weight=1)
         self.plot = PlotCanvas(self.body)
         self.stats_var = tk.StringVar(master=self, value="")
         self.stats_label = ttk.Label(self.body, textvariable=self.stats_var, justify="left", anchor="nw")
+        self.legend_label = tk.Label(
+            self.plot._canvas,
+            textvariable=self.legend_var,
+            font=("TkDefaultFont", 8),
+            bg=self.plot.theme.background,
+            fg=self.plot.theme.text,
+            bd=0,
+            padx=2,
+            pady=0,
+        )
+        self._legend_tip = _Tip(self.legend_label, lambda: LEGEND_TIP)
         self.bar = ttk.Frame(self.body)
         self.panel_var = tk.StringVar(master=self, value="")
-        ttk.Label(self.bar, textvariable=self.panel_var, justify="left", anchor="w").pack(
-            side=tk.LEFT, fill="x", expand=True, padx=8, pady=2
-        )
         self.export_button = ttk.Button(self.bar, text="Export CSV", command=self._export)
-        self.export_button.pack(side=tk.RIGHT, padx=8, pady=2)
-        self.bar.pack(side=tk.BOTTOM, fill="x")
-        self.plot.pack(fill="both", expand=True)
+        self.export_button.pack(side=tk.BOTTOM, fill="x", padx=8, pady=(2, 4))
+        self.yrange = YRangeColumn(self.bar, self._y_changed)
+        self.yrange.pack(side=tk.BOTTOM, fill="x", padx=8, pady=2)
+        self._stats_sep = ttk.Separator(self.bar, orient="horizontal")
+        self._stats_sep.pack(side=tk.BOTTOM, fill="x", padx=8, pady=3)
+        self.stats_grid = ttk.Frame(self.bar)
+        self.stats_grid.pack(side=tk.TOP, fill="x", padx=8, pady=(4, 2))
+        self._stats_tip_text = ""
+        self._stats_tip = _Tip(self.stats_grid, lambda: self._stats_tip_text)
+        self._stats_key: Optional[tuple] = None
+        self._visible_rows: Optional[int] = None
+        self._stats_all: list[tuple[Optional[str], str]] = []
+        self._compact = False
+        self._stat_cells: list[tuple[ttk.Label, ttk.Label]] = []
+        self._free_labels: list[ttk.Label] = []
+        self._relayout_job: Optional[str] = None
+        self.panel_var.trace_add("write", lambda *_a: self._rebuild_stats())
+        self.bar.grid(row=0, column=1, sticky="ns")
+        self.plot.grid(row=0, column=0, sticky="nsew")
+        self.body.bind("<Configure>", self._on_body_configure, add="+")
         if on_click is not None:
             self.plot.set_on_click(on_click)
         self.plot.enable_capture(self._capture)
         self.plot.set_message("No data")
 
+        # the button at the right end of the strip that lists every tab when some are hidden
+        self.more_button = ttk.Button(self, text="", width=MORE_WIDTH, command=self._post_more)
+        self.more_menu = tk.Menu(self, tearoff=0)
+        self._more_choice = tk.StringVar(master=self, value=VOXEL)
+        self._hidden = 0
+
         self.voxel = self._make_page(VOXEL, label="Voxel", colour=VOXEL_COLOUR)
+        self.tabs.add(self._plus_frame, text="+")
+        self._place_body(self._tabs[VOXEL]["frame"])
         self._sync_fold()
 
     # ----- fold -----
@@ -240,49 +365,43 @@ class TimecoursePanel(ttk.Frame):
         self._sync_fold()
 
     def header_height(self) -> int:
+        """Height of the panel while folded: the handle only."""
         self.update_idletasks()
-        return int(self.header.winfo_reqheight())
+        return int(self.fold_handle.winfo_reqheight() + 2)
 
     def _sync_fold(self) -> None:
         if self.folded:
-            self.body.grid_remove()
+            self.tabs.grid_remove()
         else:
-            self.body.grid(row=1, column=0, sticky="nsew")
-        self.fold_button.configure(text=("> Timecourse" if self.folded else "v Timecourse"))
+            self.tabs.grid(row=1, column=0, sticky="nsew")
+            self._fit_later()
+        self.fold_handle.configure(text=(FOLD_FOLDED if self.folded else FOLD_OPEN))
+        self.fold_tip = TIP_FOLDED if self.folded else TIP_OPEN
         if self.on_fold is not None:
             self.on_fold(self.folded)
 
     # ----- pages and tabs -----
 
+    def _tab_text(self, key: str, hot: bool = False) -> str:
+        page = self.pages[key]
+        if key == VOXEL:
+            return page.label
+        return f"{page.label}  {CLOSE_MARK_HOT if hot else CLOSE_MARK}"
+
     def _make_page(self, key: str, *, label: str, colour: str, on_export=None, on_capture=None) -> TimecoursePage:
         page = TimecoursePage(self, key, label=label, colour=colour, on_export=on_export, on_capture=on_capture)
         self.pages[key] = page
-        cell = ttk.Frame(self.tab_row)
-        cell.pack(side=tk.LEFT, padx=(0, 3))
-        entry: dict[str, Any] = {"cell": cell}
-        if key != VOXEL:
-            swatch = ttk.Label(cell, image=self._swatch(colour))
-            swatch.pack(side=tk.LEFT, padx=(2, 0))
-            entry["swatch"] = swatch
-        btn = ttk.Radiobutton(
-            cell, text=label, style="Toolbutton", value=key, variable=self._select_var(), command=lambda: self.select(key)
-        )
-        btn.pack(side=tk.LEFT)
-        entry["button"] = btn
-        if key != VOXEL:
-            close = ttk.Button(cell, text="x", width=2, command=lambda: self._delete_clicked(key))
-            close.pack(side=tk.LEFT)
-            entry["close"] = close
+        frame = ttk.Frame(self.tabs, width=1, height=1)
+        entry: dict[str, Any] = {"frame": frame}
         self._tabs[key] = entry
-        self._select_var().set(self.current)
+        kw: dict[str, Any] = {"text": self._tab_text(key)}
+        if key != VOXEL:
+            kw.update(image=self._swatch(colour), compound="left")
+        if key == VOXEL or not self.tabs.tabs():
+            self.tabs.add(frame, **kw)
+        else:
+            self.tabs.insert(str(self._plus_frame), frame, **kw)
         return page
-
-    def _select_var(self) -> tk.StringVar:
-        var = getattr(self, "_sel_var", None)
-        if var is None:
-            var = tk.StringVar(master=self, value=VOXEL)
-            self._sel_var = var
-        return var
 
     def _swatch(self, colour: str) -> tk.PhotoImage:
         img = self._swatches.get(colour)
@@ -292,10 +411,198 @@ class TimecoursePanel(ttk.Frame):
             self._swatches[colour] = img
         return img
 
+    def _place_body(self, frame: tk.Misc) -> None:
+        self.body.place(in_=frame, x=0, y=0, relwidth=1, relheight=1)
+        self.body.lift()
+
+    def _key_of(self, path: str) -> Optional[str]:
+        for key, entry in self._tabs.items():
+            if str(entry["frame"]) == str(path):
+                return key
+        return None
+
+    def _on_tab_changed(self, _event: Optional[tk.Event] = None) -> None:
+        if self._busy:
+            return
+        sel = str(self.tabs.select())
+        if sel == str(self._plus_frame):
+            self._busy = True
+            try:
+                self.tabs.select(self._tabs[self.current]["frame"])  # "+" never stays selected
+            finally:
+                self._busy = False
+            self._add_clicked()
+            return
+        key = self._key_of(sel)
+        if key is not None and key != self.current:
+            self.select(key)
+
+    # ----- tab strip hit tests (the notebook knows only which tab is under a point) -----
+
+    def _index_at(self, x: int, y: int) -> Optional[int]:
+        try:
+            return int(self.tabs.index(f"@{int(x)},{int(y)}"))
+        except (tk.TclError, ValueError):
+            return None
+
+    def _span(self, key: str) -> Optional[tuple[int, int]]:
+        """Left and right pixel of a tab in the strip (a scan; None while hidden or unmapped)."""
+        target = int(self.tabs.index(self._tabs[key]["frame"]))
+        x0 = x1 = None
+        for x in range(0, int(self.tabs.winfo_width())):
+            if self._index_at(x, STRIP_Y) == target:
+                if x0 is None:
+                    x0 = x
+                x1 = x
+            elif x0 is not None:
+                break
+        if x0 is None or x1 is None:
+            return None
+        return x0, x1
+
+    def tab_box(self, key: str) -> Optional[tuple[int, int, int]]:
+        """(left, right, y) in the notebook's coordinates, for scripts and tests that click the real widget."""
+        span = self._span(key)
+        return None if span is None else (span[0], span[1], STRIP_Y)
+
+    def close_mark_point(self, key: str) -> Optional[tuple[int, int]]:
+        span = self._span(key)
+        if span is None or key == VOXEL:
+            return None
+        return span[1] - self._mark_w // 2 - 2, STRIP_Y
+
+    def _over_mark(self, x: int, y: int) -> Optional[str]:
+        idx = self._index_at(x, y)
+        if idx is None:
+            return None
+        for key in self.roi_keys():
+            if int(self.tabs.index(self._tabs[key]["frame"])) == idx:
+                right = x
+                limit = int(self.tabs.winfo_width())
+                while right + 1 < limit and self._index_at(right + 1, y) == idx:
+                    right += 1
+                return key if x >= right - self._mark_w else None
+        return None
+
+    def _on_tab_press(self, event: tk.Event) -> Optional[str]:
+        key = self._over_mark(event.x, event.y)
+        if key is None:
+            return None  # the default binding selects the tab
+        self._set_hot(None)
+        self._delete_clicked(key)
+        return "break"
+
+    def _on_tab_motion(self, event: tk.Event) -> None:
+        self._set_hot(self._over_mark(event.x, event.y))
+
+    def _set_hot(self, key: Optional[str]) -> None:
+        if key == self._hot:
+            return
+        old, self._hot = self._hot, key
+        if old in self._tabs and old in self.pages:
+            self.tabs.tab(self._tabs[old]["frame"], text=self._tab_text(old))
+        if key is not None and key in self._tabs:
+            self.tabs.tab(self._tabs[key]["frame"], text=self._tab_text(key, hot=True))
+        try:
+            self.tabs.configure(cursor="hand2" if key is not None else "")
+        except tk.TclError:
+            pass
+
+    def _on_tab_wheel(self, event: tk.Event) -> None:
+        self._step_tab(-1 if int(getattr(event, "delta", 0)) > 0 else 1)
+
+    def _step_tab(self, step: int) -> None:
+        keys = [VOXEL] + self.roi_keys()
+        if self.current not in keys:
+            return
+        i = max(0, min(len(keys) - 1, keys.index(self.current) + step))
+        self.select(keys[i])
+
+    def _fit_later(self) -> None:
+        if self._fit_job is None:
+            try:
+                self._fit_job = self.after_idle(self._fit_tabs)
+            except tk.TclError:
+                self._fit_job = None
+
+    def _fit_tabs(self) -> None:
+        """Many tabs: hide the ones far from the selected tab until the strip fits; a button lists them all."""
+        self._fit_job = None
+        try:
+            if self.folded or not self.winfo_exists() or int(self.tabs.winfo_width()) <= 40:
+                self.more_button.place_forget()
+                return
+            keys = [VOXEL] + self.roi_keys()
+            for k in keys:
+                self.tabs.tab(self._tabs[k]["frame"], state="normal")
+            self.update_idletasks()
+            width = int(self.tabs.winfo_width())
+
+            def over(edge: int) -> bool:
+                return self._index_at(edge, STRIP_Y) is not None
+
+            self._hidden = 0
+            if over(width - 3):
+                edge = width - 3 - int(self.more_button.winfo_reqwidth()) - 4
+                cur = keys.index(self.current) if self.current in keys else 0
+                i = 0
+                while over(edge) and i < cur:
+                    self.tabs.tab(self._tabs[keys[i]]["frame"], state="hidden")
+                    i += 1
+                    self.update_idletasks()
+                j = len(keys) - 1
+                while over(edge) and j > cur:
+                    self.tabs.tab(self._tabs[keys[j]]["frame"], state="hidden")
+                    j -= 1
+                    self.update_idletasks()
+                self._hidden = i + (len(keys) - 1 - j)
+            self._rebuild_more()
+            if self._hidden:
+                self.more_button.configure(text=f"{FOLD_OPEN} {self._hidden}")
+                self.more_button.place(in_=self.tabs, relx=1.0, x=-2, y=0, anchor="ne")
+                self.more_button.lift()
+            else:
+                self.more_button.place_forget()
+        except tk.TclError:
+            return
+
+    def hidden_tabs(self) -> int:
+        """How many tabs the strip hides (the number on the button)."""
+        return self._hidden
+
+    def _rebuild_more(self) -> None:
+        """The menu of every tab (Voxel and the ROIs in order, with their colour); the present one is marked."""
+        menu = self.more_menu
+        menu.delete(0, "end")
+        self._more_choice.set(self.current)
+        try:
+            line = int(tkfont.nametofont("TkMenuFont").metrics("linespace")) + 8
+        except tk.TclError:
+            line = 24
+        per_column = max(8, (int(self.winfo_screenheight()) - 120) // max(line, 1))
+        for n, key in enumerate([VOXEL] + self.roi_keys()):
+            page = self.pages[key]
+            kw: dict[str, Any] = {}
+            if key != VOXEL:
+                kw.update(image=self._swatch(page.colour), compound="left")
+            if n and n % per_column == 0:
+                kw["columnbreak"] = 1
+            menu.add_radiobutton(
+                label=page.label, variable=self._more_choice, value=key, command=lambda k=key: self.select(k), **kw
+            )
+
+    def _post_more(self) -> None:
+        self._rebuild_more()
+        b = self.more_button
+        try:
+            self.more_menu.tk_popup(int(b.winfo_rootx()), int(b.winfo_rooty()) + int(b.winfo_height()))
+        finally:
+            self.more_menu.grab_release()
+
     def _recolour(self, page: TimecoursePage) -> None:
-        swatch = self._tabs.get(page.key, {}).get("swatch")
-        if swatch is not None:
-            swatch.configure(image=self._swatch(page.colour))
+        entry = self._tabs.get(page.key)
+        if entry is not None and page.key != VOXEL:
+            self.tabs.tab(entry["frame"], image=self._swatch(page.colour))
         if page.key == self.current:
             self._render(page)
 
@@ -311,24 +618,29 @@ class TimecoursePanel(ttk.Frame):
         """A tab for one ROI; the first one unfolds the panel. Returns the page (the controller's plot object)."""
         if key in self.pages:
             return self.pages[key]
+        first = not self.roi_keys()
         page = self._make_page(key, label=label, colour=colour, on_export=on_export, on_capture=on_capture)
-        self.add_button.pack_forget()
-        self.add_button.pack(side=tk.LEFT, padx=(4, 0), pady=2)  # "+" stays last
-        self.unfold()
+        if first:
+            self.unfold()  # the first ROI unfolds the panel; a panel the user folded stays folded
+        self._fit_later()
         return page
 
     def remove_page(self, key: str) -> None:
+        if key == self.current and key in self.pages:
+            self.select(VOXEL, notify=False)  # the controller decides what is shown next
         page = self.pages.pop(key, None)
         entry = self._tabs.pop(key, None)
         if page is not None:
             page._alive = False
+        if self._hot == key:
+            self._hot = None
         if entry is not None:
             try:
-                entry["cell"].destroy()
-            except Exception:
+                self.tabs.forget(entry["frame"])
+                entry["frame"].destroy()
+            except tk.TclError:
                 pass
-        if key == self.current:
-            self.select(VOXEL, notify=False)  # the controller decides what is shown next
+        self._fit_later()
 
     def select(self, key: str, notify: bool = True) -> None:
         """Show the tab ``key`` (idempotent); the controller hears about a change through ``on_select``."""
@@ -336,10 +648,18 @@ class TimecoursePanel(ttk.Frame):
             key = VOXEL
         changed = key != self.current
         self.current = key
-        self._select_var().set(key)
+        frame = self._tabs[key]["frame"]
+        self._busy = True
+        try:
+            self.tabs.tab(frame, state="normal")  # a tab the strip hid is shown when it is chosen
+            self.tabs.select(frame)
+        finally:
+            self._busy = False
+        self._place_body(frame)
         page = self.pages[key]
         self.set_caption(page.title if key != VOXEL else "")
         self._render(page)
+        self._fit_later()
         if changed and notify and self._on_select is not None:
             self._on_select(key)
 
@@ -355,23 +675,25 @@ class TimecoursePanel(ttk.Frame):
         kind, args, _kw = page._draw
         self.export_button.configure(state="normal" if page.on_export is not None else "disabled")
         if kind == "stats":
-            self.plot.pack_forget()
-            if self.bar.winfo_manager():
-                self.bar.pack_forget()
+            self.plot.grid_remove()
+            self.bar.grid_remove()
             self.stats_var.set(args[0])
-            self.stats_label.pack(fill="both", expand=True, padx=10, pady=6)
+            self.stats_label.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=10, pady=6)
+            self._show_band_label(False)
             return
         if self.stats_label.winfo_manager():
-            self.stats_label.pack_forget()
+            self.stats_label.grid_remove()
         if not self.bar.winfo_manager():
-            self.bar.pack(side=tk.BOTTOM, fill="x")
+            self.bar.grid()
         if not self.plot.winfo_manager():
-            self.plot.pack(fill="both", expand=True)
+            self.plot.grid()
         self.panel_var.set(page._panel_text)
         if kind == "message":
             self._last_lines = None
             self.plot.set_message(args[0])
             self.panel_var.set("")
+            self.yrange.set_in_use(None)
+            self._show_band_label(False)
             return
         x, ys, meta, y_fmt, band, xlim, lost = args
         self._last_lines = (page, args)
@@ -387,11 +709,180 @@ class TimecoursePanel(ttk.Frame):
             x=x, ys=ys, styles=styles, meta=meta, y_fmt=y_fmt, bands=bands, ylim=self.yrange.ylim, xlim=xlim, lost=lost
         )
         self.plot.set_vline(page._vline)
+        self.yrange.set_in_use(self.yrange.ylim or _auto_range(args))
+        self._show_band_label(band is not None)
+
+    def _show_band_label(self, on: bool) -> None:
+        """"mean +/- SEM" at the lower right of the plot, left of the screenshot icon, only while a band is drawn."""
+        if on:
+            self.legend_label.place(relx=1.0, rely=1.0, x=-24, y=-4, anchor="se")
+            self.legend_label.lift()
+        else:
+            self.legend_label.place_forget()
 
     def _y_changed(self) -> None:
         page = self.pages.get(self.current)
         if page is not None:
             self._render(page)
+
+    def _on_body_configure(self, event: tk.Event) -> None:
+        self._relayout_later()
+
+    def _rebuild_stats(self) -> None:
+        """The statistics table from ``panel_var``: "name: value" lines in two columns, other lines over both.
+
+        Nothing is done when the text is the same; when only the numbers changed the label texts are set in place.
+        """
+        parsed_lines: list[tuple[Optional[tuple[str, str]], str]] = []
+        for line in self.panel_var.get().splitlines():
+            if not line.strip():
+                continue
+            parsed_lines.append((parse_stat_line(line), line.strip()))
+        kinds = tuple(p is None for p, _l in parsed_lines)
+        names = tuple(p[0] if p is not None else "" for p, _l in parsed_lines)
+        values = tuple(p[1] if p is not None else l for p, l in parsed_lines)
+        key = (kinds, names, values)
+        if key == self._stats_key:
+            return
+        old = self._stats_key
+        self._stats_key = key
+        self._stats_all = [(None, v) if free else (nm, v) for free, nm, v in zip(kinds, names, values)]
+        if old is not None and old[0] == kinds and old[1] == names:
+            si = fi = 0
+            for free, v in zip(kinds, values):
+                if free:
+                    self._free_labels[fi].configure(text=v)
+                    fi += 1
+                else:
+                    self._stat_cells[si][1].configure(text=v)
+                    si += 1
+            self._update_stats_tip()
+            return
+        for w in self.stats_grid.winfo_children():
+            w.destroy()
+        self._stat_cells = []
+        self._free_labels = []
+        for (parsed, text) in parsed_lines:
+            if parsed is None:
+                lab = ttk.Label(self.stats_grid, text=text, justify="left", anchor="w", wraplength=STATS_WRAP)
+                self._free_labels.append(lab)
+                continue
+            name, value = parsed
+            n_lab = ttk.Label(self.stats_grid, text=name, anchor="w")
+            v_lab = ttk.Label(self.stats_grid, text=value, anchor="e")
+            tip = STAT_TIPS.get(name)
+            if tip:
+                _Tip(n_lab, lambda t=tip: t)
+            self._stat_cells.append((n_lab, v_lab))
+        self._visible_rows = None
+        self._layout_stats()
+        self._update_stats_tip()
+        self._relayout_later()
+
+    def _update_stats_tip(self) -> None:
+        """The tooltip of the table lists every row while some are not shown."""
+        shown = self._visible_rows
+        if shown is None or shown >= len(self._stat_cells) + len(self._free_labels):
+            self._stats_tip_text = ""
+            return
+        rows = [f"{nm}: {v}" if nm is not None else v for nm, v in self._stats_all]
+        self._stats_tip_text = "\n".join(rows)
+
+    def _layout_stats(self) -> None:
+        """Grid the table: one pair per row, or (compact) two pairs side by side; rows past ``_visible_rows`` are hidden."""
+        g = self.stats_grid
+        for n_lab, v_lab in self._stat_cells:
+            n_lab.grid_forget()
+            v_lab.grid_forget()
+        for lab in self._free_labels:
+            lab.grid_forget()
+        n = len(self._stat_cells)
+        per_col = (n + 1) // 2 if self._compact else n
+        limit = self._visible_rows
+        for i, (n_lab, v_lab) in enumerate(self._stat_cells):
+            if limit is not None and i >= limit:
+                continue
+            row, pair = (i % per_col, i // per_col) if per_col else (i, 0)
+            base = pair * 3
+            n_lab.grid(row=row, column=base, sticky="w", padx=(0, 10) if pair == 0 else (0, 6))
+            v_lab.grid(row=row, column=base + 1, sticky="e", padx=(0, 0))
+            if pair == 1:
+                n_lab.grid_configure(padx=(14, 6))
+        span = 5 if self._compact else 2
+        for k, lab in enumerate(self._free_labels):
+            if limit is not None and n + k >= limit:
+                continue
+            lab.grid(row=per_col + k, column=0, columnspan=span, sticky="w", pady=(2, 0))
+        g.columnconfigure(1, weight=1)
+        g.columnconfigure(4, weight=1)
+
+    def _relayout_later(self) -> None:
+        if self._relayout_job is None:
+            try:
+                self._relayout_job = self.after_idle(self._relayout)
+            except tk.TclError:
+                self._relayout_job = None
+
+    def stats_compact(self) -> bool:
+        """True while the statistics sit in two pairs of columns (a low body)."""
+        return self._compact
+
+    def stats_rows_shown(self) -> int:
+        """How many statistic rows (names and free lines) are shown."""
+        total = len(self._stat_cells) + len(self._free_labels)
+        return total if self._visible_rows is None else min(total, self._visible_rows)
+
+    def _relayout(self) -> None:
+        """Choose the table layout from the room: one column; two pairs; or the rows that fit whole (T6)."""
+        self._relayout_job = None
+        try:
+            if self.folded or not self.winfo_exists() or not self.bar.winfo_ismapped():
+                return
+            body_h, body_w = int(self.body.winfo_height()), int(self.body.winfo_width())
+            if body_h <= 1 or body_w <= 1:
+                return
+            self.bar.update_idletasks()
+            n = len(self._stat_cells)
+            total = n + len(self._free_labels)
+            row_h = max([n_lab.winfo_reqheight() for n_lab, _v in self._stat_cells] or [0])
+            free_h = [int(lab.winfo_reqheight()) + 2 for lab in self._free_labels]
+            fixed_h = (
+                int(self.export_button.winfo_reqheight()) + 6
+                + int(self.yrange.winfo_reqheight()) + 4
+                + int(self._stats_sep.winfo_reqheight()) + 6
+                + 6
+            )
+            avail = body_h - fixed_h
+
+            def rows_h(k: int, per_col: int) -> int:
+                h = min(min(k, n), per_col) * row_h
+                return h + sum(free_h[: max(0, k - n)])
+
+            def fitting() -> int:
+                best = 0
+                for k in range(1, total + 1):
+                    if rows_h(k, n) <= avail:
+                        best = k
+                    else:
+                        break
+                return best
+
+            compact, visible = False, None
+            if rows_h(total, n) > avail:
+                cells_w = max([a.winfo_reqwidth() + b.winfo_reqwidth() for a, b in self._stat_cells] or [0])
+                compact_w = max(2 * cells_w + 40, int(self.yrange.winfo_reqwidth()) + 16) + 16
+                need_plot = max(body_w // 2, 240)
+                if n >= 2 and body_w - compact_w >= need_plot and rows_h(total, (n + 1) // 2) <= avail:
+                    compact = True
+                else:
+                    visible = fitting()
+            if compact != self._compact or visible != self._visible_rows:
+                self._compact = compact
+                self._visible_rows = visible
+                self._layout_stats()
+                self._update_stats_tip()
+        except tk.TclError:
+            return
 
     # ----- user actions -----
 
@@ -416,3 +907,46 @@ class TimecoursePanel(ttk.Frame):
         page = self.pages.get(self.current)
         if page is not None and page.on_capture is not None:
             page.on_capture(self.plot)
+
+
+class _Tip:
+    """A small hover tooltip (text from a callable, shown after a short delay)."""
+
+    def __init__(self, widget: tk.Misc, text: Callable[[], str], delay: int = 600) -> None:
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self._job: Optional[str] = None
+        self._win: Optional[tk.Toplevel] = None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<ButtonPress>", self._leave, add="+")
+
+    def _enter(self, _e: Optional[tk.Event] = None) -> None:
+        self._leave()
+        self._job = self.widget.after(self.delay, self._show)
+
+    def _show(self) -> None:
+        self._job = None
+        try:
+            win = tk.Toplevel(self.widget)
+            win.wm_overrideredirect(True)
+            win.wm_geometry(f"+{self.widget.winfo_rootx() + 12}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 2}")
+            tk.Label(win, text=self.text(), background="#ffffe0", relief="solid", borderwidth=1).pack()
+            self._win = win
+        except tk.TclError:
+            self._win = None
+
+    def _leave(self, _e: Optional[tk.Event] = None) -> None:
+        if self._job is not None:
+            try:
+                self.widget.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+        if self._win is not None:
+            try:
+                self._win.destroy()
+            except tk.TclError:
+                pass
+            self._win = None

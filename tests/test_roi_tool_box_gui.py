@@ -4,7 +4,7 @@ Same set-up as tests/test_paint_tool_gui.py (a real ``MainWindow``, a synthetic 
 through the faked worker, mouse input by ``event_generate`` on the view canvases). Runs only with a
 display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.md).
 
-- the box sits in the side panel between Orientation and Control; the axis bar above the views has no
+- the box sits in the side panel between Orientation and the end of the list; the axis bar above the views has no
   ROI or Paint boxes;
 - the modes Crosshair (default), Selection and Drawing; the shape row shows only in Selection;
 - Selection is sticky: each drag adds a ROI (R1, R2, ...), the mode stays until another mode or Esc;
@@ -38,11 +38,11 @@ def _frame_by_text(root, text):
     return found[0]
 
 
-def test_box_sits_between_orientation_and_control(gui):
+def test_box_sits_after_orientation(gui):
     gui.root.update()
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
     sections = tab.top.sections
-    assert list(sections) == ["Orientation", "ROI tool", "Segment tool", "Control"]  # Layers is pinned below
+    assert list(sections) == ["Control", "Orientation", "ROI tool", "Segment tool"]  # Layers is pinned below
     box = tab.top.tool_box
     assert box.master is sections["ROI tool"].body
     assert box.winfo_ismapped()
@@ -95,16 +95,17 @@ def test_one_roi_toggle_and_the_crosshair_default(gui):
     assert _pressed(box) == ["crosshair"] and gui.right._roi_drag.tool == "off"
 
 
-def test_tool_row_layout_plot_and_delete_at_the_right_end(gui):
+def test_tool_row_layout_delete_at_the_right_end(gui):
     box = gui.box
     gui.root.update()
-    row = box.plot_button.master
+    row = box.delete_button.master
+    assert not hasattr(box, "plot_button")  # no Plot button in the ROI tool box (B2)
     roi = box.all_tool_buttons["square"]
     assert box.delete_button.master is row and roi.master is row and box.add_button.master is row
     xs = [roi.winfo_x(), box.add_button.winfo_x()]
     assert xs == sorted(xs) and len(set(xs)) == 2
-    assert xs[-1] < box.plot_button.winfo_x() < box.delete_button.winfo_x()
-    assert {int(b.grid_info()["row"]) for b in (box.plot_button, box.delete_button, box.add_button, roi)} == {0}
+    assert xs[-1] < box.delete_button.winfo_x()
+    assert {int(b.grid_info()["row"]) for b in (box.delete_button, box.add_button, roi)} == {0}
     assert box.tree.winfo_rooty() > row.winfo_rooty() + row.winfo_height() - 2  # the list sits below the row
 
 
@@ -340,7 +341,7 @@ def test_roi_list_keeps_headings_and_hint_inside_body_when_empty(gui):
     gui.root.update()
     assert "headings" in str(box.tree.cget("show"))
     heads = [str(box.tree.heading(c, "text")) for c in ("#0", "id", "shape", "n", "mean")]
-    assert heads == ["Colour", "ID", "Shape", "Voxels", "Mean"]
+    assert heads == ["", "ID", "Shape", "Voxels", "Mean"]
     assert box.roi_rows() == [] and box.empty_label.winfo_ismapped()
     assert str(box.empty_label.cget("text")) == "No ROIs yet"
     assert box.empty_label.winfo_y() > box.tree.winfo_y() + 10  # under the headings, not over them

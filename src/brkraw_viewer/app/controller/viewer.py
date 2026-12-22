@@ -62,7 +62,9 @@ from brkraw_viewer.core.labelio import save_label_nifti
 from brkraw_viewer.core import colormaps as _colormaps
 from brkraw_viewer.core import labeltable
 from brkraw_viewer.core import framegroups as _fgroups
+from brkraw_viewer.core.direction_labels import plane_direction_labels
 from brkraw_viewer.core.painter import LabelEditor
+from brkraw_viewer.core.roi import DRAWN_THICKNESS
 from brkraw_viewer.core.resample import Grid, grid_matrix, map_indices, sample_slice
 from brkraw_viewer.core.window import (
     WINDOW_PRESETS,
@@ -203,6 +205,8 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self._rois: "OrderedDict[str, dict]" = OrderedDict()
         self._active_roi_id: Optional[str] = None
         self._roi_replace: Optional[str] = None  # a drag redraws this ROI instead of adding one
+        self._three_slices: Optional[bool] = None  # the "±1 slice" checkbox; None until read from viewer.ui.roi
+        self._roi_autoload = False  # True while a ROI drawn by hand is registered: it may start the Full load
         self._roi_jobs: dict[str, str] = {}  # worker job id -> ROI id
         # Segment-tool label plot: one window for the active label layer (Section F).
         self._label_win = None
@@ -1222,7 +1226,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
 
     @property
     def viewer_api(self):
-        """The public viewer API (version 1.0): layers, rois, view, events, overlays (main thread only)."""
+        """The public viewer API (version 1.1): layers, rois, view, timecourse, loading, movie, events, overlays (main thread only)."""
         api = getattr(self, "_viewer_api", None)
         if api is None:
             from .viewer_api import ViewerAPI
@@ -1684,6 +1688,45 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         except Exception as exc:  # a settings file that cannot be written must not break the GUI
             logger.warning("Could not save the viewer panel size: %s", exc)
 
+    def direction_labels_enabled(self) -> bool:
+        """The Orientation checkbox Direction labels (saved as ``labels`` in ``viewer.ui.viewport``; on by default)."""
+        value = getattr(self, "_direction_labels_on", None)
+        if value is None:
+            value = self.viewport_layout_pref().get("labels", True)
+            value = True if not isinstance(value, bool) else value
+            self._direction_labels_on = value
+        return bool(value)
+
+    def on_viewer_direction_labels_change(self, enabled: bool) -> None:
+        """Show or hide the direction labels at once and keep the choice in the viewer settings."""
+        self._direction_labels_on = bool(enabled)
+        self.on_viewport_layout_change({"labels": bool(enabled)})
+        sync = getattr(self._view, "set_viewer_direction_labels", None)
+        if callable(sync):
+            try:
+                sync(bool(enabled))
+            except Exception:
+                logger.debug("Direction labels checkbox update failed", exc_info=True)
+        if self._view is not None:
+            self._render_viewer_views()
+
+    def _direction_labels_for(self, ulc: Optional[dict]) -> Optional[dict]:
+        """Labels of the planes DRAWN: from the affine of the display grid (or the underlay's render grid)."""
+        if not self.direction_labels_enabled():
+            return None
+        try:
+            if ulc is not None:
+                grid = ulc["grid"]
+            elif self._viewer_raw_affine is None:
+                return None
+            else:
+                grid = self._display_grid()
+            if grid is None:
+                return None
+            return plane_direction_labels(grid.affine, grid.space)
+        except Exception:
+            return None
+
     def viewport_layout_pref(self) -> dict:
         """Saved viewport layout (``viewer.ui.viewport``: ``layout``, ``single``)."""
         try:
@@ -1700,11 +1743,59 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             ui = cfg.get("ui")
             if not isinstance(ui, dict):
                 ui = {}
-            ui["viewport"] = {k: v for k, v in dict(pref).items() if v is not None}
+            old = ui.get("viewport")
+            merged = dict(old) if isinstance(old, dict) else {}  # layout and labels are saved apart: keep the other
+            merged.update(dict(pref))
+            ui["viewport"] = {k: v for k, v in merged.items() if v is not None}
             cfg["ui"] = ui
             save_viewer_config(cfg)
         except Exception as exc:
             logger.warning("Could not save the viewport layout: %s", exc)
+        if "layout" in pref:
+            self._emit_viewer_event("layout_changed", layout=pref.get("layout"), single_view=pref.get("single"))
+
+    def _right_panel(self):
+        """The Viewer tab's right panel when a real window is attached, else None."""
+        getter = getattr(self._view, "viewer_right_panel", None)
+        panel = getter() if callable(getter) else None
+        return panel if callable(getattr(panel, "viewport_layout", None)) else None
+
+    def viewport_layout_state(self) -> dict:
+        """``{"layout", "single_view"}`` as shown (the saved choice while no window is attached)."""
+        from brkraw_viewer.ui.tabs.viewer.viewport_layout import normalize_layout, normalize_single
+
+        panel = self._right_panel()
+        if panel is not None:
+            lay = panel.viewport_layout()
+            return {"layout": lay.layout, "single_view": lay.single}
+        pref = self.viewport_layout_pref()
+        return {"layout": normalize_layout(pref.get("layout")), "single_view": normalize_single(pref.get("single"))}
+
+    def set_viewport_layout(self, layout: Optional[str] = None, single_view: Optional[str] = None) -> None:
+        """Switch the viewport layout and/or the single view like the layout icons and the view picker."""
+        panel = self._right_panel()
+        if panel is None:
+            cur = self.viewport_layout_state()
+            self.on_viewport_layout_change({"layout": layout or cur["layout"], "single": single_view or cur["single_view"]})
+            return
+        lay = panel.viewport_layout()
+        if layout is not None:
+            lay.set_layout(layout)
+        if single_view is not None:
+            lay.set_single(single_view)
+
+    def fit_view(self) -> None:
+        """Zoom 1x: the image fits the width or height of its pane (the zoom control follows)."""
+        self.on_viewer_zoom_change(1.0)
+
+    def export_movie(self, path, **kw) -> int:
+        """Save movie without the dialog (see ``viewer_api.movie.export``)."""
+        panel = self._right_panel()
+        if panel is None or not callable(getattr(panel, "export_movie", None)):
+            raise ValueError("movie: got no Viewer tab window, expected a running viewer window")
+        if self._viewer_volume is None:
+            raise ValueError("image: got no loaded scan, expected a loaded scan (open a dataset and select a scan first)")
+        return panel.export_movie(path, pump=self._pump_events, **kw)
 
     def output_preview(self, entries: list) -> str:
         """File name the Config > Output layout entries give for the selected scan ("" without a scan)."""
@@ -2633,6 +2724,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             zoom_scale=zoom,
             window=ulc["window"] if ulc is not None else window,
             layers=layer_views,
+            direction_labels=self._direction_labels_for(ulc),
         )
         if fg_shown:
             value_text, _plot = _resolve_value_display(
@@ -2906,16 +2998,20 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         *,
         axis: int = 2,
         index: Optional[int] = None,
+        thickness: int = 1,
     ) -> str:
         """Add a temporary ROI, make it the active one and ask for its mean timecourse (provisional API).
 
         ``shape`` is "rect" (geometry ``(u0, u1, v0, v1)``, inclusive pixels) or "ellipse"
         (``(cu, cv, ru, rv)``); the pixels are those of the display slice ``index`` on ``axis``
         (0, 1, 2 of the RAS-reoriented grid), laid out as ``volume.take(index, axis)``. The slice
-        defaults to the shown one. Every call adds a ROI (ids R1, R2, ...; see ``rois()``) and returns
-        its id. Raises ValueError for bad input or without an image loaded.
+        defaults to the shown one. ``thickness`` (odd, 1 or more) is how many slices along ``axis`` the ROI covers,
+        centred on ``index`` and clipped to the volume (the mouse drag uses 1 or 3 by the "±1 slice" toggle). Every call adds a ROI (ids R1, R2,
+        ...; see ``rois()``) and returns its id. Raises ValueError for bad input or without an image loaded.
         """
-        from brkraw_viewer.core.roi import roi_mask
+        from brkraw_viewer.core.roi import check_thickness, roi_mask
+
+        thickness = check_thickness(thickness)
 
         vol = self._viewer_volume
         if vol is None or np.ndim(vol) < 3:
@@ -2932,7 +3028,25 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         plane = tuple(int(n) for a, n in enumerate(np.shape(vol)[:3]) if a != axis)
         mask = roi_mask(shape, plane, geometry)  # validates shape and geometry
         setattr(st, names[axis], idx)
-        return self._add_roi(shape, geometry, axis, idx, mask)
+        return self._add_roi(shape, geometry, axis, idx, mask, thickness=thickness)
+
+    def _roi_range(self, roi: dict) -> tuple[int, int]:
+        """The slices ``(first, last)`` (inclusive) a ROI covers along its axis in the shown scan."""
+        from brkraw_viewer.core.roi import roi_slice_range
+
+        vol = self._viewer_volume
+        index = int(roi["index"])
+        if vol is None or np.ndim(vol) < 3:
+            return index, index
+        n_axis = int(np.shape(vol)[int(roi["axis"])])
+        if not 0 <= index < n_axis:
+            return index, index
+        return roi_slice_range(index, int(roi.get("thickness", 1)), n_axis)
+
+    def _roi_voxels(self, roi: dict) -> int:
+        """Voxels of a ROI: its mask pixels in every slice of its range."""
+        first, last = self._roi_range(roi)
+        return int(roi["mask"].sum()) * (last - first + 1)
 
     def _add_roi(
         self,
@@ -2943,6 +3057,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         mask: np.ndarray,
         *,
         view: Optional[tuple] = None,
+        thickness: int = 1,
     ) -> str:
         """Register a ROI whose ``mask`` is on slice ``idx`` of ``axis`` of the shown scan (``view``: where it was
         drawn when that was an underlay's render grid).
@@ -2950,7 +3065,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         While ``_roi_replace`` names a ROI, that ROI is redrawn instead (same id, colour and tab)."""
         redraw = self._rois.get(self._roi_replace) if self._roi_replace is not None else None
         if redraw is not None:
-            return self._redraw_roi(redraw, shape, geometry, axis, idx, mask, view)
+            return self._redraw_roi(redraw, shape, geometry, axis, idx, mask, view, thickness)
         number = 1  # the lowest free number: deleted ids are reused, an empty list restarts at R1
         while f"R{number}" in self._rois:
             number += 1
@@ -2961,6 +3076,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             "geometry": tuple(float(g) for g in geometry),
             "axis": axis,
             "index": idx,
+            "thickness": int(thickness),
             "mask": mask,
             "n": int(mask.sum()),
             "colour": ROI_PALETTE[(number - 1) % len(ROI_PALETTE)],
@@ -2970,6 +3086,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             "win": None,  # the ROI's plot window, if open
             "view": view,  # (shape, geometry, axis, index, render shape, render affine) when drawn on an underlay
         }
+        roi["n"] = self._roi_voxels(roi)  # every voxel of every slice of the ROI
         self._rois[roi_id] = roi
         self._active_roi_id = roi_id
         self._ensure_roi_window(roi)  # its tab in the Timecourse panel (None without a view)
@@ -2978,10 +3095,22 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self._publish_rois()
         self._sync_panel_selection()
         self._render_viewer_views()
+        self._set_roi_drawn_status(roi)
         self._emit_viewer_event("roi_added", id=roi_id)
         return roi_id
 
-    def _redraw_roi(self, roi: dict, shape, geometry, axis: int, idx: int, mask: np.ndarray, view) -> str:
+    def _set_roi_drawn_status(self, roi: dict) -> None:
+        """After a drag the status line no longer asks for a drawing ("Draw ROI2 on a slice view.")."""
+        if self._view is not None:
+            first, last = self._roi_range(roi)
+            slices = last - first + 1
+            self._view.set_status(
+                f"ROI{roi['id'][1:]} drawn: {int(roi['n'])} voxels in {slices} slice{'' if slices == 1 else 's'}."
+            )
+
+    def _redraw_roi(
+        self, roi: dict, shape, geometry, axis: int, idx: int, mask: np.ndarray, view, thickness: int = 1
+    ) -> str:
         """Replace the mask of an existing ROI (a drag with the ROI tool on); its series is requested again."""
         if roi["job_id"] is not None:
             self._roi_jobs.pop(roi["job_id"], None)
@@ -2990,6 +3119,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             geometry=tuple(float(g) for g in geometry),
             axis=int(axis),
             index=int(idx),
+            thickness=int(thickness),
             mask=mask,
             n=int(mask.sum()),
             series=None,
@@ -2997,6 +3127,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             job_id=None,
             view=view,
         )
+        roi["n"] = self._roi_voxels(roi)
         self._active_roi_id = roi["id"]
         win = self._ensure_roi_window(roi)
         title = getattr(win, "set_title", None)
@@ -3007,6 +3138,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self._publish_rois()
         self._sync_panel_selection()
         self._render_viewer_views()
+        self._set_roi_drawn_status(roi)
         self._emit_viewer_event("roi_changed", id=roi["id"])
         return roi["id"]
 
@@ -3018,7 +3150,8 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
     def rois(self) -> list[dict]:
         """The ROIs in creation order (provisional API).
 
-        Each entry: ``id``, ``shape``, ``geometry``, ``axis``, ``index``, ``n_mask`` (voxels), ``colour``
+        Each entry: ``id``, ``shape``, ``geometry``, ``axis``, ``index``, ``thickness`` (slices asked for),
+        ``n_mask`` (voxels in all its slices), ``colour``
         and ``active`` (True for the one ``roi_timecourse``, ``clear_roi`` and Plot act on).
         """
         return [
@@ -3028,6 +3161,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
                 "geometry": r["geometry"],
                 "axis": r["axis"],
                 "index": r["index"],
+                "thickness": int(r.get("thickness", 1)),
                 "n_mask": int(r["n"]),
                 "colour": r["colour"],
                 "active": r["id"] == self._active_roi_id,
@@ -3193,6 +3327,13 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         view = self._view
         st = self.state.viewer
         shown = (st.x_index, st.y_index, st.z_index)
+        sel = self._rois.get(self._active_roi_id) if self._active_roi_id is not None else None
+        sel_id = sel["id"] if sel is not None else None
+        if sel_id != getattr(self, "_last_roi_selected", None):
+            self._last_roi_selected = sel_id
+            self._emit_viewer_event("roi_selected", id=sel_id)
+        if sel is not None and sel.get("mask") is not None:
+            self._three_slices = int(sel.get("thickness", 1)) > 1  # the checkbox follows the selected ROI (not saved)
         if self._ul_active():  # outlines are drawn in the underlay's render pixels
             outlines = []
             for r in self._rois.values():
@@ -3200,10 +3341,10 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
                     continue
                 o = self._underlay_outline(r)
                 if o is not None:
-                    outlines.append((r["id"], o[0], o[1], o[2], r["colour"], int(shown[r["axis"]]) == r["index"]))
+                    outlines.append((r["id"], o[0], o[1], o[2], r["colour"], self._roi_shown(r, shown)))
         else:
             outlines = [
-                (r["id"], r["shape"], r["geometry"], r["axis"], r["colour"], int(shown[r["axis"]]) == r["index"])
+                (r["id"], r["shape"], r["geometry"], r["axis"], r["colour"], self._roi_shown(r, shown))
                 for r in self._rois.values()
                 if r["mask"] is not None
             ]
@@ -3219,6 +3360,11 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
                 fn(*args)
             except Exception:
                 logger.debug("ROI overlay update failed", exc_info=True)
+
+    def _roi_shown(self, roi: dict, shown: Sequence[int]) -> bool:
+        """True while the shown slice on the ROI's axis is one of its slices (its outline is drawn there)."""
+        first, last = self._roi_range(roi)
+        return first <= int(shown[roi["axis"]]) <= last
 
     def _roi_current_mean(self, roi: dict) -> Optional[float]:
         """Mean of the ROI in the shown frame (4D: from the worker's answer; 3D: from the data), or None."""
@@ -3246,7 +3392,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         base = self._timecourse_key((-1, -1, -1))
         if base is None:
             return None
-        key = base + ("roi", roi["shape"], roi["geometry"], roi["axis"], roi["index"])
+        key = base + ("roi", roi["shape"], roi["geometry"], roi["axis"], roi["index"], int(roi.get("thickness", 1)))
         if self._derived_name is not None:
             key = key + ("derived", self._derived_seq)
         return key
@@ -3258,6 +3404,12 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         if self._in_preview():
             roi["series"] = None
             roi["pending"] = None
+            if self._roi_autoload and self._full_job_id is None:
+                self.start_full_load()  # a ROI drawn by hand on a preview loads every frame by itself, once
+            if self._full_job_id is not None:
+                self._refresh_roi_full_messages()
+                self._push_load_state()
+                return
             if roi["win"] is not None:
                 roi["win"].set_message(FULL_NEEDED_TEXT)
             self._notify_full_needed("ROI time series")
@@ -3290,6 +3442,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
                 roi_axis=roi["axis"],
                 roi_index=roi["index"],
                 roi_mask=roi["mask"],
+                roi_thickness=int(roi.get("thickness", 1)),
                 hook_name=hook[0] if hook else None,
                 hook_args=dict(self._viewer_hook_args or {}) if hook else None,
                 flatten=bool(flat),
@@ -3297,16 +3450,41 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         )
         logger.debug("ROI timecourse request: scan=%s reco=%s %s %s n=%s", sid, rid, roi["id"], roi["shape"], roi["n"])
 
+    def _roi_full_text(self) -> str:
+        """What a ROI tab says in preview: all frames are loading (with the percent), or a Full load is needed."""
+        if self._full_job_id is None:
+            return FULL_NEEDED_TEXT
+        if self._full_indeterminate or self._full_percent <= 0:
+            return "Loading all frames..."
+        return f"Loading all frames... {self._full_percent:.0f} %"
+
+    def _refresh_roi_full_messages(self) -> None:
+        """Show the Full load state in the tab of every ROI that waits for the frames."""
+        if not self._in_preview() or self._single_frame():
+            return
+        text = self._roi_full_text()
+        for roi in self._rois.values():
+            win = roi.get("win")
+            if win is not None and roi.get("mask") is not None and roi.get("series") is None:
+                try:
+                    win.set_message(text)
+                except Exception:
+                    logger.debug("ROI message failed", exc_info=True)
+
     def _roi_series_local(self, roi: dict, key: tuple) -> None:
         """ROI mean/SD per frame of the held derived image (main thread, no worker)."""
         vol = np.asarray(self._viewer_volume)
         if vol.ndim != 4:
             return
-        sub = np.take(vol, int(roi["index"]), axis=int(roi["axis"]))  # (u, v, t)
         mask = roi["mask"]
-        if tuple(sub.shape[:2]) != tuple(mask.shape):
-            return
-        vals = np.asarray(sub[mask], dtype=float)  # (n voxels, t)
+        first, last = self._roi_range(roi)
+        parts = []
+        for sl in range(first, last + 1):  # every voxel of every slice, pooled in one step
+            sub = np.take(vol, sl, axis=int(roi["axis"]))  # (u, v, t)
+            if tuple(sub.shape[:2]) != tuple(mask.shape):
+                return
+            parts.append(np.asarray(sub[mask], dtype=float))
+        vals = np.concatenate(parts, axis=0)  # (n voxels, t)
         finite = np.isfinite(vals)
         n = finite.sum(axis=0)
         clean = np.where(finite, vals, 0.0)
@@ -3322,7 +3500,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             "key": key,
             "values": [float(v) for v in mean],
             "sd": [float(v) for v in sd],
-            "n_mask": int(mask.sum()),
+            "n_mask": int(vals.shape[0]),
             "n_per_frame": [int(v) for v in n],
             "frames_expected": None,
         }
@@ -3401,12 +3579,14 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
     def _roi_title(roi: dict) -> str:
         return f"{roi['id']} - {roi['shape']} - {'xyz'[roi['axis']]}={roi['index']} - {roi['n']} voxels"
 
-    def plot_roi(self, roi_id: Optional[str] = None) -> bool:
-        """Open (or raise) the plot window of a ROI, the active one by default (provisional API).
+    _unfold_draw_off = False  # set while the controller itself unfolds the panel
 
-        The window is a Toplevel transient to the main window, lifted and focused. 4D data show the ROI
+    def plot_roi(self, roi_id: Optional[str] = None) -> bool:
+        """Open the Timecourse panel at a ROI's tab, the active ROI by default (provisional API).
+
+        The panel is unfolded and the ROI's tab is selected and drawn. 4D data show the ROI
         mean timecourse; single-frame data show the statistics. Returns False when there is no ROI or
-        no window can be made (no display). Closing the window by the user deletes the ROI.
+        no tab can be made (no display). Deleting the tab deletes the ROI.
         """
         roi = self._rois.get(roi_id) if roi_id is not None else self._roi
         if roi is None:
@@ -3417,10 +3597,13 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         if win is None:
             return False
         self._update_roi_plot(roi)
+        self._unfold_draw_off = True  # the ROI's tab is drawn above; unfolding must not draw the old tab
         try:
             win.raise_and_focus()
         except Exception:
             logger.debug("ROI window focus failed", exc_info=True)
+        finally:
+            self._unfold_draw_off = False
         return True
 
     def roi_csv(self, roi_id: Optional[str] = None) -> Optional[str]:
@@ -3446,6 +3629,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             sd=ans["sd"],
             n=ans["n_per_frame"],
             frames_expected=ans.get("frames_expected"),
+            slices=self._roi_range(roi),
         )
 
     def export_roi_csv(self, roi_id: Optional[str] = None, path: Optional[str] = None) -> bool:
@@ -3487,9 +3671,6 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         if self._view is not None:
             self._view.set_status(f"Exported {roi['id']} to {path}")
         return True
-
-    def on_viewer_roi_plot(self) -> None:
-        self.plot_roi()
 
     def on_viewer_roi_select(self, roi_id: Optional[str]) -> None:
         """Make ``roi_id`` the active ROI; ``None`` deselects (the voxel plot is the Plot target again)."""
@@ -3573,13 +3754,17 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         if panel is None:
             return None
         roi_id = roi["id"]
-        win = panel.add_roi(
-            roi_id,
-            label=f"ROI{roi_id[1:]}",
-            colour=roi["colour"],
-            on_export=lambda: self.export_roi_csv(roi_id),
-            on_capture=lambda plot: self._capture_plot(plot, f"roi-{roi_id}", "ROI Capture"),
-        )
+        self._unfold_draw_off = True  # the first tab unfolds the panel; the ROI is drawn right below
+        try:
+            win = panel.add_roi(
+                roi_id,
+                label=f"ROI{roi_id[1:]}",
+                colour=roi["colour"],
+                on_export=lambda: self.export_roi_csv(roi_id),
+                on_capture=lambda plot: self._capture_plot(plot, f"roi-{roi_id}", "ROI Capture"),
+            )
+        finally:
+            self._unfold_draw_off = False
         win.set_title(self._roi_title(roi))
         roi["win"] = win
         self._update_roi_plot(roi)
@@ -3602,10 +3787,14 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         sub = np.asarray(data[tuple(slicer)])
         if sub.ndim != 3 or not 0 <= roi["index"] < sub.shape[roi["axis"]]:
             return None
-        plane = np.take(sub, roi["index"], axis=roi["axis"])
-        if plane.shape != tuple(roi["mask"].shape):
-            return None
-        return plane[roi["mask"]]
+        first, last = self._roi_range(roi)
+        parts = []
+        for sl in range(first, last + 1):  # every voxel of every slice of the ROI
+            plane = np.take(sub, sl, axis=roi["axis"])
+            if plane.shape != tuple(roi["mask"].shape):
+                return None
+            parts.append(plane[roi["mask"]])
+        return np.concatenate(parts) if len(parts) > 1 else parts[0]
 
     def roi_statistics(self, roi_id: Optional[str] = None) -> Optional[dict]:
         """n_voxels, n_finite, mean, sd, min, max of a ROI in the shown frame (single-frame data)."""
@@ -4156,6 +4345,15 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         }
 
     def _push_load_state(self) -> None:
+        try:
+            state = self._load_state()
+            seen = (state["mode"], int(state["frames"]))
+        except Exception:
+            logger.debug("Load state read failed", exc_info=True)
+            seen = None
+        if seen is not None and seen != getattr(self, "_last_load_event", None):
+            self._last_load_event = seen
+            self._emit_viewer_event("load_changed", mode=seen[0], frames=seen[1])
         setter = getattr(self._view, "set_viewer_load_state", None)
         if callable(setter):
             try:
@@ -4304,6 +4502,22 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
     def on_viewer_full_load(self) -> None:
         self.start_full_load()
 
+    def viewer_frame_ready(self) -> bool:
+        """True when every frame can be shown: a Frame movie or playback is right only then (never in preview)."""
+        return not self._in_preview()
+
+    def viewer_frames_loading(self) -> bool:
+        """True while the Full load runs."""
+        return self._full_job_id is not None
+
+    def viewer_request_frames(self) -> bool:
+        """Start the Full load that a Frame movie or playback needs (False when it runs or nothing is to load)."""
+        if not self._in_preview():
+            return False
+        if self._full_job_id is not None:
+            return False
+        return self.start_full_load()
+
     def on_viewer_full_load_cancel(self) -> None:
         self.cancel_full_load()
 
@@ -4375,6 +4589,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             if self._view is not None:
                 self._view.set_status("Full load: reconstructing the whole series...")
             self._push_load_state()
+            self._refresh_roi_full_messages()
             return
         self._full_indeterminate = False
         total = max(int(progress.total), 1)
@@ -4382,6 +4597,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         if self._view is not None:
             self._view.set_status(f"Full load: {self._full_percent:.0f} %")
         self._push_load_state()
+        self._refresh_roi_full_messages()
 
     def _on_full_load_result(self, result: FullLoadResult) -> None:
         if result.job_id != self._full_job_id:
@@ -4395,11 +4611,13 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             if self._view is not None:
                 self._view.set_status("Full load cancelled; the scan stays in preview.")
             self._push_load_state()
+            self._refresh_roi_full_messages()
             return
         if result.error or result.info is None:
             if self._view is not None:
                 self._view.set_status(f"Full load failed: {result.error or 'no result'}")
             self._push_load_state()
+            self._refresh_roi_full_messages()
             return
         try:
             self._adopt_full(result.info)
@@ -4407,6 +4625,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             if self._view is not None:
                 self._view.set_status(f"Full load failed: {exc}")
             self._push_load_state()
+            self._refresh_roi_full_messages()
             return
         self._load_notice = ""
         if self._view is not None:
@@ -4436,6 +4655,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         if self._view is not None:
             self._view.set_status("Full load cancelled: over the memory limit; the scan stays in preview.")
         self._push_load_state()
+        self._refresh_roi_full_messages()
 
     def _after_full_load(self) -> None:
         """Features that waited for the frames now run on the memmap."""
@@ -5574,20 +5794,80 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self._render_viewer_views()
         self._emit_crosshair(before)
 
+    def roi_prefs(self) -> dict:
+        """Saved ROI tool options (``viewer.ui.roi``: ``three_slices``)."""
+        try:
+            ui = load_viewer_config().get("ui", {})
+            prefs = ui.get("roi", {}) if isinstance(ui, dict) else {}
+        except Exception:
+            return {}
+        return dict(prefs) if isinstance(prefs, dict) else {}
+
+    def roi_three_slices(self) -> bool:
+        """The "±1 slice" checkbox: off at the first start, then the saved choice (``viewer.ui.roi``)."""
+        if self._three_slices is None:
+            self._three_slices = self.roi_prefs().get("three_slices") is True
+        return bool(self._three_slices)
+
+    def _drawn_thickness(self) -> int:
+        return DRAWN_THICKNESS if self.roi_three_slices() else 1
+
+    def on_viewer_roi_thickness(self, three: bool) -> None:
+        """The "±1 slice" checkbox was clicked: the selected drawn ROI changes at once (same mask, colour, id and
+        tab); with none selected, or an empty "+" ROI, it only sets the thickness of the next drawing. Saved."""
+        self._three_slices = bool(three)
+        try:
+            cfg = load_viewer_config()
+            ui = cfg.get("ui")
+            if not isinstance(ui, dict):
+                ui = {}
+            roi_ui = ui.get("roi")
+            roi_ui = dict(roi_ui) if isinstance(roi_ui, dict) else {}
+            roi_ui["three_slices"] = bool(three)
+            ui["roi"] = roi_ui
+            cfg["ui"] = ui
+            save_viewer_config(cfg)
+        except Exception as exc:
+            logger.warning("Could not save the ROI settings: %s", exc)
+        roi = self._rois.get(self._active_roi_id) if self._active_roi_id is not None else None
+        if roi is None or roi.get("mask") is None:
+            return
+        thickness = DRAWN_THICKNESS if three else 1
+        if int(roi.get("thickness", 1)) == thickness:
+            return
+        if roi["job_id"] is not None:
+            self._roi_jobs.pop(roi["job_id"], None)
+        roi.update(thickness=thickness, series=None, pending=None, job_id=None)
+        roi["n"] = self._roi_voxels(roi)
+        self._request_roi(roi)  # a toggle alone starts no Full load (_roi_autoload is off)
+        self._update_roi_plot(roi)
+        self._publish_rois()
+        self._render_viewer_views()
+        self._set_roi_drawn_status(roi)
+        self._emit_viewer_event("roi_changed", id=roi["id"])
+
     def on_viewer_roi_set(self, shape: str, geometry: Sequence[float], axis: int) -> None:
         """A ROI drag ended on the Viewer tab.
 
-        The drag redraws the selected ROI (the first one when none is selected); it adds a ROI only when
-        there is none yet or "+" was pressed."""
+        The drag redraws the selected ROI. With none selected it draws the lowest-numbered ROI that "+" made
+        and is still empty; with no empty ROI either it adds the next ROI (lowest free number), so a drag never
+        overwrites a ROI that is not selected."""
         target: Optional[str] = None
-        if self._rois:
-            target = self._active_roi_id if self._active_roi_id in self._rois else next(iter(self._rois))
+        if self._active_roi_id in self._rois:
+            target = self._active_roi_id
+        else:
+            empty = [
+                (int(k[1:]), k) for k, r in self._rois.items() if r.get("mask") is None and k[1:].isdigit()
+            ]
+            if empty:
+                target = min(empty)[1]
         self._roi_replace = target
+        self._roi_autoload = True
         try:
             if self._ul_active():
-                self._set_roi_from_view(shape, geometry, int(axis))
+                self._set_roi_from_view(shape, geometry, int(axis), thickness=self._drawn_thickness())
             else:
-                self.set_roi(shape, geometry, axis=int(axis))
+                self.set_roi(shape, geometry, axis=int(axis), thickness=self._drawn_thickness())
         except ValueError as exc:
             logger.info("ROI not set: %s", exc)
             if self._view is not None:
@@ -5595,6 +5875,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             self._publish_rois()
         finally:
             self._roi_replace = None
+            self._roi_autoload = False
 
     def on_viewer_roi_add(self) -> None:
         """"+" (Timecourse panel or ROI tool box): add the next, still empty ROI with its tab and select it.
@@ -5607,6 +5888,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         roi = {
             "id": roi_id,
             "shape": "square",
+            "thickness": 1,
             "geometry": (),
             "axis": 0,
             "index": 0,
@@ -5710,22 +5992,30 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
     def on_viewer_resize(self) -> None:
         self._render_viewer_views()
 
-    def on_viewer_timecourse_toggle(self) -> None:
+    def on_viewer_timecourse_open(self) -> None:
+        """Open the Timecourse panel (ROI list double click). Unfolding fires the fold callback, which
+        calls ``on_viewer_timecourse_unfolded`` once to draw the shown tab; an open panel stays as it is."""
         if self._view is None:
             return
-        win = self._ensure_timecourse_window()
-        if win is None:
+        panel = self._ensure_timecourse_window()
+        if panel is not None:
+            panel.unfold()
+
+    def on_viewer_timecourse_unfolded(self) -> None:
+        """The panel was unfolded (strip, ROI list double click, plot_roi): draw the tab that is shown.
+
+        Voxel tab: the crosshair voxel timecourse (its own messages for no image, a preview, single-frame
+        data); an ROI tab: that ROI's plot. The selection does not change."""
+        if self._view is None or self._unfold_draw_off:
             return
-        win.unfold()
-        if self._active_roi_id is not None:
-            self._active_roi_id = None
-            self._publish_rois()
-        win.select("voxel")
-        if self._viewer_volume is None:
-            if self._timecourse_plot is not None:
-                self._timecourse_plot.set_message("Load image first.")
+        panel = self._ensure_timecourse_window()
+        if panel is None:
             return
-        # Main shows one frame; the worker answers from the data it holds.
+        roi = self._rois.get(panel.current)
+        if roi is not None:
+            if roi.get("win") is not None:
+                self._update_roi_plot(roi)
+            return
         self._update_timecourse_plot()
 
     def on_viewer_space_change(self, value: str) -> None:
@@ -5734,6 +6024,9 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self.state.viewer.space = str(value)
         self._clear_frame_cache()
         if self._view is not None:
+            setter = getattr(self._view, "set_viewer_space", None)
+            if callable(setter):
+                setter(self.state.viewer.space)
             self._view.set_viewer_subject_enabled(self.state.viewer.space == "subject_ras")
         if self._convert_use_viewer_orientation:
             self._sync_convert_orientation_from_viewer()

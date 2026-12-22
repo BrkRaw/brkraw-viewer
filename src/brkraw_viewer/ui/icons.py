@@ -175,6 +175,20 @@ def _fill() -> List[Op]:
     ]
 
 
+def _movie() -> List[Op]:
+    """A film strip (a frame with perforations on both sides) with a small down arrow below, centred."""
+    ops: List[Op] = [
+        _poly([(3, 2.5), (21, 2.5), (21, 14.5), (3, 14.5)], 1.8),
+        _line((7.5, 2.5), (7.5, 14.5), 1.4),
+        _line((16.5, 2.5), (16.5, 14.5), 1.4),
+    ]
+    for y in (4.2, 7.9, 11.6):  # perforations
+        ops.append(_solid([(4.6, y), (6.2, y), (6.2, y + 1.6), (4.6, y + 1.6)]))
+        ops.append(_solid([(17.8, y), (19.4, y), (19.4, y + 1.6), (17.8, y + 1.6)]))
+    ops += [_line((12, 17), (12, 21.5), 1.8), _open([(8.6, 18.6), (12, 22), (15.4, 18.6)], 1.8)]
+    return ops
+
+
 _GEOMETRY: Dict[str, List[Op]] = {
     "plus": [_line((12, 5), (12, 19)), _line((5, 12), (19, 12))],
     "minus": [_line((5, 12), (19, 12))],
@@ -211,7 +225,9 @@ _GEOMETRY: Dict[str, List[Op]] = {
     "lasso": _lasso(),
     "play": [_solid([(7, 4), (20, 12), (7, 20)]), _poly([(7, 4), (20, 12), (7, 20)], 1.5)],
     "pause": [_solid([(6, 4), (10, 4), (10, 20), (6, 20)]), _solid([(14, 4), (18, 4), (18, 20), (14, 20)])],
+    "stop": [_solid([(6, 6), (18, 6), (18, 18), (6, 18)])],
     "reload": _reload(),
+    "movie": _movie(),
 }
 
 ICON_NAMES: Tuple[str, ...] = tuple(_GEOMETRY)

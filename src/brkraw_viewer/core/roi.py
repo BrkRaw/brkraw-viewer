@@ -153,6 +153,38 @@ def roi_stats(values: np.ndarray, mask: np.ndarray, affine: np.ndarray) -> Dict[
 _PLANE_AXIS = {"xy": 2, "xz": 1, "zy": 0}
 ROI_TOOLS = ("off", "square", "circle")
 
+# With the "±1 slice" toggle on, a ROI drawn with the mouse also covers one slice on each side along the slice axis.
+DRAWN_THICKNESS = 3
+
+
+def check_thickness(thickness: int) -> int:
+    """Validate a ROI thickness (odd, 1 or more) and return it as int; ValueError otherwise."""
+    try:
+        t = int(thickness)
+    except (TypeError, ValueError):
+        raise ValueError(f"thickness must be an odd integer >= 1, got {thickness!r}") from None
+    if t != thickness or t < 1 or t % 2 == 0:
+        raise ValueError(f"thickness must be an odd integer >= 1, got {thickness!r}")
+    return t
+
+
+def roi_slice_range(index: int, thickness: int, n_axis: int) -> Tuple[int, int]:
+    """Slices a ROI covers along its slice axis as ``(first, last)``, both inclusive.
+
+    ``thickness`` slices are centred on ``index`` and clipped to ``0..n_axis - 1`` (never wrapped), so a
+    ROI at an end of the volume keeps the slices that exist. ValueError for an even or zero thickness,
+    an empty axis, or an index outside the axis.
+    """
+    t = check_thickness(thickness)
+    n = int(n_axis)
+    i = int(index)
+    if n < 1:
+        raise ValueError("axis length must be >= 1")
+    if not 0 <= i < n:
+        raise ValueError(f"index {i} is outside the axis (0..{n - 1})")
+    half = t // 2
+    return max(0, i - half), min(n - 1, i + half)
+
 
 def plane_axis(plane: str) -> int:
     """Slice axis (0, 1, 2) shown by a view plane ('xy', 'xz' or 'zy')."""
@@ -373,6 +405,7 @@ def roi_csv_text(
     sd: Sequence[float],
     n: Sequence[int],
     frames_expected: Optional[int] = None,
+    slices: Optional[Tuple[int, int]] = None,
 ) -> str:
     """CSV of a ROI timecourse: ``#`` header lines, then columns frame, mean, sd, sem, n.
 
@@ -385,6 +418,11 @@ def roi_csv_text(
         f"# shape: {shape}",
         f"# axis: {axis}",
         f"# index: {index}",
+    ]
+    if slices is not None:
+        first, last = int(slices[0]), int(slices[1])
+        lines.append(f"# slices: {first}" if first == last else f"# slices: {first}-{last}")
+    lines += [
         f"# n voxels: {n_voxels}",
         f"# scan: {scan}",
         f"# reco: {reco}",

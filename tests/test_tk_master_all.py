@@ -56,7 +56,11 @@ def recorder(monkeypatch):
     return records
 
 
-def _root_of(master):
+def _root_of(master, root=None):
+    # PhotoImage.zoom/subsample of the standard library create the new image with master=self.tk,
+    # the interpreter object, which has no _root(); that IS this root's interpreter: accept it.
+    if master is not None and root is not None and master is root.tk:
+        return root
     return master._root() if master is not None else None
 
 
@@ -70,7 +74,7 @@ def test_main_window_variables_and_images_have_master(isolated, recorder, tk_roo
             MainWindow(root, isolated())
             root.update_idletasks()
             assert len(recorder) > 40
-            bad = [(n, m) for n, m in recorder if m is None or _root_of(m) is not root]
+            bad = [(n, m) for n, m in recorder if m is None or _root_of(m, root) is not root]
             assert bad == []
         finally:
             tk_roots.destroy(root)

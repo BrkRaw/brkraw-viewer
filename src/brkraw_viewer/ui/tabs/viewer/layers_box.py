@@ -11,6 +11,8 @@ from the GUI, from the Python layers API or by a scan reload show up).
 
 from __future__ import annotations
 
+import re
+
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
@@ -244,13 +246,15 @@ class LayersBox(ttk.LabelFrame):
             entry.bind("<Return>", lambda _e: self.apply_style())
             entry.bind("<FocusOut>", lambda _e: self._on_entry_focus_out())
         self.preset_var = tk.StringVar(master=self, value=next(iter(WINDOW_PRESETS)))
+        # The preset combobox takes the free width; the Auto button stands at the right end.
+        preset_row.columnconfigure(0, weight=1)
         self.preset_combo = ttk.Combobox(
-            preset_row, textvariable=self.preset_var, values=list(WINDOW_PRESETS), state="disabled", width=12
+            preset_row, textvariable=self.preset_var, values=list(WINDOW_PRESETS), state="disabled", width=8
         )
-        self.preset_combo.pack(side=tk.LEFT, padx=(0, 4))
+        self.preset_combo.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.preset_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_preset_selected())
         self.auto_button = ttk.Button(preset_row, text="Auto", width=5, command=self._on_auto, state="disabled")
-        self.auto_button.pack(side=tk.LEFT)
+        self.auto_button.grid(row=0, column=1, sticky="e")
         self.error_var = tk.StringVar(master=self, value="")
         ttk.Label(style, textvariable=self.error_var, foreground="#b00020", wraplength=260).grid(
             row=3, column=0, columnspan=2, sticky="w"
@@ -290,11 +294,17 @@ class LayersBox(ttk.LabelFrame):
         self.opacity_scale.state(["disabled"])
         self.opacity_scale.bind("<ButtonRelease-1>", lambda e: self._end_opacity_drag(e), add="+")
         self.opacity_scale.grid(row=0, column=1, sticky="ew")
-        self.opacity_label = ttk.Label(opacity, textvariable=self.opacity_text_var, width=6, anchor="e")
-        self.opacity_label.grid(row=0, column=2, sticky="e", padx=(4, 0))
+        # The value is an entry field (width 6, like the Zoom field): empty and disabled without a layer that
+        # has an opacity, typed in with Return or focus out ("80", "80 %", "80%"; 0 to 100).
+        self.opacity_entry = ttk.Entry(opacity, textvariable=self.opacity_text_var, width=6, state="disabled")
+        self.opacity_label = self.opacity_entry
+        self.opacity_entry.grid(row=0, column=2, sticky="e", padx=(4, 0))
+        self.opacity_entry.bind("<Return>", self._on_opacity_entry)
+        self.opacity_entry.bind("<FocusOut>", self._on_opacity_entry)
         self._opacity_syncing = False
         self._opacity_job = None
         self._opacity_pending: Optional[tuple] = None
+        self._opacity_owner: Optional[str] = None  # the layer the field's text belongs to
 
         # One row under Opacity: how the selected layer is drawn in the 3D pane.
         self.row3d = ttk.Frame(style_parent)
@@ -578,15 +588,54 @@ class LayersBox(ttk.LabelFrame):
                 self.opacity_scale.state(["disabled"])
                 self.opacity_var.set(100.0)
                 self.opacity_text_var.set("")
+                self.opacity_entry.configure(state="disabled")
+                self._opacity_owner = None
                 return
             self.opacity_scale.state(["!disabled"])
+            self.opacity_entry.configure(state="normal")
             self.opacity_title.configure(text="Scan opacity" if row["id"] == UNDERLAY_ROW_ID else "Opacity")
             if self._opacity_pending is None:  # do not fight a value not yet applied
                 pct = round(float(row["alpha"]) * 100.0)
                 self.opacity_var.set(float(pct))
-                self.opacity_text_var.set(f"{pct} %")
+                if self._opacity_owner != row["id"] or not self._opacity_typing():
+                    # another layer always gets its own value; a redraw of the same layer does not
+                    # overwrite what the user is typing
+                    self.opacity_text_var.set(f"{pct} %")
+                self._opacity_owner = row["id"]
         finally:
             self._opacity_syncing = False
+
+    def _opacity_typing(self) -> bool:
+        try:
+            return self.focus_get() is self.opacity_entry
+        except (KeyError, tk.TclError):
+            return False
+
+    def _on_opacity_entry(self, _event: Optional[tk.Event] = None) -> None:
+        """Return or focus out in the Opacity field: "80", "80 %" or "80%" (0 to 100) is applied as the
+        slider does; anything else puts the present value back. It applies to the layer the text belongs to."""
+        self._apply_opacity_text(self._opacity_owner)
+
+    def _apply_opacity_text(self, layer_id: Optional[str]) -> None:
+        row = self._row(layer_id) if layer_id is not None else None
+        if row is None or not row.get("can_opacity"):
+            return
+        present = int(round(float(self.opacity_var.get())))
+        match = re.fullmatch(r"\s*(\d+(?:\.\d*)?)\s*%?\s*", str(self.opacity_text_var.get()))
+        if match is None:
+            self.opacity_text_var.set(f"{present} %")
+            return
+        pct = int(round(min(max(float(match.group(1)), 0.0), 100.0)))
+        self.opacity_text_var.set(f"{pct} %")
+        if pct == present and self._opacity_pending is None:
+            return
+        self._opacity_syncing = True  # the slider follows; its own callback must not apply a second time
+        try:
+            self.opacity_var.set(float(pct))
+        finally:
+            self._opacity_syncing = False
+        self._opacity_pending = (row["id"], pct / 100.0)
+        self._end_opacity_drag()
 
     def _on_opacity_move(self) -> None:
         if self._opacity_syncing:
@@ -773,6 +822,8 @@ class LayersBox(ttk.LabelFrame):
         if layer_id == self._selected:
             return  # the echo of a refresh
         self._end_opacity_drag()  # a pending value goes to the OLD layer
+        self._apply_opacity_text(self._opacity_owner)  # so does a typed value, if the old layer still exists
+        self._opacity_owner = None  # the field is filled for the new layer
         self._selected = layer_id
         self._call("on_viewer_layer_select", layer_id)
         self._after_change()

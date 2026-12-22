@@ -1,7 +1,7 @@
 """GUI test of the foldable side panel of the Viewer tab (real ``MainWindow``, Xvfb, BRKRAW_VIEWER_SMOKE=1).
 
 - ``CollapsibleSection`` toggles its body;
-- default fold state: Orientation and ROI tool open, Control folded;
+- default fold state: Control and ROI tool open, Orientation and Segment tool folded; the ROI tool box fits at 1380x900;
 - folding the panel and restoring it keeps widget identity and variable values;
 - the ROI tool box and the Layers box still work after a fold / unfold cycle;
 - the panel scrolls when the boxes are taller than the window.
@@ -52,10 +52,19 @@ def test_default_fold_state(gui):
     panel = _panel(gui)
     open_now = {name: sec.expanded for name, sec in panel.sections.items()}
     assert open_now == {
-        "Orientation": True, "ROI tool": True, "Segment tool": False, "Control": False}
+        "Control": True, "Orientation": False, "ROI tool": True, "Segment tool": False}
     for name, sec in panel.sections.items():
         assert sec.body.winfo_ismapped() == open_now[name], name
     assert panel.panel_open
+    # the whole ROI tool box is visible without scrolling in a 1380x900 window
+    gui.win.winfo_toplevel().geometry("1380x900+0+0")
+    gui.pump(lambda: panel._canvas.winfo_height() > 300)
+    for _ in range(4):
+        gui.root.update_idletasks()
+        gui.root.update()
+    box = panel.tool_box
+    cut = (box.winfo_rooty() + box.winfo_height()) - (panel._canvas.winfo_rooty() + panel._canvas.winfo_height())
+    assert cut <= 0, f"ROI tool box is cut by {cut} px"
 
 
 def test_each_section_toggles(gui):
@@ -182,7 +191,7 @@ def _fit_check(panel, root):
 
 def test_section_order_and_layers_pinned(gui):
     panel = _panel(gui)
-    assert list(panel.sections) == ["Orientation", "ROI tool", "Segment tool", "Control"]
+    assert list(panel.sections) == ["Control", "Orientation", "ROI tool", "Segment tool"]
     rows = [int(sec.grid_info()["row"]) for sec in panel.sections.values()]
     assert rows == sorted(rows)
     # Layers sits below the scrolling sections, outside the scroll region
@@ -207,3 +216,14 @@ def test_row_buttons_share_one_width(gui):
     lb = panel.layers_box
     widths = {str(b.cget("width")) for b in (lb.new_button, lb.up_button, lb.down_button, lb.delete_button)}
     assert len(widths) == 1
+
+
+def test_control_is_first_and_open_at_the_start(gui):
+    panel = _panel(gui)
+    gui.root.update()
+    first = next(iter(panel.sections))
+    assert first == "Control" and panel.sections["Control"].expanded
+    check = panel.direction_labels_check
+    assert check.winfo_ismapped() and check.winfo_viewable()
+    ys = [panel.sections[n].winfo_rooty() for n in panel.sections]
+    assert ys == sorted(ys)

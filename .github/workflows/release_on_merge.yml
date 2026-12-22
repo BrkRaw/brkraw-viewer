@@ -131,4 +131,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ steps.manual.outputs.value || steps.version.outputs.value }}"
-          gh workflow run release.yml -f tag="$tag"
+          # Start release.yml from the tag (--ref), not from the branch this run
+          # started on: release.yml and the installer workflows it triggers must
+          # be the copies of the tagged tree. Without --ref, main copies ran and
+          # built installers with main dependency pins.
+          gh workflow run release.yml --ref "$tag" -f tag="$tag"

@@ -13,7 +13,7 @@ Same set-up as tests/test_roi_tool_box_gui.py (real ``MainWindow``, synthetic 4D
 - D7 one tab per ROI in the Timecourse panel under the viewports (no popup), line colour = ROI colour
 - D8 a tab's delete button deletes its ROI (selection falls back to Voxel); deleting a ROI removes its tab
 - D9 the plot area can show statistics instead of a plot
-- the panel is folded until the first ROI, folds and unfolds with its header button
+- the panel is folded until the first ROI, folds and unfolds with its handle
 """
 
 from __future__ import annotations
@@ -36,12 +36,31 @@ def _drag(gui, start=(5, 4), end=(12, 14), shape="square", new=False):
     assert gui.pump(lambda: gui.ctrl.roi_timecourse() is not None)
 
 
-def test_value_readout_is_gone_and_plot_sits_in_the_tool_row(gui):
+def click_tab(gui, key, mark=False):
+    """A real left click on a tab of the Timecourse panel (``key`` "+" for the add tab; ``mark``: on its close mark)."""
+    panel = gui.right.timecourse
+    gui.root.update()
+    if key == "+":
+        frame = panel._plus_frame
+        idx = int(panel.tabs.index(frame))
+        x = next(x for x in range(panel.tabs.winfo_width()) if panel._index_at(x, 8) == idx)
+        x += 4
+    elif mark:
+        x = panel.close_mark_point(key)[0]
+    else:
+        left, right, _y = panel.tab_box(key)
+        x = left + 6
+    panel.tabs.event_generate("<Motion>", x=x, y=8)
+    panel.tabs.event_generate("<ButtonPress-1>", x=x, y=8)
+    panel.tabs.event_generate("<ButtonRelease-1>", x=x, y=8)
+    gui.root.update()
+
+
+def test_value_readout_is_gone_and_the_tool_row_has_no_plot_button(gui):
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
     box = tab.top.tool_box
     assert not hasattr(box, "value_var") and not hasattr(box, "value_label")
-    assert str(box.plot_button.cget("text")) == "Plot"
-    assert box.plot_button.master is box.delete_button.master  # one row with the tools
+    assert not hasattr(box, "plot_button")  # the Timecourse panel strip starts the plot
     assert "Value" not in tab.top.sections
     assert not any(isinstance(w, ttk.Label) and str(w.cget("text")) == "Value" for w in _walk(box))
     crosshair = gui.idx()
@@ -67,34 +86,24 @@ def test_selection_is_sticky_until_another_mode_or_esc(gui):
     assert box.mode == "crosshair" and len(gui.ctrl.rois()) == 1
 
 
-def test_plot_follows_the_list_selection_and_its_enabled_state(gui):
+def test_plot_follows_the_list_selection(gui):
     box, ctrl = gui.box, gui.ctrl
-    assert box.mode == "crosshair" and box.plot_enabled()  # 4D data: the voxel has a timecourse
-    assert box.plot_button.tooltip.text == "Plot voxel timecourse"
+    assert box.mode == "crosshair"
     box.all_tool_buttons["square"].invoke()
     gui.root.update()
-    assert box.plot_enabled()  # the target follows the list, not the tool: still the voxel
     gui.stroke((5, 4), (12, 14))
     assert gui.pump(lambda: gui.ctrl.roi_timecourse() is not None)
-    assert box.plot_enabled() and "R1" in box.plot_button.tooltip.text  # the new ROI is selected
-    box.plot_button.invoke()
-    gui.root.update()
     assert ctrl._roi["win"] is not None and ctrl._timecourse_window is None  # ROI tab, the voxel plot is not used
+    assert gui.right.timecourse.current == "R1"
     box.all_tool_buttons["crosshair"].invoke()
-    assert box.plot_enabled() and "R1" in box.plot_button.tooltip.text  # still the ROI: the tool does not matter
-    assert box.clear_selection() and not box.clear_selection()  # deselect: the voxel plot is back
+    assert box.clear_selection() and not box.clear_selection()  # deselect: the Voxel tab is back
     gui.root.update()
-    assert [r["active"] for r in box.roi_rows()] == [False] and box.plot_enabled()
-    assert box.plot_button.tooltip.text == "Plot voxel timecourse"
-    box.plot_button.invoke()
-    gui.root.update()
+    assert [r["active"] for r in box.roi_rows()] == [False]
     assert ctrl._timecourse_window is not None and ctrl._timecourse_window.winfo_exists()
     assert gui.right.timecourse.current == "voxel"
-    box.set_voxel_plot(False)  # no voxel timecourse (3D data) and no selected ROI: nothing to plot
-    assert not box.plot_enabled()
     box.select_roi("R1")
     gui.root.update()
-    assert box.plot_enabled()
+    assert gui.right.timecourse.current == "R1"
     _new_layer(gui)
     box.all_tool_buttons["brush"].invoke()
     gui.root.update()
@@ -122,13 +131,64 @@ def test_clicking_the_selected_row_and_esc_deselect_the_roi(gui):
     assert [r["active"] for r in box.roi_rows()] == [False]
 
 
-def test_plot_in_crosshair_mode_opens_the_voxel_timecourse(gui):
-    ctrl, box = gui.ctrl, gui.box
-    box.plot_button.invoke()
+def _voxel_line_drawn(gui):
+    return gui.right.timecourse.voxel._draw[0] == "lines"
+
+
+def test_unfolding_with_the_strip_draws_the_voxel_timecourse(gui):
+    ctrl, panel = gui.ctrl, gui.right.timecourse
+    assert panel.folded and ctrl.rois() == []
+    panel.toggle()  # the strip handle: no other action
     gui.root.update()
-    assert ctrl._timecourse_window is not None and ctrl._timecourse_window.winfo_exists()
-    assert ctrl._timecourse_plot is not None
+    assert not panel.folded and panel.current == "voxel"
+    assert ctrl._timecourse_plot is not None and ctrl._timecourse_window is not None
+    assert gui.pump(lambda: _voxel_line_drawn(gui))
     assert ctrl.rois() == []
+
+
+def test_unfolding_with_an_roi_tab_selected_draws_that_roi(gui):
+    ctrl, panel = gui.ctrl, gui.right.timecourse
+    _drag(gui)
+    win = ctrl._roi["win"]
+    assert gui.pump(lambda: win.plot._mode == "lines")
+    panel.fold()
+    gui.root.update()
+    win.set_message("stale")  # whatever the tab holds, unfolding draws the ROI again
+    assert win._draw[0] == "message"
+    panel.toggle()
+    gui.root.update()
+    assert panel.current == "R1" and ctrl._active_roi_id == "R1"  # the selection did not change
+    assert win._draw[0] == "lines"
+
+
+def test_unfolding_on_a_preview_shows_the_full_load_message(gui, monkeypatch):
+    from brkraw_viewer.app.controller.viewer import FULL_NEEDED_TEXT
+
+    ctrl, panel = gui.ctrl, gui.right.timecourse
+    monkeypatch.setattr(ctrl, "_in_preview", lambda: True)
+    monkeypatch.setattr(ctrl, "_notify_full_needed", lambda *_a, **_k: None)
+    panel.toggle()
+    gui.root.update()
+    assert panel.voxel._draw == ("message", (FULL_NEEDED_TEXT,), {})
+
+
+def test_double_click_on_a_roi_row_unfolds_the_panel(gui):
+    box, panel = gui.box, gui.right.timecourse
+    _drag(gui)
+    gui.root.update()
+    win = gui.ctrl._roi["win"]
+    panel.fold()
+    gui.root.update()
+    assert panel.folded
+    win.set_message("stale")  # the double click must draw the ROI plot again
+    x, y, w, h = box.tree.bbox("R1", "id")
+    # Tk builds the Double event itself from two close presses at one point.
+    for ev, t in (("<ButtonPress-1>", 1000), ("<ButtonRelease-1>", 1050), ("<ButtonPress-1>", 1150), ("<ButtonRelease-1>", 1200)):
+        box.tree.event_generate(ev, x=x + w // 2, y=y + h // 2, time=t)
+    gui.root.update()
+    assert not panel.folded and panel.current == "R1"
+    assert [r["active"] for r in box.roi_rows()] == [True]
+    assert gui.pump(lambda: win._draw[0] == "lines")
 
 
 def test_roi_list_shows_id_colour_shape_and_n_and_picks_and_deletes(gui):
@@ -156,7 +216,7 @@ def test_first_drag_creates_r1_and_fills_the_timecourse_panel(gui):
     ctrl, panel = gui.ctrl, gui.right.timecourse
     gui.root.update()
     assert panel.folded and not panel.body.winfo_ismapped() and panel.roi_keys() == []  # folded until a ROI
-    assert panel.master.master is gui.right and panel.header.winfo_ismapped()  # under the viewports
+    assert panel.master.master is gui.right and panel.fold_handle.winfo_ismapped()  # under the viewports
     _drag(gui)
     gui.root.update()
     assert [r["id"] for r in ctrl.rois()] == ["R1"]
@@ -181,7 +241,7 @@ def test_a_second_drag_redraws_r1_and_plus_then_drag_adds_r2(gui):
     assert panel.roi_keys() == ["R1"] and panel.current == "R1"
     assert ctrl.rois()[0]["n_mask"] == 5 * 7  # the new mask, not the old one
     assert len(gui.views["xy"].roi_outlines()) == 1
-    panel.add_button.invoke()  # "+" in the panel: the next drag draws the next ROI
+    click_tab(gui, "+")  # the "+" tab in the panel: the next drag draws the next ROI
     gui.root.update()
     assert gui.box.mode == "selection"  # the ROI tool is on
     # "+" made the empty ROI2 and its selected tab at once, before any drag
@@ -209,7 +269,7 @@ def test_deleting_a_tab_deletes_the_roi_and_selects_voxel(gui):
     _drag(gui, (6, 6), (14, 14), new=True)
     gui.root.update()
     assert panel.roi_keys() == ["R1", "R2"] and panel.current == "R2"
-    panel._tabs["R2"]["close"].invoke()  # the tab's delete button
+    click_tab(gui, "R2", mark=True)  # the close mark inside the tab
     gui.root.update()
     assert [r["id"] for r in ctrl.rois()] == ["R1"] and panel.roi_keys() == ["R1"]
     assert panel.current == "voxel" and ctrl._active_roi_id is None  # falls back to the Voxel tab
@@ -220,16 +280,16 @@ def test_deleting_a_tab_deletes_the_roi_and_selects_voxel(gui):
     assert ctrl.rois() == [] and panel.roi_keys() == [] and panel.current == "voxel"
 
 
-def test_the_panel_folds_and_unfolds_with_its_header_button(gui):
+def test_the_panel_folds_and_unfolds_with_its_handle(gui):
     panel = gui.right.timecourse
     gui.root.update()
     assert panel.folded and not panel.body.winfo_ismapped()
-    panel.fold_button.invoke()
+    panel.fold_handle.invoke()
     gui.root.update()
     assert not panel.folded and panel.body.winfo_ismapped()
-    panel.fold_button.invoke()
+    panel.fold_handle.invoke()
     gui.root.update()
-    assert panel.folded and not panel.body.winfo_ismapped() and panel.header.winfo_ismapped()
+    assert panel.folded and not panel.body.winfo_ismapped() and panel.fold_handle.winfo_ismapped()
     _drag(gui)  # a ROI unfolds it again
     gui.root.update()
     assert not panel.folded and panel.body.winfo_ismapped()
@@ -320,3 +380,51 @@ def test_clicking_the_swatch_opens_a_colour_chooser_and_recolours_everything(gui
     monkeypatch.setattr(colour_picker, "ask_colour", lambda *a, **kw: None)  # Cancel changes nothing
     box.choose_colour("R1")
     assert ctrl.rois()[0]["colour"] == "#010203"
+
+
+def _roi_snapshot(roi):
+    return (roi["geometry"], int(roi["mask"].sum()), roi["colour"])
+
+
+def test_a_drag_with_the_voxel_tab_shown_adds_a_roi_and_keeps_r1(gui):
+    ctrl, panel = gui.ctrl, gui.right.timecourse
+    _drag(gui)
+    before = _roi_snapshot(ctrl._rois["R1"])
+    panel.select("voxel")
+    gui.root.update()
+    assert ctrl._active_roi_id is None
+    gui.stroke((6, 6), (14, 14))
+    assert gui.pump(lambda: ctrl._active_roi_id == "R2" and ctrl.roi_timecourse() is not None)
+    assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"]
+    assert _roi_snapshot(ctrl._rois["R1"]) == before
+    assert panel.roi_keys() == ["R1", "R2"] and panel.current == "R2"
+
+
+def test_a_drag_after_deleting_the_selected_roi_adds_a_new_one(gui):
+    ctrl, panel = gui.ctrl, gui.right.timecourse
+    _drag(gui)
+    _drag(gui, (6, 6), (14, 14), new=True)
+    before = _roi_snapshot(ctrl._rois["R1"])
+    click_tab(gui, "R2", mark=True)
+    gui.root.update()
+    assert panel.current == "voxel" and [r["id"] for r in ctrl.rois()] == ["R1"]
+    gui.stroke((3, 3), (9, 9))
+    assert gui.pump(lambda: ctrl._active_roi_id == "R2" and ctrl.roi_timecourse() is not None)
+    assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"]
+    assert _roi_snapshot(ctrl._rois["R1"]) == before
+
+
+def test_plus_then_voxel_tab_then_drag_draws_the_empty_roi(gui):
+    ctrl, panel = gui.ctrl, gui.right.timecourse
+    _drag(gui)
+    before = _roi_snapshot(ctrl._rois["R1"])
+    click_tab(gui, "+")
+    gui.root.update()
+    assert ctrl._rois["R2"]["mask"] is None
+    panel.select("voxel")
+    gui.root.update()
+    assert ctrl._active_roi_id is None
+    gui.stroke((6, 6), (14, 14))
+    assert gui.pump(lambda: ctrl._active_roi_id == "R2" and ctrl.roi_timecourse() is not None)
+    assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"]
+    assert ctrl._rois["R2"]["mask"] is not None and _roi_snapshot(ctrl._rois["R1"]) == before

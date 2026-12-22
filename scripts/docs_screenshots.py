@@ -10,9 +10,9 @@ STUDY is the unpacked BrkRaw/brkraw-dataset PV5.1 BOLD-EPI study folder (scan 11
 scan 9 TurboRARE). The real viewer (``MainWindow`` + ``ViewerController``) runs in a real Tk window; the
 worker functions answer in this process, as in tests/test_realdata_gui.py, whose helpers are mirrored
 here (that module imports pytest, which the run environment does not have).
-Writes layout-1x3, layout-2x2, layout-single, mosaic, 3d-mip, 3d-composite, roi-timecourse and
-layers-box as PNG files into DIR. The viewer has no 1x3 layout any more: layout-1x3 is the three slice
-views of the current scan placed side by side in one row.
+Writes layout-1x3, layout-2x2, layout-single, mosaic, 3d-mip, 3d-composite, roi-timecourse, layers-box and
+(0.6.0b2 window) viewer-timecourse-folded, roi-timecourse-add-roi, save-movie-dialog and extensions-menu as PNG files into DIR. layout-1x3 is the real "1x3" layout
+(three slice views in one row); every shot sets its layout itself.
 """
 
 from __future__ import annotations
@@ -31,7 +31,12 @@ from brkraw_viewer.app.controller import viewer as viewer_module  # noqa: E402
 from brkraw_viewer.app.controller.viewer import ViewerController  # noqa: E402
 from brkraw_viewer.app.services import memory_limit, viewer_config  # noqa: E402
 from brkraw_viewer.app.workers import convert_worker  # noqa: E402
-from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequest  # noqa: E402
+from brkraw_viewer.app.workers.protocol import (  # noqa: E402
+    FullLoadProgress,
+    FullLoadRequest,
+    LoadVolumeRequest,
+    TimecourseRequest,
+)
 from brkraw_viewer.ui.main import MainWindow  # noqa: E402
 
 EPI_SCAN = 11
@@ -215,9 +220,22 @@ def open_viewer(study: Path, size: tuple[int, int], home: Path):
         elif isinstance(req, TimecourseRequest):
             convert_worker._process_timecourse(req, out)
             ctrl._on_timecourse_result(out.items[0])
+        elif isinstance(req, FullLoadRequest):  # without it the scan stays in preview (frame 0) and no ROI answers
+            convert_worker._process_full_load(req, out)
+            for item in out.items:
+                if isinstance(item, FullLoadProgress):
+                    ctrl._on_full_load_progress(item)
+                else:
+                    if getattr(item, "error", None):
+                        raise RuntimeError(f"full load failed: {item.error}")
+                    ctrl._on_full_load_result(item)
 
     ctrl._worker = SimpleNamespace(submit=submit, log_queue=None, check_results=lambda: None)
     win = MainWindow(root, ctrl)
+    # The images are public: the Path field shows the study folder name, never a local user path.
+    shown = study.name
+    win.set_dataset_path = lambda path: win._path_var.set(shown if path else "")
+    win.set_path = lambda path: win._path_var.set(shown if path else "")
     win.tabs.select_tab("Viewer")
     root.update()
     g = Gui(root, win, ctrl)
@@ -226,39 +244,44 @@ def open_viewer(study: Path, size: tuple[int, int], home: Path):
 
 
 def run(study: Path, out: Path, size: tuple[int, int]) -> list[Path]:
+    import shutil
     import tempfile
 
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as home:
+    home = tempfile.mkdtemp()
+    try:
         root, g = open_viewer(study, size, Path(home))
         try:
             return capture_all(g, out)
         finally:
             destroy_root(root)
+    finally:
+        # the scan cache may stay memory-mapped on a network file system; a leftover folder is not an error
+        shutil.rmtree(home, ignore_errors=True)
 
 
 def capture_all(g, out: Path) -> list[Path]:
     s = Shots(g, out)
     ctrl, right = g.ctrl, g.right
     open_scan(g)  # scan 11, the EPI time series
+    g.win._path_var.set(g.study.name)  # study folder name only
+    ctrl.start_full_load()  # the scan opens in preview (frame 0 only); ROI timecourse, movie need all frames
+    g.pump(lambda: not ctrl._in_preview(), 120.0)
+    if ctrl._in_preview():
+        raise RuntimeError("the scan is still in preview after Full load; the ROI timecourse cannot answer")
 
     # the TurboRARE scan as underlay (anatomy under the EPI)
     ctrl.set_underlay(RARE_SCAN)
     g.pump(lambda: ctrl.underlay_data() is not None, 120.0)
 
     # layouts
+    right._layout.set_layout("1x3")
+    s.settle()
+    s.window("layout-1x3")
+
     right._layout.set_layout("2x2")
     s.settle()
     s.window("layout-2x2")
-
-    views = [grab(g.views[k]) for k in ("xz", "xy", "zy")]  # the old 1x3 row: the three slice views in a row
-    height = max(v.size[1] for v in views)
-    row = Image.new("RGB", (sum(v.size[0] for v in views) + 12, height), (255, 255, 255))
-    xoff = 0
-    for v in views:
-        row.paste(v, (xoff, 0))
-        xoff += v.size[0] + 6
-    s.save("layout-1x3", row)
 
     right._layout.set_single("z")
     right._layout.set_layout("single")
@@ -288,29 +311,61 @@ def capture_all(g, out: Path) -> list[Path]:
     s.window("3d-composite")
     ctrl.on_viewer_layer_3d(base, mode="Off")
 
-    # ROI timecourse: a square ROI on the axial image and its plot window
-    right._layout.set_layout("2x2")
-    s.settle()
-    g.choose("Square")
-    g.drag("xy", *g.drag_box())
-    if not g.pump(g.answered, 120.0):
-        raise RuntimeError("no ROI timecourse answer")
-    roi = ctrl._roi
-    g.top.tool_box.plot_button.invoke()
+    # ROI timecourse (0.6.0b2): the Timecourse panel under the views, ROI toggle, "+ Add ROI", Extensions menu,
+    # Save movie dialog. The shots grab the screen at the window position (the window sits at +0+0).
+    right._layout.set_layout("1x3")
+    s.settle(0.8)
+    s.window("viewer-timecourse-folded")  # the panel before any ROI is drawn
+    tools = right._tool_box
+    panel = right.timecourse
+
+    def roi_box(r0, c0, r1, c1):
+        h, w = g.views["xy"]._render_state[:2]
+        return (int(h * r0), int(w * c0)), (int(h * r1), int(w * c1))
+
+    def wait_roi():
+        if not g.pump(g.answered, 120.0):
+            raise RuntimeError("no ROI timecourse answer")
+
+    def screen(name):
+        s.settle(0.6)
+        x, y = g.root.winfo_rootx(), g.root.winfo_rooty()
+        s.save(name, ImageGrab.grab(bbox=(x, y, x + g.root.winfo_width(), y + g.root.winfo_height())).convert("RGB"))
+
+    tools.tool_buttons["square"].invoke()  # ROI toggle on, square shape
     g.root.update()
-    win = roi["win"]
-    if win is None or not win.exists():
-        raise RuntimeError("the ROI plot window did not open")
-    g.pump(lambda: win.plot._mode == "lines", 30.0)
-    top = win.plot.winfo_toplevel()
-    top.lift()
-    s.settle(0.6)
-    s.save("roi-timecourse", grab(top))
+    g.drag("xy", *roi_box(0.42, 0.30, 0.62, 0.45))
+    wait_roi()
+    s.settle(1.0)
+    s.window("roi-timecourse")  # ROI 1 and its timecourse in the panel
+
+    tools.add_button.invoke()  # + Add ROI
+    g.root.update()
+    g.drag("xy", *roi_box(0.42, 0.55, 0.62, 0.70))
+    wait_roi()
+    s.settle(1.0)
+    s.window("roi-timecourse-add-roi")  # second ROI tab
+    print("timecourse tabs:", panel.roi_keys(), "current:", panel.current)
+
+    dialog = right.open_movie_dialog()
+    if dialog is None:
+        raise RuntimeError("the Save movie dialog did not open")
+    dialog.geometry("+520+300")
+    dialog.lift()
+    screen("save-movie-dialog")
+    dialog.destroy()
+
+    button = g.win.subject.extensions_button
+    menu = g.win.subject.extensions_menu
+    menu.post(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+    screen("extensions-menu")
+    menu.unpost()
     g.escape()
     ctrl.clear_roi()
     g.root.lift()
 
     # Layers box: scan layer, TurboRARE underlay, the 3D row of the selected base layer
+    right._layout.set_layout("2x2")  # 3D switches 1x3 to 2x2
     ctrl.select_layer(base)
     ctrl.on_viewer_layer_3d(base, mode="MIP")
     s.settle(0.8)
