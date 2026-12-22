@@ -36,6 +36,15 @@ def default_viewer_config() -> Dict[str, Any]:
             # viewer holds for other data) would pass this percent of the installed memory
             # 0 = do not ask for the peak.
             "hook_memory_percent": 25,
+            # Upper bound in GB for the scan cache (viewer/scans: copies of archive or network
+            # 2dseq files and hook results). The least recently used entries go first; 0 = no bound.
+            "max_gb": 20,
+        },
+        "view": {
+            # A scan with more than one frame axis (5 or more dimensions): False = the frame slider runs over the
+            # first frame group and each other group has its own slider; True = one slider over all frames,
+            # flattened in the order `brkraw convert -F` writes them. The Viewer panel has a toggle too.
+            "flatten_frame_groups": False,
         },
         "registry": {
             "path": "viewer/registry.jsonl",

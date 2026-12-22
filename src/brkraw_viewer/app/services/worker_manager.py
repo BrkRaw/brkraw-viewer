@@ -9,6 +9,9 @@ from ..workers.convert_worker import run_worker
 from ..workers.protocol import (
     ConvertRequest,
     ConvertResult,
+    FullLoadProgress,
+    FullLoadRequest,
+    FullLoadResult,
     LoadVolumeRequest,
     LoadVolumeResult,
     TimecourseRequest,
@@ -30,6 +33,8 @@ class WorkerManager:
         on_volume_result: Optional[Callable[[LoadVolumeResult], None]] = None,
         on_timecourse_result: Optional[Callable[[TimecourseResult], None]] = None,
         on_registry_result: Optional[Callable[[RegistryResult], None]] = None,
+        on_full_load_progress: Optional[Callable[[FullLoadProgress], None]] = None,
+        on_full_load_result: Optional[Callable[[FullLoadResult], None]] = None,
     ) -> None:
         self._input_queue: multiprocessing.Queue = multiprocessing.Queue()
         self._output_queue: multiprocessing.Queue = multiprocessing.Queue()
@@ -40,6 +45,13 @@ class WorkerManager:
         self._on_volume_result = on_volume_result
         self._on_timecourse_result = on_timecourse_result
         self._on_registry_result = on_registry_result
+        self._on_full_load_progress = on_full_load_progress
+        self._on_full_load_result = on_full_load_result
+        # Full load checks this flag per block (the worker is busy and cannot read a message).
+        self._cancel_event = multiprocessing.Event()
+        # Set by the worker while a hook call runs that cannot be interrupted: Cancel then restarts the worker.
+        self._blocking_event = multiprocessing.Event()
+        self._full_job_id: Optional[str] = None
 
     @property
     def log_queue(self) -> multiprocessing.Queue:
@@ -53,7 +65,7 @@ class WorkerManager:
             return
         self._worker = multiprocessing.Process(
             target=run_worker,
-            args=(self._input_queue, self._output_queue, self._log_queue),
+            args=(self._input_queue, self._output_queue, self._log_queue, self._cancel_event, self._blocking_event),
             daemon=True,
         )
         self._worker.start()
@@ -71,10 +83,44 @@ class WorkerManager:
         self._running = False
         logger.info("Worker stopped.")
 
-    def submit(self, request: ConvertRequest | LoadVolumeRequest | TimecourseRequest | RegistryRequest | ReleaseSharedRequest | ReloadDatasetRequest) -> None:
+    def submit(self, request: ConvertRequest | LoadVolumeRequest | TimecourseRequest | RegistryRequest | ReleaseSharedRequest | ReloadDatasetRequest | FullLoadRequest) -> None:
         if not self._running:
             self.start()
+        if isinstance(request, FullLoadRequest):
+            self._cancel_event.clear()  # a Cancel pressed for an earlier load must not stop this one
+            self._full_job_id = request.job_id
         self._input_queue.put(request)
+
+    def cancel_full_load(self) -> None:
+        """Stop the running Full load. It leaves no partial file.
+
+        Normally the worker sees the flag at its next block (or the hook's next progress call). While a hook
+        runs that cannot be interrupted the worker process is ended and a new one started: its held results
+        are lost (nothing was written yet), requests queued behind the load are kept and run on the new
+        process, and the Full load is answered as cancelled.
+        """
+        self._cancel_event.set()
+        if not self._blocking_event.is_set() or self._worker is None or not self._worker.is_alive():
+            return
+        job = self._full_job_id
+        pending: list = []
+        self._worker.terminate()
+        self._worker.join(timeout=2.0)
+        self._worker = None
+        self._running = False
+        self._blocking_event.clear()
+        self._cancel_event.clear()
+        while True:
+            try:
+                pending.append(self._input_queue.get_nowait())
+            except queue.Empty:
+                break
+        self.start()
+        for item in pending:
+            self._input_queue.put(item)
+        logger.info("Worker restarted: an uninterruptible hook call was cancelled.")
+        if job is not None and self._on_full_load_result:
+            self._on_full_load_result(FullLoadResult(job_id=job, cancelled=True))
 
     def check_results(self) -> None:
         while True:
@@ -96,6 +142,14 @@ class WorkerManager:
         if isinstance(result, TimecourseResult):
             if self._on_timecourse_result:
                 self._on_timecourse_result(result)
+            return
+        if isinstance(result, FullLoadProgress):
+            if self._on_full_load_progress:
+                self._on_full_load_progress(result)
+            return
+        if isinstance(result, FullLoadResult):
+            if self._on_full_load_result:
+                self._on_full_load_result(result)
             return
         if isinstance(result, RegistryResult):
             if self._on_registry_result:

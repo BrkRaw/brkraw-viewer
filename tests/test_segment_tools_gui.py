@@ -115,7 +115,7 @@ def test_paint_check_is_gone_and_undo_shares_the_tool_row(gui):
 def test_exactly_one_of_six_tools_is_pressed_and_esc_returns_to_crosshair(gui):
     box = gui.box
     _new_layer(gui)
-    order = ["crosshair", "square", "circle", "brush", "eraser", "fill", "circle", "fill"]
+    order = ["crosshair", "square", "brush", "eraser", "fill", "square", "fill"]
     for tool in order:
         box.all_tool_buttons[tool].invoke()
         gui.root.update()

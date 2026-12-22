@@ -141,7 +141,7 @@ class TabsArea(ttk.Frame):
                 if enabled:
                     self.notebook.tab(tab_id, state="normal")
                 else:
-                    if title in {"Config", "Viewer", "Extensions"}:
+                    if title in {"Config", "Viewer"}:
                         self.notebook.tab(tab_id, state="normal")
                     else:
                         self.notebook.tab(tab_id, state="disabled")

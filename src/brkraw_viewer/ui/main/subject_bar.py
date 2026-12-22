@@ -103,11 +103,45 @@ class SubjectBar(ttk.Frame):
         )
         self._hook_options_button.pack(side="left", padx=(4, 0))
 
+        # Extensions menu: right of the Hook controls; each pick opens the extension in its own window.
+        self._extensions: Any = None
+        self.extensions_button = ttk.Menubutton(self, text="Extensions", direction="below")
+        self.extensions_button.pack(side="left", padx=(HOOK_GAP_PX, 0))
+        self.extensions_menu = tk.Menu(self.extensions_button, tearoff=False, postcommand=self.refresh_extensions_menu)
+        self.extensions_button.configure(menu=self.extensions_menu)
+
         ttk.Button(
             self, 
             text="Study Info", 
             command=on_open_study_info
         ).pack(side="right")
+
+    # ---- extensions menu ------------------------------------------------------------------
+
+    def bind_extensions(self, manager: Any) -> None:
+        """Attach the ExtensionWindows manager that the menu lists and opens."""
+        self._extensions = manager
+        self.refresh_extensions_menu()
+
+    def refresh_extensions_menu(self) -> None:
+        menu = self.extensions_menu
+        menu.delete(0, "end")
+        manager = self._extensions
+        names = manager.names() if manager is not None else []
+        disabled = set(manager.disabled_entries()) if manager is not None else set()
+        if not names:
+            menu.add_command(label="No extensions installed", state="disabled")
+        for name in names:
+            label = name + (" (open)" if name in manager.open_names() else "")
+            menu.add_command(
+                label=label,
+                state="disabled" if name in disabled else "normal",
+                command=lambda n=name: manager.open(n),
+            )
+        menu.add_separator()
+        if manager is not None:
+            menu.add_command(label="Install extensions...", command=manager.open_manager)
+            menu.add_command(label="Reload", command=manager.reload)
 
     # ---- hook controls (one state shared with the Convert tab) ----------------------------
 

@@ -55,9 +55,9 @@ def test_tab_order_and_state(tk_roots):
     root, win = _make(tk_roots)
     titles = _titles(win)
     assert "Plugins" not in titles
-    assert titles.index("Extensions") < titles.index("Addons") < titles.index("Config")
+    assert titles.index("Addons") < titles.index("Config")
     st = _states(win)
-    assert st["Config"] == "normal" and st["Viewer"] == "normal" and st["Extensions"] == "normal"
+    assert st["Config"] == "normal" and st["Viewer"] == "normal" and "Extensions" not in titles
     root.deiconify()
     root.update()
     x, y = _tab_xy(win, "Addons")
@@ -83,42 +83,90 @@ def _tab_xy(win, title):
     raise AssertionError(title)
 
 
-def test_extension_needs_data_gating(tk_roots, monkeypatch):
+def _menu_labels(win):
+    win.subject.refresh_extensions_menu()
+    menu = win.subject.extensions_menu
+    out = []
+    for i in range(int(menu.index("end")) + 1):
+        if menu.type(i) == "command":
+            out.append((str(menu.entrycget(i, "label")), str(menu.entrycget(i, "state"))))
+    return out
+
+
+def _invoke(win, label):
+    win.subject.refresh_extensions_menu()
+    menu = win.subject.extensions_menu
+    for i in range(int(menu.index("end")) + 1):
+        if menu.type(i) == "command" and menu.entrycget(i, "label").startswith(label):
+            menu.invoke(i)
+            return
+    raise AssertionError(label)
+
+
+def _patch_hooks(monkeypatch, hooks):
     import brkraw_viewer.ui.tabs.extensions.window as extwin
 
+    monkeypatch.setattr(extwin, "load_viewer_hooks", lambda: list(hooks))
+
+
+def test_menu_lists_extensions_right_of_hook(tk_roots, monkeypatch):
+    _patch_hooks(monkeypatch, [_Hook("B"), _Hook("A")])
+    root, win = _make(tk_roots)
+    labels = [t for t, _ in _menu_labels(win)]
+    assert labels[:2] == ["A", "B"]
+    assert "Extensions" not in _titles(win)
+    bar = win.subject
+    assert str(bar.extensions_button.cget("text")) == "Extensions"
+    bar.update_idletasks()
+    assert bar.extensions_button.winfo_x() > bar.hook_frame.winfo_x()
+    tk_roots.destroy(root)
+
+
+def test_pick_opens_window_and_pick_again_raises(tk_roots, monkeypatch):
+    _patch_hooks(monkeypatch, [_Hook("A"), _Hook("B")])
+    root, win = _make(tk_roots)
+    assert win.extensions.open_names() == []
+    _invoke(win, "A")
+    first = win.extensions.get_window("A")
+    assert isinstance(first, tk.Toplevel) and first.title() == "A"
+    assert win.extensions.open_names() == ["A"]
+    _invoke(win, "A")
+    assert win.extensions.get_window("A") is first
+    assert len(win.extensions.open_names()) == 1
+    _invoke(win, "B")
+    second = win.extensions.get_window("B")
+    assert second is not None and second is not first
+    assert win.extensions.open_names() == ["A", "B"]
+    assert "Extensions" not in _titles(win)
+    win.extensions.close("A")
+    assert win.extensions.open_names() == ["B"]
+    _invoke(win, "A")
+    assert win.extensions.get_window("A") is not first
+    tk_roots.destroy(root)
+
+
+def test_extension_needs_data_gating(tk_roots, monkeypatch):
     class H(_Hook):
         needs_data = True
 
-    class Free(_Hook):
-        needs_data = False
-
-    monkeypatch.setattr(extwin, "load_viewer_hooks", lambda: [H("Needs"), Free("Free")])
-    extwin.ExtensionsTab._last_selected = None
+    _patch_hooks(monkeypatch, [H("Needs"), _Hook("Free")])
     root, win = _make(tk_roots)
-    ext = win.tabs.get_tab("Extensions")._tab_instance
-    assert ext.disabled_entries() == ["Needs"]
-    ext._extensions_combo.set("Needs")
-    ext._on_extension_selected()
-    assert ext._extensions_combo.get() == "None"
-    ext._extensions_combo.set("Free")
-    ext._on_extension_selected()
-    assert ext._extensions_combo.get() == "Free"
-    ext.set_data_open(True)
-    assert ext.disabled_entries() == []
-    ext._extensions_combo.set("Needs")
-    ext._on_extension_selected()
-    assert ext._extensions_combo.get() == "Needs"
-    ext.set_data_open(False)
-    assert ext._extensions_combo.get() == "None"
-    extwin.ExtensionsTab._last_selected = None
+    assert win.extensions.disabled_entries() == ["Needs"]
+    states = dict(_menu_labels(win))
+    assert states["Needs"] == "disabled" and states["Free"] == "normal"
+    assert win.extensions.open("Needs") is None
+    win.set_tabs_enabled(True)
+    assert win.extensions.disabled_entries() == []
+    assert win.extensions.open("Needs") is not None
+    win.set_tabs_enabled(False)
+    assert win.extensions.open_names() == []
     tk_roots.destroy(root)
 
 
 def test_empty_state_and_manager_filter(tk_roots, monkeypatch):
-    import brkraw_viewer.ui.tabs.extensions.window as extwin
     from brkraw_viewer.ui.windows.plugin_manager import open_plugin_manager
 
-    monkeypatch.setattr(extwin, "load_viewer_hooks", lambda: [])
+    _patch_hooks(monkeypatch, [])
     entries = [
         svc.CatalogEntry(name="ext", pypi="ext", kinds=["viewer-extension"]),
         svc.CatalogEntry(name="conv", pypi="conv", kinds=["converter-hook"]),
@@ -126,37 +174,23 @@ def test_empty_state_and_manager_filter(tk_roots, monkeypatch):
     monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: (entries, "x"))
     monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: [])
     root, win = _make(tk_roots)
-    ext = win.tabs.get_tab("Extensions")._tab_instance
-    texts = []
-
-    def walk(w):
-        for c in w.winfo_children():
-            try:
-                texts.append(str(c.cget("text")))
-            except Exception:
-                pass
-            walk(c)
-
-    walk(ext.frame)
-    assert "No extensions installed" in texts and "Install" in texts and "+" in texts and "reload" in texts
+    labels = [t for t, _ in _menu_labels(win)]
+    assert "No extensions installed" in labels and "Install extensions..." in labels and "Reload" in labels
     mgr = open_plugin_manager(root, kinds=["viewer-extension"])
     assert list(mgr.panel._avail.get_children()) == ["ext"]
     tk_roots.destroy(root)
 
 
 def _install_flow(tk_roots, monkeypatch, action, loaded):
-    import brkraw_viewer.ui.tabs.extensions.window as extwin
-
     hooks = []
-    monkeypatch.setattr(extwin, "load_viewer_hooks", lambda: list(hooks))
+    _patch_hooks(monkeypatch, hooks)
     monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **k: True)
     monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: ([svc.CatalogEntry(name="fake", pypi="fake-pkg", kinds=["viewer-extension"])], "x"))
     monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: [])
     monkeypatch.setattr(svc, "is_extension_loaded", lambda spec, dists=None: loaded)
     root, win = _make(tk_roots)
-    ext = win.tabs.get_tab("Extensions")._tab_instance
-    assert list(ext._extensions_combo.cget("values")) == ["None"]
-    mgr = open_plugin_manager(root, on_changed=ext._manager_changed, kinds=["viewer-extension"])
+    assert win.extensions.names() == []
+    mgr = open_plugin_manager(root, on_changed=win.extensions.manager_changed, kinds=["viewer-extension"])
     panel = mgr.panel
     ran = []
 
@@ -170,44 +204,40 @@ def _install_flow(tk_roots, monkeypatch, action, loaded):
     panel.refresh()
     panel._avail.selection_set("fake")
     {"install": panel._install, "update": panel._update}[action]()
-    assert _pump(root, lambda: "Fake Ext" in ext._extensions_combo.cget("values"))
+    assert _pump(root, lambda: "Fake Ext" in win.extensions.names())
     assert ran
     out = panel._log.get("1.0", "end")
-    return root, ext, out
+    return root, win, out
 
 
 def test_install_refreshes_extensions(tk_roots, monkeypatch):
-    root, ext, out = _install_flow(tk_roots, monkeypatch, "install", loaded=False)
-    assert list(ext._extensions_combo.cget("values")) == ["None", "Fake Ext"]
-    assert ext._extensions_combo.get() == "None"
+    root, win, out = _install_flow(tk_roots, monkeypatch, "install", loaded=False)
+    assert win.extensions.names() == ["Fake Ext"]
+    assert "Fake Ext" in [t for t, _ in _menu_labels(win)]
+    assert win.extensions.open_names() == []
     assert "Restart the viewer" not in out
     tk_roots.destroy(root)
 
 
 def test_update_of_loaded_extension_notes_restart(tk_roots, monkeypatch):
-    root, ext, out = _install_flow(tk_roots, monkeypatch, "update", loaded=True)
+    root, win, out = _install_flow(tk_roots, monkeypatch, "update", loaded=True)
     assert svc.RESTART_NOTE in out
     tk_roots.destroy(root)
 
 
-def test_reload_keeps_selection_or_falls_back(tk_roots, monkeypatch):
-    import brkraw_viewer.ui.tabs.extensions.window as extwin
-
+def test_reload_closes_vanished_extension_windows(tk_roots, monkeypatch):
     hooks = [_Hook("A"), _Hook("B")]
-    monkeypatch.setattr(extwin, "load_viewer_hooks", lambda: list(hooks))
-    extwin.ExtensionsTab._last_selected = None
+    _patch_hooks(monkeypatch, hooks)
     root, win = _make(tk_roots)
-    ext = win.tabs.get_tab("Extensions")._tab_instance
-    ext._extensions_combo.set("A")
-    ext._on_extension_selected()
+    win.extensions.open("A")
+    win.extensions.open("B")
     hooks.append(_Hook("C"))
-    ext.reload_extensions()
-    assert ext._extensions_combo.get() == "A"
-    assert list(ext._extensions_combo.cget("values")) == ["None", "A", "B", "C"]
+    win.reload_extensions()
+    assert win.extensions.names() == ["A", "B", "C"]
+    assert win.extensions.open_names() == ["A", "B"]
     del hooks[0]
-    ext.reload_extensions()
-    assert ext._extensions_combo.get() == "None"
-    extwin.ExtensionsTab._last_selected = None
+    win.reload_extensions()
+    assert win.extensions.open_names() == ["B"]
     tk_roots.destroy(root)
 
 
@@ -231,7 +261,7 @@ def _niseg_panel(tk_roots, monkeypatch, installed):
     monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: inst)
     monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **k: True)
     root, win = _make(tk_roots)
-    panel = open_plugin_manager(root, on_changed=win.tabs.get_tab("Extensions")._tab_instance._manager_changed).panel
+    panel = open_plugin_manager(root, on_changed=win.extensions.manager_changed).panel
     ran = []
 
     def runner(cmd, emit):

@@ -6,6 +6,7 @@ import logging
 import logging.handlers
 import multiprocessing
 import sys
+import time
 from typing import Optional, cast
 from pathlib import Path
 
@@ -17,6 +18,9 @@ from brkraw.api.types import ScanLoader
 from .protocol import (
     ConvertRequest,
     ConvertResult,
+    FullLoadProgress,
+    FullLoadRequest,
+    FullLoadResult,
     LoadVolumeRequest,
     LoadVolumeResult,
     TimecourseRequest,
@@ -27,6 +31,8 @@ from .protocol import (
     ReloadDatasetRequest,
 )
 from ..services import registry as registry_service
+from ..services import scan_cache
+from brkraw_viewer.core import framegroups
 from .shm import close_all_held_blocks, create_shared_array, release_held_blocks
 
 logger = logging.getLogger("brkraw.worker")
@@ -57,6 +63,58 @@ _held_hook_data: dict[tuple, tuple] = {}
 # read, so the worker holds it for the frame requests and the timecourses. Lost frames are never
 # padded: the arrays have the available frames only.
 _held_partial: dict[tuple, object] = {}
+# Fully loaded recos: ``reco_key -> (hook key, scan_cache.CachedScan)``. The data is a read-only memmap
+# (the 2dseq in place, a cache copy, or a hook result as .npy), never a copy in RAM; the timecourse,
+# ROI series and frame requests read and scale only what they need from it.
+_full_scans: dict[tuple, tuple] = {}
+# Set by the parent (``run_worker(cancel_event=...)``): Full load stops at the next block.
+_CANCEL: Optional[object] = None
+
+
+def set_cancel_event(event: Optional[object]) -> None:
+    global _CANCEL
+    _CANCEL = event
+
+
+# Set while a hook call runs that cannot be interrupted (a hook without ``progress=``): the parent
+# then ends and restarts this process on Cancel (nothing is written before the hook returns).
+_BLOCKING: Optional[object] = None
+
+
+def set_blocking_event(event: Optional[object]) -> None:
+    global _BLOCKING
+    _BLOCKING = event
+
+
+def _mark_blocking(on: bool) -> None:
+    ev = _BLOCKING
+    try:
+        if ev is not None:
+            (ev.set if on else ev.clear)()  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+def _hook_accepts(scan: object, name: str) -> bool:
+    """True when the converter hook's ``get_dataobj`` names ``name`` as a parameter."""
+    import inspect
+
+    hook = getattr(scan, "_converter_hook", None)
+    try:
+        func = hook.get("get_dataobj") if hook is not None else None  # type: ignore[union-attr]
+        while hasattr(func, "func"):
+            func = getattr(func, "func")
+        return name in inspect.signature(func).parameters  # type: ignore[arg-type]
+    except Exception:
+        return False
+
+
+def _cancelled() -> bool:
+    ev = _CANCEL
+    try:
+        return bool(ev is not None and ev.is_set())  # type: ignore[attr-defined]
+    except Exception:
+        return False
 
 
 def _result_nbytes(result: object) -> int:
@@ -185,7 +243,13 @@ def run_worker(
     input_queue: multiprocessing.Queue,
     output_queue: multiprocessing.Queue,
     log_queue: Optional[multiprocessing.Queue] = None,
+    cancel_event: Optional[object] = None,
+    blocking_event: Optional[object] = None,
 ) -> None:
+    if cancel_event is not None:
+        set_cancel_event(cancel_event)
+    if blocking_event is not None:
+        set_blocking_event(blocking_event)
     if log_queue is not None:
         qh = logging.handlers.QueueHandler(log_queue)
         root = logging.getLogger()
@@ -220,6 +284,9 @@ def run_worker(
                 continue
             if isinstance(task, TimecourseRequest):
                 _process_timecourse(task, output_queue)
+                continue
+            if isinstance(task, FullLoadRequest):
+                _process_full_load(task, output_queue)
                 continue
             if isinstance(task, RegistryRequest):
                 _process_registry(task, output_queue)
@@ -257,6 +324,7 @@ def _process_convert(task: ConvertRequest, output_queue: multiprocessing.Queue) 
             flip_y=task.flip[1],
             flip_z=task.flip[2],
             enable_hook=enable_hook,
+            flatten_fg=bool(task.flatten_fg),
         )
 
         if nii is None:
@@ -553,6 +621,7 @@ def _release_reco(key: tuple) -> None:
     _held_hook_keys.pop(key, None)
     _held_hook_data.pop(key, None)
     _held_partial.pop(key, None)
+    _full_scans.pop(key, None)
     scan = _held_scans.pop(key, None)
     if scan is None:
         return
@@ -574,7 +643,7 @@ def _reload_dataset(path: str) -> None:
     path = str(path)
     for key in [k for k in list(_held_scans) + list(_held_recos) if k and k[0] == path]:
         _release_reco(key)
-    for cache in (_held_recos, _held_scans, _held_hook_keys, _held_hook_data, _held_partial):
+    for cache in (_held_recos, _held_scans, _held_hook_keys, _held_hook_data, _held_partial, _full_scans):
         for key in [k for k in cache if k and k[0] == path]:
             cache.pop(key, None)
     for key in [k for k in _meta_cache if path in k]:
@@ -634,6 +703,668 @@ def _affine_for_request(scan: ScanLoader, task: LoadVolumeRequest, hook_args: di
     return _memo(key, compute)
 
 
+
+def _scan_plan(scan: ScanLoader, reco_key: tuple) -> Optional[dict]:
+    """What the viewer needs to show a plain scan with its scaled values, from brkraw's layout (no data read).
+
+    ``scale``: the scaling spec of the whole raw 2dseq (shape, slope lists, brkraw's z-axis swap ``zswap``
+    and the slice packs as z ranges), for any scan whose slope/offset lists map onto its axes.
+    ``layout``: the layout the scan cache serves (preview of frame 0 and Full load) or None; see ``_plan_layout``.
+    None when brkraw gives no layout for the reco: the scan then shows what ``get_dataobj`` returns.
+    """
+
+    def compute():
+        reco_id = reco_key[2]
+        try:
+            raw = brkapi.raw_layout(scan, reco_id)
+            info = brkapi.shape_resolver.resolve(scan, reco_id=reco_id)
+            nshape, _desc = brkapi.image_resolver.normalized_layout(info)
+        except Exception as exc:
+            logger.debug("No raw layout for reco %s: %s", reco_key, exc)
+            return None
+        shape = [int(n) for n in raw["shape"]]
+        nshape = [int(n) for n in nshape]
+        try:
+            zswap = brkapi.image_resolver.z_swap_axis(list(info["shape_desc"]))  # type: ignore[index]
+        except Exception:
+            zswap = None
+        if zswap is not None:
+            swapped = list(shape)
+            swapped[2], swapped[zswap] = swapped[zswap], swapped[2]
+            if swapped != nshape:
+                return None
+        elif shape != nshape:
+            return None
+        packs: Optional[list] = None
+        try:
+            counts = [int(n) for n in scan.affine_info[reco_id]["num_slices"]]  # type: ignore[attr-defined]
+        except Exception:
+            counts = [nshape[2]] if len(nshape) > 2 else []
+        if counts and len(nshape) > 2 and sum(counts) == nshape[2]:
+            edges = np.cumsum([0] + counts)
+            packs = [(int(edges[i]), int(edges[i + 1])) for i in range(len(counts))]
+        scale = {
+            "shape": tuple(shape), "frame_axis": raw.get("frame_axis"), "scale_axis": raw.get("frame_axis"),
+            "slope": raw.get("slope", 1.0), "offset_value": raw.get("offset_value", 0.0),
+            "zswap": zswap, "packs": packs,
+        }
+        try:
+            scan_cache.scale_grids(scale)
+        except Exception as exc:
+            logger.debug("Slope/offset of reco %s do not map onto its axes: %s", reco_key, exc)
+            scale = None
+        names = [str(n) for n in _desc]
+        fg = _fg_plan(shape, zswap, packs, names) if len(shape) > 4 else None
+        layout = _plan_layout(raw, shape, zswap, packs, scale, fg) if scale is not None else None
+        return {"scale": scale, "layout": layout, "fg": fg}
+
+    def safe():
+        try:
+            return compute()
+        except Exception as exc:  # a layout the plan does not understand: the scan loads as before
+            logger.debug("No scan plan for reco %s: %s", reco_key, exc)
+            return None
+
+    return _memo(("scan-plan",) + tuple(reco_key), safe)
+
+
+# Conditions that kept a scan out of the V3 preview path (base a2e6582), where each is handled now.
+# Line numbers: base = convert_worker.py (viewer.py for the last pair) at a2e6582; now = this file at this head.
+#   base :714 validate_layout fails (truncated 2dseq / complex data / no layout)
+#         -> truncated: item 2/3, now _plan_layout "truncated" branch (complete frames, scaled): see :816-:830 (_plan_layout)
+#         -> complex data: item 6 exception, scan_cache.validate_layout refuses it: see services/scan_cache.py:47-:48
+#         -> no layout from brkraw: item 6 exception, _scan_plan returns None (old get_dataobj path)
+#   base :718 not 4D                       -> 3D: item 6 exception (no frame axis); 5 or more dimensions: spec V6 item 1,
+#         now _plan_layout -> _plan_layout_nd (served by volume; a truncated one stays on the old path there)
+#   base :718 frame_axis != 3              -> item 4, now :796-:804 (``direct`` layout, frame axis = normalized axis 3)
+#   base :718 frames <= 1                  -> unchanged (nothing to preview or play), now :806
+#   base :723 normalized shape differs (z swap) -> item 3, now :796-:798 (rfa) and _scan_plan z-swap check;
+#         truncated + z swap: item 6 exception, now :816-:818 (lost frames would be spatial slices)
+#   base :728 more than one slice pack     -> item 3/5, now _scan_plan ``packs`` and _plan_layout ``packs``
+#   base :1014 preview only without a hook -> unchanged by design (a hook result is not the plain 2dseq): :1219 (and :1119 Full load)
+#   base :1101 Full load needs a layout    -> item 3, now :1119-:1122 via scan_cache.open_full (archive with z swap: copied once, then memmapped)
+#   base :1147 truncated 2dseq read through brkraw, unscaled -> item 2, now :1446 (_scale_region on old reads)
+#   base :1205 scaling only with a preview layout -> item 2, now :850-:851 (_scale_spec) used at :1446 (scale spec independent of the layout)
+#   viewer.py base :3886 and :3911 frame_axis != 3 or ndim != 4 -> item 4, now viewer.py :3887 and :3912
+#         (frame_axis None or ndim != 4 stays out of the 4-D frame serving; scans with several frame groups are served
+#         by volume: viewer.py _serve_full_volume, _full_scaled_series; spec V6)
+def _fg_plan(shape: list, zswap: Optional[int], packs: Optional[list], names: list) -> Optional[dict]:
+    """Frame groups of a scan with more than one frame axis (data of 5 or more dimensions), no data read.
+
+    ``shape`` is the raw shape (x, y, z, g1, g2, ...), ``names`` the axis names brkraw resolves for the data after its
+    z-axis normalization (``image_resolver.normalized_layout``: ``echo``, ``cycle``, ...). ``shape`` of the result is the
+    group sizes in that normalized order; ``order`` is brkraw's flatten order for the shown slice pack: the rule of
+    ``convert(flatten_fg=True)`` (see ``core.framegroups.flatten_order``) applied to an array laid out like the data as
+    brkraw reads them (Fortran order, z axis swapped, cut to the slice pack).
+    """
+    nshape = list(shape)
+    if zswap is not None:
+        nshape[2], nshape[zswap] = nshape[zswap], nshape[2]
+    fg = tuple(int(n) for n in nshape[3:])
+    if len(fg) < 2:
+        return None
+    strides = [1]
+    for n in shape[:-1]:
+        strides.append(strides[-1] * int(n))
+    probe = np.lib.stride_tricks.as_strided(np.zeros(1, np.int8), shape=tuple(int(n) for n in shape), strides=tuple(strides))
+    if zswap is not None:
+        probe = np.swapaxes(probe, 2, int(zswap))
+    z0, z1 = (packs[0] if packs else (0, probe.shape[2]))
+    probe = probe[:, :, int(z0):int(z1)]  # brkraw cuts every slice pack like this, also a single one
+    labels = [str(n) for n in names[3:]]
+    labels = (labels + [""] * len(fg))[: len(fg)]
+    return {"shape": fg, "names": tuple(labels), "order": framegroups.flatten_order(probe)}
+
+
+def _plan_layout(
+    raw: dict, shape: list, zswap: Optional[int], packs: Optional[list], scale: dict, fg: Optional[dict] = None
+) -> Optional[dict]:
+    """Layout the scan cache serves for a 4D scan: frames on the viewer's frame axis (the last normalized axis).
+
+    Covered: several slice packs (z ranges in ``packs``), brkraw's z-axis swap (the frame axis is then raw axis 2,
+    ``frame_axis`` says so), a truncated 2dseq (the complete frames only; ``frames_expected`` is what the metadata
+    promises). Not covered, so None and the scan loads as before (item 6): complex data, a truncated 2dseq with the
+    z axis swapped (the lost frames would be spatial slices), a frame count of 1, a 2dseq longer than its metadata.
+
+    A scan with more than one frame axis (5 or more dimensions, ``fg`` from ``_fg_plan``) is served by volume: preview
+    reads the first volume, Full load maps the 2dseq in place; ``frame_axis`` is the raw axis of the first frame group
+    and ``fg_shape``/``fg_names``/``fg_order`` describe the groups. A truncated 2dseq of such a scan stays on the old
+    path (which frames are lost depends on the group order the viewer would have to guess; spec V6 item 1): the
+    ``size < total`` branch below, ``return None``.
+    """
+    if len(shape) > 4:
+        return _plan_layout_nd(raw, shape, zswap, packs, fg)
+    if len(shape) != 4:
+        return None  # item 6 (kept on the old path): 3D scans have no frame axis
+    rfa = 2 if zswap == 3 else 3  # raw axis that holds the viewer's frames (normalized axis 3)
+    if zswap not in (None, 3):
+        return None
+    # The viewer's frames always run over normalized axis 3 (the old path reports ``data.shape[3]`` as the frame
+    # count), whatever brkraw's ``frame_axis`` says. A 4D scan whose brkraw frame axis is not that axis (None:
+    # no cycles) is served the same way: frame 0 is index 0 of axis 3, so orientation and values equal the old path;
+    # ``scale_axis`` keeps brkraw's own axis for the slope/offset lists. ``direct`` makes the worker read the
+    # blocks itself (brkraw's frame read needs cycles).
+    direct = zswap is None and raw.get("frame_axis") != 3
+    frames = int(shape[rfa])
+    if frames <= 1:
+        return None
+    lay = dict(raw)
+    lay.update(
+        shape=tuple(shape), frame_axis=rfa, num_frames=frames,
+        bytes_per_frame=int(np.prod(shape, dtype=np.int64)) * np.dtype(raw["dtype"]).itemsize // frames,
+        zswap=zswap, packs=packs, scale_axis=raw.get("frame_axis"), direct=direct,
+    )
+    size = int(raw.get("source_member_size") if raw.get("source_member") else raw["source_size"])
+    total = int(np.prod(shape, dtype=np.int64)) * np.dtype(raw["dtype"]).itemsize
+    if size < total:
+        if zswap is not None:
+            return None  # item 6 (old path): with the z axis swapped the lost frames would be spatial slices
+        per_cycle = total // int(shape[3])
+        have = size // per_cycle
+        if have < 1:
+            return None
+        avail = list(shape)
+        avail[3] = int(have)
+        lay.update(
+            shape=tuple(avail), num_frames=int(have), full_shape=tuple(shape), truncated=True,
+            frames_expected=frames, bytes_per_frame=per_cycle,
+        )
+    try:
+        return scan_cache.validate_layout(lay)
+    except Exception as exc:
+        logger.debug("The scan cache cannot serve this layout: %s", exc)
+        return None
+
+
+def _plan_layout_nd(
+    raw: dict, shape: list, zswap: Optional[int], packs: Optional[list], fg: Optional[dict]
+) -> Optional[dict]:
+    """Layout of a scan with several frame groups (5 or more dimensions), served by volume (spec V6 item 1)."""
+    if fg is None:
+        return None
+    nd = len(shape)
+    if zswap is not None and not 3 <= int(zswap) < nd:
+        return None
+    frames = framegroups.flat_count(fg["shape"])
+    if frames <= 1:
+        return None
+    rfa = 2 if zswap == 3 else 3  # raw axis of the first frame group (normalized axis 3)
+    total = int(np.prod(shape, dtype=np.int64)) * np.dtype(raw["dtype"]).itemsize
+    size = int(raw.get("source_member_size") if raw.get("source_member") else raw["source_size"])
+    if size < total:
+        # Truncated 2dseq with several frame groups: old path. The complete volumes are the first k of the file order
+        # (group 1 fastest), but k is a whole number of rows of the slowest group only by chance, so the volumes that
+        # survive are not a rectangular (g1, g2, ...) grid. The group grid (fg_shape), brkraw's flatten order (a rule on
+        # the full grid) and the slope/offset lists (``scale_grids``) all need that grid; with the z axis swapped, a lost
+        # tail is also spatial slices of several volumes. Evaluated, not assumed: the condition is ``size < total`` here.
+        return None
+    lay = dict(raw)
+    lay.update(
+        shape=tuple(shape), frame_axis=rfa, num_frames=int(shape[rfa]), bytes_per_frame=total // int(shape[rfa]),
+        zswap=zswap, packs=packs, scale_axis=raw.get("frame_axis"), direct=True,
+        fg_shape=tuple(fg["shape"]), fg_names=tuple(fg["names"]), fg_order=fg["order"],
+    )
+    try:
+        return scan_cache.validate_layout(lay)
+    except Exception as exc:
+        logger.debug("The scan cache cannot serve this layout: %s", exc)
+        return None
+
+
+def _nd_volume(layout: dict, fg_index: tuple, pack: int, opener: object = None) -> np.ndarray:
+    """Scaled float32 volume ``(x, y, z)`` of one frame-group index tuple, read straight from the 2dseq.
+
+    ``fg_index`` has one index per frame group in brkraw's normalized order. The raw array is Fortran-ordered, so the
+    volume is a block of it: a local file is read through a memmap (only that block is touched); an archive member is
+    read as the contiguous slab that holds it (everything up to the swapped z axis for one setting of the later
+    groups) with its stream. The slope/offset of the volume's own frames are applied (``scan_cache.normalized_grids``).
+    """
+    shape = tuple(int(n) for n in layout["shape"])
+    nd = len(shape)
+    sw = int(layout["zswap"]) if layout.get("zswap") else None
+    dtype = np.dtype(layout["dtype"])
+    fg = [min(max(int(i), 0), int(n) - 1) for i, n in zip(fg_index, _fg_sizes(layout))]
+    fixed: dict = {}
+    z_fixed: Optional[int] = None
+    for k in range(3, nd):  # normalized axis k: raw axis k, except the swapped one (raw axis 2)
+        if sw is not None and k == sw:
+            z_fixed = fg[k - 3]
+        else:
+            fixed[k] = fg[k - 3]
+    cut: list = [slice(None), slice(None), z_fixed if sw is not None else slice(None)]
+    for k in range(3, nd):
+        cut.append(fixed.get(k, slice(None)))
+    if layout.get("source_path"):
+        mm = np.memmap(str(layout["source_path"]), mode="r", dtype=dtype, offset=int(layout["offset"]), shape=shape, order=layout["order"])
+        vol = np.array(mm[tuple(cut)])
+    elif opener is not None:
+        top = sw if sw is not None else 2
+        head = shape[: top + 1]
+        slab = int(np.prod(head, dtype=np.int64))
+        tail_axes = list(range(top + 1, nd))
+        tail_index = [fixed[k] for k in tail_axes]
+        tail_shape = [shape[k] for k in tail_axes]
+        at = int(np.ravel_multi_index(tail_index, tail_shape, order="F")) if tail_axes else 0
+        stream = opener()  # type: ignore[operator]
+        try:
+            stream.seek(int(layout["offset"]) + at * slab * dtype.itemsize)
+            buf = stream.read(slab * dtype.itemsize)
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                close()
+        if len(buf) != slab * dtype.itemsize:
+            raise OSError("2dseq ended inside the volume")
+        block = np.frombuffer(buf, dtype=dtype).reshape(head, order=layout["order"])
+        sub = [slice(None), slice(None), z_fixed if sw is not None else slice(None)]
+        for k in range(3, top + 1):
+            sub.append(fixed.get(k, slice(None)))
+        vol = np.array(block[tuple(sub)])
+    else:
+        raise ValueError("no way to read the 2dseq")
+    packs = layout.get("packs") or []
+    z = slice(*packs[pack]) if packs and 0 <= pack < len(packs) else slice(None)
+    vol = vol[:, :, z]
+    out = vol.astype(np.float32)
+    try:
+        sg, og = scan_cache.normalized_grids(layout)
+    except Exception as exc:
+        logger.debug("No scaling for this volume: %s", exc)
+        return out
+    cut_n = (slice(None), slice(None), z) + tuple(fg)
+    s, o = sg[cut_n], og[cut_n]
+    if np.all(s == 1.0) and np.all(o == 0.0):
+        return out
+    return out * np.asarray(s, dtype=np.float32) + np.asarray(o, dtype=np.float32)
+
+
+def _fg_sizes(layout: dict) -> tuple:
+    """Sizes of the frame groups of a layout (normalized order)."""
+    return tuple(int(n) for n in layout["fg_shape"])
+
+
+def _fg_request_index(layout: dict, task: object, first_only: bool) -> tuple:
+    """Frame-group indices a request asks for (clipped); ``first_only`` (preview) always the first volume."""
+    fg = _fg_sizes(layout)
+    if first_only:
+        return (0,) * len(fg)
+    asked = getattr(task, "fg_index", None)
+    if asked is None:
+        return (0,) * len(fg)
+    return tuple(min(max(int(i), 0), n - 1) for i, n in zip(tuple(asked) + (0,) * len(fg), fg))
+
+
+def _serve_nd(layout: dict, task: object, *, cached: Optional["scan_cache.CachedScan"], opener: object = None) -> tuple:
+    """One volume of a scan with several frame groups: ``(data (x, y, z, 1), slicepacks, frames, None)``.
+
+    ``frames`` is what the frame slider runs over: every frame of the flattened axis, or the first group. A preview
+    (no ``cached``) reads only the first volume; a fully loaded scan reads the volume the request names from the memmap.
+    """
+    fg = _fg_sizes(layout)
+    idx = _fg_request_index(layout, task, first_only=cached is None)
+    pack = int(getattr(task, "slicepack_index", 0) or 0)
+    packs = layout.get("packs") or []
+    if pack < 0 or pack >= max(len(packs), 1):
+        pack = 0
+    if cached is not None:
+        vol = cached.volume(idx, pack=pack if packs else None)
+    else:
+        vol = _nd_volume(layout, idx, pack, opener)
+    frames = framegroups.flat_count(fg) if getattr(task, "flatten", False) else int(fg[0])
+    return vol[..., np.newaxis], max(len(packs), 1), frames, None
+
+
+def _preview_layout(scan: ScanLoader, reco_key: tuple) -> Optional[dict]:
+    """Layout of a 4D scan the scan cache can serve (preview of frame 0, Full load), else None.
+
+    Plain scans, several slice packs, a z-axis swap and a truncated 2dseq are served (see ``_plan_layout``);
+    the rest loads as before.
+    """
+    plan = _scan_plan(scan, reco_key)
+    return None if plan is None else plan["layout"]
+
+
+def _scale_spec(scan: ScanLoader, reco_key: tuple) -> Optional[dict]:
+    plan = _scan_plan(scan, reco_key)
+    return None if plan is None else plan["scale"]
+
+
+def _scale_region(data: object, spec: Optional[dict], pack: int = 0, start: int = 0) -> object:
+    """Slope/offset applied to a block of a plain scan (float32, per frame, per slice where Bruker lists that).
+
+    ``data`` is stored values in brkraw's normalized axis order: slice pack ``pack`` on the z axis and the frames
+    from ``start`` on the last axis. Only this block is converted. Where the block does not fit the scan's
+    axes it is returned as it is (never guess).
+    """
+    if spec is None or not isinstance(data, np.ndarray) or data.ndim < 3:
+        return data
+    try:
+        sg, og = scan_cache.normalized_grids(spec)
+    except Exception as exc:
+        logger.debug("No scaling for this block: %s", exc)
+        return data
+    nshape = sg.shape
+    if data.ndim != len(nshape):
+        return data
+    packs = spec.get("packs")
+    key: list = [slice(None), slice(None)]
+    if packs and 0 <= int(pack) < len(packs):
+        key.append(slice(int(packs[int(pack)][0]), int(packs[int(pack)][1])))
+    else:
+        key.append(slice(None))
+    for axis in range(3, data.ndim):
+        if data.shape[axis] == nshape[axis]:
+            key.append(slice(None))
+        elif axis == data.ndim - 1 and start + data.shape[axis] <= nshape[axis]:
+            key.append(slice(int(start), int(start) + int(data.shape[axis])))
+        else:
+            return data
+    if spec.get("zswap") and data.shape[2] < nshape[2] and len(packs or []) <= 1:
+        # a truncated 2dseq read the old way with the z axis swapped: brkraw hands back the complete raw frames,
+        # which are the first slices of the normalized z axis
+        key[2] = slice(0, int(data.shape[2]))
+    key_t = tuple(key)
+    if sg[key_t].shape != data.shape:
+        return data
+    s, o = sg[key_t], og[key_t]
+    if np.all(s == 1.0) and np.all(o == 0.0):
+        return data  # the stored values are the values: no copy, no new dtype
+    return data.astype(np.float32) * s + o
+
+
+def _read_plan_block(layout: dict, task: object, opener: object) -> Optional[np.ndarray]:
+    """Stored values of the selected slice pack and the frames ``frame_start..`` read straight from the 2dseq.
+
+    For the layouts brkraw's frame read cannot give: several slice packs (only the selected pack is read), a z-axis
+    swap, a truncated 2dseq. A local file is read through a memmap (only the asked block is touched); an archive
+    member is read with its stream when the frames are contiguous. None when neither fits (the caller then reads
+    with brkraw or does not preview).
+    """
+    start = max(int(getattr(task, "frame_start", 0) or 0), 0)
+    nframes = int(layout["num_frames"])
+    count = getattr(task, "frame_count", None)
+    stop = nframes if count is None else min(start + max(int(count), 1), nframes)
+    start = min(start, nframes - 1)
+    shape = tuple(int(n) for n in layout["shape"])
+    dtype = np.dtype(layout["dtype"])
+    sw = layout.get("zswap")
+    packs = layout.get("packs") or []
+    pack = int(getattr(task, "slicepack_index", 0) or 0)
+    z = slice(*packs[pack]) if packs and 0 <= pack < len(packs) else slice(None)
+    fa = int(layout["frame_axis"])
+    if layout.get("source_path"):
+        mm = np.memmap(str(layout["source_path"]), mode="r", dtype=dtype, offset=int(layout["offset"]), shape=shape, order=layout["order"])
+        norm = np.swapaxes(mm, 2, int(sw)) if sw else mm
+        return np.array(norm[:, :, z, start:stop])
+    if opener is not None and fa == len(shape) - 1 and not sw:
+        bpf = int(layout["bytes_per_frame"])
+        stream = opener()  # type: ignore[operator]
+        try:
+            stream.seek(int(layout["offset"]) + start * bpf)
+            buf = stream.read((stop - start) * bpf)
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                close()
+        if len(buf) != (stop - start) * bpf:
+            raise OSError("2dseq ended inside the frame block")
+        block = np.frombuffer(buf, dtype=dtype).reshape(shape[:-1] + (stop - start,), order=layout["order"])
+        return np.array(block[:, :, z])
+    # An archive member with the z axis swapped: the frames are not contiguous in the stream, so no block read
+    # here; the preview then reads frame 0 with brkraw (scaled by the caller) and Full load copies the member
+    # once into the scan cache and serves views of that file (``scan_cache.open_full``).
+    return None
+
+
+def _serve_full_block(cached: "scan_cache.CachedScan", task: object) -> tuple:
+    """The shown block of a fully loaded plain scan, read from the memmap: ``(data, slicepacks, frames, available)``.
+
+    Only the asked frames of the selected slice pack are copied (float32, scaled per frame/slice); the file is
+    not read again by brkraw. ``frame_start``/``frame_count`` None means every frame.
+    """
+    lay = cached.layout
+    nframes = int(cached.num_frames)
+    start = max(int(getattr(task, "frame_start", 0) or 0), 0)
+    count = getattr(task, "frame_count", None)
+    start = min(start, nframes - 1)
+    stop = nframes if count is None else min(start + max(int(count), 1), nframes)
+    packs = lay.get("packs") or []
+    pack = int(getattr(task, "slicepack_index", 0) or 0)
+    if pack < 0 or pack >= max(len(packs), 1):
+        pack = 0
+    norm = cached.normalized(pack=pack if packs else None)
+    block = _scale_region(np.array(norm[:, :, :, start:stop]), lay, pack, start)
+    expected = int(lay.get("frames_expected") or nframes)
+    return block, max(len(packs), 1), expected, (nframes if expected > nframes else None)
+
+
+def _hook_frame_range(scan: ScanLoader) -> bool:
+    """True when the scan's converter hook overrides ``get_dataobj`` and declares ``frame_range``."""
+    hook = getattr(scan, "_converter_hook", None)
+    try:
+        return bool(hook is not None and "get_dataobj" in hook and brkapi.supports_frame_range(scan))
+    except Exception:
+        return False
+
+
+def _full_info(cached: "scan_cache.CachedScan", kind: str) -> dict:
+    in_place = cached.key is None
+    return {
+        "layout": dict(cached.layout),
+        "path": str(cached.path),
+        "key": cached.key,
+        "kind": kind,
+        "offset": int(cached.layout.get("offset", 0)) if in_place and kind == "raw" else 0,
+        "frames": int(cached.num_frames),
+    }
+
+
+def _reopen_plain(task: object, layout: dict) -> Optional[tuple]:
+    """A valid cache entry for the plain scan (a copy made by an earlier Full load), or None."""
+    try:
+        cached = scan_cache.lookup(layout, study=task.path, scan_id=task.scan_id, reco_id=task.reco_id)  # type: ignore[attr-defined]
+    except Exception as exc:
+        logger.debug("Scan cache lookup failed: %s", exc)
+        return None
+    return None if cached is None else ("", cached, "raw")
+
+
+def _hook_key_inputs(task: object, scan: ScanLoader, hook_args: dict) -> dict:
+    """What identifies a hook result in the scan cache: study, scan, reco, source file, hook, options."""
+    path = task.path  # type: ignore[attr-defined]
+    ki: dict = {
+        "study": path, "scan_id": task.scan_id, "reco_id": task.reco_id,  # type: ignore[attr-defined]
+        "hook_name": task.hook_name, "hook_options": dict(hook_args), "frame_axis": 3,  # type: ignore[attr-defined]
+        "slicepack": int(getattr(task, "slicepack_index", 0) or 0),
+    }
+    try:
+        lay = brkapi.raw_layout(scan, task.reco_id)  # type: ignore[attr-defined]
+        for name in ("source_path", "source_member", "source_size", "source_mtime_ns"):
+            ki[name] = lay.get(name)
+        ki["source_crc"] = lay.get("source_member_crc")
+    except Exception:
+        pass
+    hook = getattr(scan, "_converter_hook", None)
+    try:
+        func = hook.get("get_dataobj") if hook is not None else None
+        while hasattr(func, "func"):
+            func = getattr(func, "func")
+        func = getattr(func, "__func__", func)
+        module = sys.modules.get(getattr(func, "__module__", "") or "")
+        ki["hook_version"] = str(getattr(module, "__version__", "") or "") or None
+    except Exception:
+        ki["hook_version"] = None
+    return ki
+
+
+def _reopen_hook(task: object, scan: ScanLoader, reco_key: tuple, hook_args: dict) -> Optional[tuple]:
+    try:
+        cached = scan_cache.lookup_result(_hook_key_inputs(task, scan, hook_args))
+    except Exception as exc:
+        logger.debug("Scan cache lookup failed: %s", exc)
+        return None
+    return None if cached is None else (_hook_key(task.hook_name, hook_args), cached, "npy")  # type: ignore[attr-defined]
+
+
+def _confirm_result(
+    task: object,
+    scan: ScanLoader,
+    reco_key: tuple,
+    hook_args: dict,
+    data_kwargs: dict,
+    enable_hook: bool,
+    already_loaded: bool,
+) -> Optional[LoadVolumeResult]:
+    """The "continue?" answer when the load would pass a memory limit, else None (load it)."""
+    ask_size = task.memory_limit_bytes > 0  # type: ignore[attr-defined]
+    ask_peak = enable_hook and task.peak_limit_bytes > 0  # type: ignore[attr-defined]
+    if not (ask_size or ask_peak) or task.memory_confirmed or already_loaded:  # type: ignore[attr-defined]
+        return None
+
+    def expected_sizes() -> tuple:
+        # (result bytes, the hook's peak bytes, the hook's own limit): the last two
+        # are None when the hook does not say (older brkraw-sordino).
+        if enable_hook:
+            # a hook can change shape and dtype: ask the hook first
+            info = _hook_output_info(scan, task.reco_id, data_kwargs)  # type: ignore[attr-defined]
+            if info is not None and info["nbytes"] is not None:
+                return info["nbytes"], info["peak_nbytes"], info["limit_nbytes"]
+            if info is not None:
+                return _expected_nbytes(scan, task.reco_id), info["peak_nbytes"], info["limit_nbytes"]  # type: ignore[attr-defined]
+        return _expected_nbytes(scan, task.reco_id), None, None  # type: ignore[attr-defined]
+
+    expected, peak, hook_limit = _memo(
+        ("nbytes",) + reco_key + _hook_key(task.hook_name, hook_args), expected_sizes  # type: ignore[attr-defined]
+    )
+    held_other = int(sum(v for k, v in _held_recos.items() if k != reco_key))
+    held_other += max(int(task.other_held_bytes or 0), 0)  # type: ignore[attr-defined]  # array layers held by main
+    hook_refuses = peak is not None and hook_limit is not None and peak > hook_limit
+    size_over = ask_size and isinstance(expected, int) and expected + held_other > task.memory_limit_bytes  # type: ignore[attr-defined]
+    peak_over = ask_peak and peak is not None and peak + held_other > task.peak_limit_bytes  # type: ignore[attr-defined]
+    if hook_refuses and (size_over or peak_over):
+        # The hook will stop this itself and say what to change; asking first would
+        # only delay that message.
+        logger.info("Hook peak %s is over its own limit %s: not asking, the hook reports it", peak, hook_limit)
+        return None
+    if not (size_over or peak_over):
+        return None
+    reason = "both" if size_over and peak_over else ("size" if size_over else "peak")
+    logger.info(
+        "Load needs confirmation (%s): %s bytes, peak %s, %s held; limits %s and %s",
+        reason,
+        expected,
+        peak,
+        held_other,
+        task.memory_limit_bytes,  # type: ignore[attr-defined]
+        task.peak_limit_bytes,  # type: ignore[attr-defined]
+    )
+    return LoadVolumeResult(
+        job_id=task.job_id,  # type: ignore[attr-defined]
+        shm_name=None,
+        shape=(),
+        dtype="",
+        needs_confirm=True,
+        estimated_bytes=expected,
+        limit_bytes=task.memory_limit_bytes,  # type: ignore[attr-defined]
+        held_bytes=held_other,
+        reason=reason,
+        peak_bytes=peak,
+        peak_limit_bytes=task.peak_limit_bytes,  # type: ignore[attr-defined]
+    )
+
+
+def _member_opener(scan: ScanLoader, reco_id: int):
+    from brkraw.resolver.image import open_2dseq
+
+    return lambda: open_2dseq(scan.avail[reco_id])  # type: ignore[attr-defined]
+
+
+def _process_full_load(task: FullLoadRequest, output_queue: multiprocessing.Queue) -> None:
+    """Full load of one reco into the scan cache and a read-only memmap; progress and cancel per block."""
+    reco_key = (task.path, task.scan_id, task.reco_id)
+    last = [0.0]
+
+    def progress(done: int, total: int) -> None:
+        now = time.monotonic()
+        if done >= total or now - last[0] >= 0.1:
+            last[0] = now
+            output_queue.put(FullLoadProgress(job_id=task.job_id, done=int(done), total=int(total)))
+
+    try:
+        loader = _get_loader(task.path)
+        enable_hook = bool(task.hook_name)
+        scan = _ensure_hook_state(loader, task.scan_id, enable_hook=enable_hook)
+        hook_args = task.hook_args or {}
+        this_hook = _hook_key(task.hook_name, hook_args)
+        _release_others(task.keep, reco_key)
+        if not enable_hook:
+            layout = _preview_layout(scan, reco_key)
+            if layout is None:
+                raise ValueError("Full load is not available for this scan (its 2dseq cannot be memory-mapped)")
+            opener = _member_opener(scan, task.reco_id) if layout.get("source_member") else None
+            cached = scan_cache.open_full(
+                layout, study=task.path, scan_id=task.scan_id, reco_id=task.reco_id,
+                opener=opener, progress=progress, cancel=_cancelled,
+            )
+            kind = "raw"
+        else:
+            data_kwargs = _filter_hook_kwargs(scan.get_dataobj, hook_args)
+            for name in ("flip_x", "flip_y", "flip_z"):
+                data_kwargs.pop(name, None)
+            held = _held_hook_data.get(reco_key)
+            already = held is not None and held[0] == this_hook
+            if not already:
+                confirm = _confirm_result(task, scan, reco_key, hook_args, data_kwargs, True, False)
+                if confirm is not None:
+                    output_queue.put(FullLoadResult(job_id=task.job_id, confirm=confirm))
+                    return
+                if _cancelled():
+                    raise scan_cache.LoadCancelled("load cancelled")
+                if _hook_accepts(scan, "progress"):
+                    def hook_progress(done: int, total: int) -> None:
+                        progress(done, total)
+                        if _cancelled():
+                            raise scan_cache.LoadCancelled("load cancelled")
+
+                    data_kwargs["progress"] = hook_progress
+                    blocking = False
+                else:
+                    # indeterminate: total 0 tells main there is no percent; Cancel restarts this process
+                    output_queue.put(FullLoadProgress(job_id=task.job_id, done=0, total=0))
+                    blocking = True
+                _mark_blocking(blocking)
+                try:
+                    if _cancelled():  # pressed between the check above and the mark: nobody restarts us
+                        raise scan_cache.LoadCancelled("load cancelled")
+                    data = scan.get_dataobj(task.reco_id, **data_kwargs)
+                finally:
+                    _mark_blocking(False)
+                if data is None:
+                    raise ValueError("No data returned")
+            else:
+                data = held[1]  # type: ignore[index]
+            if isinstance(data, tuple):
+                idx = int(task.slicepack_index or 0)
+                data = data[idx if 0 <= idx < len(data) else 0]
+            ki = _hook_key_inputs(task, scan, hook_args)
+            ki["frame_axis"] = 3 if np.ndim(data) >= 4 else None
+            cached = scan_cache.store_result(
+                np.asarray(data), key_inputs=ki, progress=progress, cancel=_cancelled,
+            )
+            del data
+            kind = "npy"
+        _full_scans[reco_key] = (this_hook, cached)
+        _held_recos.setdefault(reco_key, 0)
+        _held_scans[reco_key] = scan
+        _held_hook_keys.setdefault(reco_key, set()).add(this_hook)
+        output_queue.put(FullLoadResult(job_id=task.job_id, info=_full_info(cached, kind)))
+    except scan_cache.LoadCancelled:
+        output_queue.put(FullLoadResult(job_id=task.job_id, cancelled=True))
+    except Exception as exc:
+        logger.error("Full load failed: %s", exc, exc_info=True)
+        output_queue.put(FullLoadResult(job_id=task.job_id, error=str(exc)))
+
+
 def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.Queue) -> None:
     try:
         loader = _get_loader(task.path)
@@ -658,63 +1389,77 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
             data_kwargs.pop(key, None)
         this_hook = _hook_key(task.hook_name, hook_args)
         already_loaded = reco_key in _held_recos and this_hook in _held_hook_keys.get(reco_key, ())
-        ask_size = task.memory_limit_bytes > 0
-        ask_peak = enable_hook and task.peak_limit_bytes > 0
-        if (ask_size or ask_peak) and not task.memory_confirmed and not already_loaded:
-
-            def expected_sizes() -> tuple:
-                # (result bytes, the hook's peak bytes, the hook's own limit): the last two
-                # are None when the hook does not say (older brkraw-sordino).
-                if enable_hook:
-                    # a hook can change shape and dtype: ask the hook first
-                    info = _hook_output_info(scan, task.reco_id, data_kwargs)
-                    if info is not None and info["nbytes"] is not None:
-                        return info["nbytes"], info["peak_nbytes"], info["limit_nbytes"]
-                    if info is not None:
-                        return _expected_nbytes(scan, task.reco_id), info["peak_nbytes"], info["limit_nbytes"]
-                return _expected_nbytes(scan, task.reco_id), None, None
-
-            expected, peak, hook_limit = _memo(
-                ("nbytes",) + reco_key + _hook_key(task.hook_name, hook_args), expected_sizes
+        # Preview first: a plain scan the scan cache can serve (one frame block now, a memmap on Full load)
+        # and a hook that declares ``frame_range`` (frames 0:1 now, the whole series on Full load) need
+        # no memory question for the preview; the question stays for what really reconstructs.
+        preview_mode: Optional[str] = None
+        reopened: Optional[tuple] = None
+        hook_no_preview = False
+        play_layout = None
+        if task.preview and not enable_hook:
+            play_layout = _preview_layout(scan, reco_key)
+            if play_layout is not None:
+                reopened = _reopen_plain(task, play_layout)
+                preview_mode = None if reopened is not None else "plain"
+        elif enable_hook and task.preview:
+            try:
+                has_get = "get_dataobj" in getattr(scan, "_converter_hook", None)  # type: ignore[operator]
+            except Exception:
+                has_get = False
+            if has_get:
+                reopened = _reopen_hook(task, scan, reco_key, hook_args)
+            if _hook_frame_range(scan):
+                preview_mode = None if reopened is not None else "hook"
+            else:
+                hook_no_preview = has_get
+        if reopened is not None:
+            _full_scans[reco_key] = (this_hook, reopened[1])
+        full_entry = _full_scans.get(reco_key)
+        full_here = full_entry[1] if full_entry is not None and full_entry[0] == this_hook else None
+        if hook_no_preview and reopened is None and full_here is None:
+            # No preview for this hook: main runs the whole reconstruction as a Full load (progress, Cancel).
+            output_queue.put(
+                LoadVolumeResult(job_id=task.job_id, shm_name=None, shape=(), dtype="", hook_no_preview=True, needs_full=True)
             )
-            held_other = int(sum(v for k, v in _held_recos.items() if k != reco_key))
-            held_other += max(int(task.other_held_bytes or 0), 0)  # array layers held by main
-            hook_refuses = peak is not None and hook_limit is not None and peak > hook_limit
-            size_over = ask_size and isinstance(expected, int) and expected + held_other > task.memory_limit_bytes
-            peak_over = ask_peak and peak is not None and peak + held_other > task.peak_limit_bytes
-            if hook_refuses and (size_over or peak_over):
-                # The hook will stop this itself and say what to change; asking first would
-                # only delay that message.
-                logger.info("Hook peak %s is over its own limit %s: not asking, the hook reports it", peak, hook_limit)
-            elif size_over or peak_over:
-                reason = "both" if size_over and peak_over else ("size" if size_over else "peak")
-                logger.info(
-                    "Load needs confirmation (%s): %s bytes, peak %s, %s held; limits %s and %s",
-                    reason,
-                    expected,
-                    peak,
-                    held_other,
-                    task.memory_limit_bytes,
-                    task.peak_limit_bytes,
-                )
-                output_queue.put(
-                    LoadVolumeResult(
-                        job_id=task.job_id,
-                        shm_name=None,
-                        shape=(),
-                        dtype="",
-                        needs_confirm=True,
-                        estimated_bytes=expected,
-                        limit_bytes=task.memory_limit_bytes,
-                        held_bytes=held_other,
-                        reason=reason,
-                        peak_bytes=peak,
-                        peak_limit_bytes=task.peak_limit_bytes,
-                    )
-                )
+            return
+        if reopened is not None or full_here is not None:
+            hook_no_preview = False
+        if preview_mode is None and full_here is None:
+            confirm = _confirm_result(task, scan, reco_key, hook_args, data_kwargs, enable_hook, already_loaded)
+            if confirm is not None:
+                output_queue.put(confirm)
                 return
         if hook_args:
             logger.debug("Viewer hook args=%s filtered_data=%s", hook_args, data_kwargs)
+        served: Optional[tuple] = None  # (data, slicepacks, frames, frames_available) read without brkraw
+        nd_layout: Optional[dict] = None  # layout of a scan with several frame groups, served by volume
+        plan_fg: Optional[dict] = None  # its frame groups, also when the scan loads the old way
+        if not enable_hook:
+            plan = _scan_plan(scan, reco_key)
+            plan_fg = None if plan is None else plan.get("fg")
+        if not enable_hook and full_here is not None and full_here.fg_shape:
+            nd_layout = full_here.layout
+            served = _serve_nd(nd_layout, task, cached=full_here)  # a view of the memmap, nothing is reread
+        elif (
+            not enable_hook and preview_mode == "plain" and play_layout is not None and play_layout.get("fg_shape")
+        ):
+            nd_layout = play_layout
+            opener = _member_opener(scan, task.reco_id) if play_layout.get("source_member") else None
+            served = _serve_nd(nd_layout, task, cached=None, opener=opener)  # preview: the first volume only
+        elif not enable_hook and full_here is not None and full_here.raw.ndim == 4:
+            served = _serve_full_block(full_here, task)  # a fully loaded scan: a view of the memmap, nothing is reread
+        elif preview_mode == "plain" and play_layout is not None and (
+            play_layout.get("zswap") or play_layout.get("truncated") or play_layout.get("direct")
+            or len(play_layout.get("packs") or []) > 1
+        ):
+            opener = _member_opener(scan, task.reco_id) if play_layout.get("source_member") else None
+            block = _read_plan_block(play_layout, task, opener)
+            if block is not None:
+                expected = int(play_layout.get("frames_expected") or play_layout["num_frames"])
+                avail = int(play_layout["num_frames"])
+                start = min(max(int(task.frame_start or 0), 0), avail - 1)
+                block = _scale_region(block, play_layout, int(task.slicepack_index or 0), start)
+                served = (block, max(len(play_layout.get("packs") or []), 1), expected, avail if expected > avail else None)
         num_cycles = None
         allow_cycle_slice = False
         try:
@@ -737,8 +1482,12 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
         if num_cycles is not None and num_cycles > 1:
             allow_cycle_slice = True
         data = None
+        scaled_done = False
+        block_start = 0
         hook_total: Optional[int] = None
-        if enable_hook:
+        if served is not None:
+            data, scaled_done = served[0], True
+        elif enable_hook:
             # The hook is read once, for every frame, and the worker keeps the result; main
             # gets the frame it shows (``_hook_block``). Never ask the hook for one frame: a
             # hook such as sordino honours ``frames=`` and the slider would then show it
@@ -746,19 +1495,36 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
             held = _held_hook_data.get(reco_key)
             if held is not None and held[0] == this_hook:
                 data = held[1]
+            elif full_here is not None:
+                data = full_here.raw  # the hook result memmapped from the scan cache: nothing is read again
             else:
-                _drop_hook_result(reco_key)  # one hook result per reco: let the old one go first
-                data = scan.get_dataobj(task.reco_id, **data_kwargs)
-                if data is not None:
-                    _held_hook_data[reco_key] = (this_hook, data)
+                if preview_mode == "hook":
+                    # frame_range hook: only the asked frames, not held (Full load reads the whole series)
+                    hook_axis = _memo(("axis",) + reco_key + this_hook, lambda: _frame_axis_number(scan, task.reco_id))
+                    data = _read_frame_block(
+                        scan, task.reco_id, max(int(task.frame_start or 0), 0),
+                        max(int(task.frame_count or 1), 1), frame_axis=hook_axis, **data_kwargs,
+                    )
+                    if data is None:
+                        preview_mode = None
+                if preview_mode != "hook":
+                    _drop_hook_result(reco_key)  # one hook result per reco: let the old one go first
+                    data = scan.get_dataobj(task.reco_id, **data_kwargs)
+                    if data is not None:
+                        _held_hook_data[reco_key] = (this_hook, data)
         else:
             _drop_hook_result(reco_key)  # a plain load does not need the hook's result
         # frame_start and frame_count both None = all frames. Never turn that into one frame.
         want_all_frames = task.frame_start is None and task.frame_count is None
-        partial_expected = None if enable_hook else _truncated_frames(scan, reco_key)
+        if plan_fg is not None and served is None and not enable_hook:
+            want_all_frames = True  # several frame groups the old way: the whole series, main picks the volume
+        partial_expected = None if enable_hook or served is not None else _truncated_frames(scan, reco_key)
         partial_available: Optional[int] = None
+        if served is not None:
+            partial_available = served[3]
         if (
             not enable_hook
+            and served is None
             and partial_expected is None
             and num_cycles is not None
             and num_cycles > 1
@@ -778,6 +1544,7 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
                     frame_axis=frame_axis,
                     **data_kwargs,
                 )
+                block_start = int(task.frame_start or 0)
             except ValueError as exc:
                 if "split:" not in str(exc) and "cycle" not in str(exc):
                     raise
@@ -791,6 +1558,7 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
                 # a start in the lost frames gets the last acquired frame; main sees from
                 # ``frames_available`` that the frame it asked for was not acquired.
                 start = min(int(task.frame_start or 0), partial_available - 1)
+                block_start = start
                 stop = (
                     partial_available
                     if task.frame_count is None
@@ -818,12 +1586,18 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
             )
             return
         slicepacks = len(data) if isinstance(data, tuple) else 1
+        pack_idx = 0
+        if served is not None:
+            slicepacks = served[1]
         if isinstance(data, tuple):
             idx = int(task.slicepack_index or 0)
             if idx < 0 or idx >= len(data):
                 idx = 0
             data = data[idx]
-        if enable_hook:
+            pack_idx = idx
+        if enable_hook and preview_mode == "hook":
+            hook_total = max(int(num_cycles or 1), 1)  # the block is the frames asked for; N is the scan's
+        elif enable_hook:
             data, hook_total = _hook_block(data, task)
         frames = 1
         try:
@@ -836,8 +1610,12 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
                 frames = int(num_cycles)
         except Exception:
             frames = 1
-        if partial_expected is not None:
+        if served is not None:
+            frames = int(served[2])  # every frame the scan should have (a truncated 2dseq: the metadata's count)
+        elif partial_expected is not None:
             frames = int(partial_expected)  # the slider keeps every frame the scan should have
+        elif play_layout is not None and (preview_mode == "plain" or reopened is not None):
+            frames = int(play_layout["num_frames"])
         logger.debug(
             "Load volume meta: num_cycles=%s allow_cycle_slice=%s data_shape=%s frames=%s",
             num_cycles,
@@ -850,7 +1628,24 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
         # what brkraw keeps for this reco, and the hook's whole result, are the copies the worker holds.
         _held_recos[reco_key] = _held_bytes(reco_key, scan, task.reco_id)
         _held_scans[reco_key] = scan
-        _held_hook_keys.setdefault(reco_key, set()).add(this_hook)
+        if preview_mode != "hook":
+            _held_hook_keys.setdefault(reco_key, set()).add(this_hook)
+        if full_here is not None:
+            _held_recos.setdefault(reco_key, 0)
+            _held_scans[reco_key] = scan
+        if not enable_hook and not scaled_done:
+            if play_layout is not None and preview_mode == "plain":
+                data = _scale_region(data, play_layout, pack_idx, int(task.frame_start or 0))
+            else:
+                # every other plain read (single frame, the old frame/full read, a truncated 2dseq read the old way):
+                # the stored values get the same slope/offset, per block; ``_scale_region`` cuts the grids to the
+                # complete frames the block holds.
+                data = _scale_region(data, _scale_spec(scan, reco_key), pack_idx, block_start)
+        fg_meta: Optional[tuple] = None  # (group sizes, axis names, flatten order) of a scan with several frame groups
+        if nd_layout is not None:
+            fg_meta = (nd_layout["fg_shape"], nd_layout["fg_names"], nd_layout["fg_order"])
+        elif plan_fg is not None and getattr(data, "ndim", 0) >= 5:
+            fg_meta = (tuple(int(n) for n in data.shape[3:]), plan_fg["names"], plan_fg["order"])
         shm_name = create_shared_array(data)
         out_shape, out_dtype = tuple(cast(np.ndarray, data).shape), str(data.dtype)
         del data  # the block now has the values; keep no second reference in this frame
@@ -865,6 +1660,12 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
                 frames=frames,
                 frames_available=partial_available,
                 error=None,
+                preview=preview_mode is not None,
+                hook_no_preview=hook_no_preview,
+                full=_full_info(reopened[1], reopened[2]) if reopened is not None else None,
+                fg_shape=None if fg_meta is None else tuple(int(n) for n in fg_meta[0]),
+                fg_names=None if fg_meta is None else tuple(fg_meta[1]),
+                fg_order=None if fg_meta is None else str(fg_meta[2]),
             )
         )
     except Exception as exc:
@@ -883,7 +1684,9 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
         )
 
 
-def _timecourse_view(scan: ScanLoader, task: TimecourseRequest, held: object = None) -> np.ndarray:
+def _timecourse_view(
+    scan: ScanLoader, task: TimecourseRequest, held: object = None, grids: object = None
+) -> tuple:
     """The held reco as a view on the displayed (RAS-reoriented) grid; nothing is copied.
 
     brkraw keeps a fully read reco in ``image_info`` (the one copy the worker holds);
@@ -892,17 +1695,30 @@ def _timecourse_view(scan: ScanLoader, task: TimecourseRequest, held: object = N
     the affine is the hook's.
     """
     reco_key = (task.path, task.scan_id, task.reco_id)
+    spec = None
     if held is not None:
-        data = held  # the hook's whole result the worker holds: not read again
+        data = held  # the hook's whole result (or the memmap of a fully loaded scan): not read again
     elif _truncated_frames(scan, reco_key) is not None:
         data = _partial_data(scan, reco_key)  # the available frames only; the timecourse is shorter
     else:
         data = scan.get_dataobj(task.reco_id)
+        spec = _scale_spec(scan, reco_key)  # stored values: scaled like every other shown scan
     if data is None:
         raise ValueError("No data returned")
     if isinstance(data, tuple):
         idx = int(task.slicepack_index or 0)
         data = data[idx if 0 <= idx < len(data) else 0]
+    pack_idx = max(int(task.slicepack_index or 0), 0)
+    if spec is not None:
+        try:
+            sg, og = scan_cache.normalized_grids(spec)
+            packs = spec.get("packs")
+            if packs and pack_idx < len(packs):
+                sg, og = sg[:, :, packs[pack_idx][0]:packs[pack_idx][1]], og[:, :, packs[pack_idx][0]:packs[pack_idx][1]]
+            if np.shape(data) == sg.shape:
+                grids = (sg, og)
+        except Exception:
+            logger.debug("No scaling for the time course", exc_info=True)
     hook_args = dict(task.hook_args or {}) if held is not None else {}
     key = (
         "tc-affine",
@@ -937,19 +1753,28 @@ def _timecourse_view(scan: ScanLoader, task: TimecourseRequest, held: object = N
 
     affine = _memo(key, compute)
     arr = np.asarray(data)
+    unit = grids is None or (np.all(grids[0] == 1.0) and np.all(grids[1] == 0.0))  # type: ignore[index]
     if affine is None:
-        return arr
+        return arr, (None if unit else scan_cache.GridScaler(*grids))  # type: ignore[misc]
     from brkraw_viewer.utils.orientation import reorient_to_ras
 
     view, _ = reorient_to_ras(arr, affine)
-    return view
+    if unit:
+        return view, None
+    sview, _ = reorient_to_ras(np.asarray(grids[0]), affine)  # type: ignore[index]
+    oview, _ = reorient_to_ras(np.asarray(grids[1]), affine)  # type: ignore[index]
+    return view, scan_cache.GridScaler(sview, oview)
 
 
-def _roi_timecourse(task: TimecourseRequest, view: np.ndarray) -> TimecourseResult:
+def _roi_timecourse(
+    task: TimecourseRequest, view: np.ndarray, scaler: object = None, order: str = "F"
+) -> TimecourseResult:
     """Per-frame mean and SD over a 2D mask on one display slice (4D statistics, computed in the worker).
 
     Reads only the masked voxels of that slice (mask voxels x frames), never the volume.
     NaN or infinite values are left out per frame; a frame with none left gives NaN.
+    With several frame groups (``view`` of 5 or more dimensions) the frames are the flattened axis in ``order``
+    (``task.flatten``) or the first group with the other group indices fixed (``task.extra_indices``).
     """
     axis = int(task.roi_axis if task.roi_axis is not None else 2)
     if axis not in (0, 1, 2):
@@ -960,10 +1785,16 @@ def _roi_timecourse(task: TimecourseRequest, view: np.ndarray) -> TimecourseResu
     mask = np.asarray(task.roi_mask, dtype=bool)
     cut: list = [slice(None)] * view.ndim
     cut[axis] = index
-    plane = view[tuple(cut)]  # (a, b, frames); basic slicing is a view (np.take would copy)
+    flat = bool(task.flatten) and view.ndim > 4
+    cut[3:] = framegroups.reduce_tail(view.shape[3:], flat, task.extra_indices)
+    plane = view[tuple(cut)]  # (a, b, frames[, groups]); basic slicing is a view (np.take would copy)
     if mask.shape != plane.shape[:2]:
         raise ValueError(f"roi_mask shape {mask.shape} does not match the slice {plane.shape[:2]}")
-    picked = np.asarray(plane[mask], dtype=np.float64)  # (n_mask, frames): only the ROI
+    picked = np.asarray(plane[mask], dtype=np.float64)  # (n_mask, frames[, groups]): only the ROI
+    if scaler is not None:
+        picked = scaler.apply(tuple(cut), picked, mask)  # slope/offset of the picked voxels only
+    if picked.ndim > 2:
+        picked = framegroups.flatten_tail(picked, picked.ndim - 1, order)  # (n_mask, every frame)
     finite = np.isfinite(picked)
     counts = finite.sum(axis=0)
     sums = np.where(finite, picked, 0.0).sum(axis=0)
@@ -976,7 +1807,7 @@ def _roi_timecourse(task: TimecourseRequest, view: np.ndarray) -> TimecourseResu
         job_id=task.job_id,
         values=[float(v) for v in means],
         index=tuple(task.index),
-        frames=int(view.shape[3]),
+        frames=int(picked.shape[1]),
         error=None,
         n_mask=int(mask.sum()),
         n_per_frame=[int(c) for c in counts],
@@ -984,12 +1815,38 @@ def _roi_timecourse(task: TimecourseRequest, view: np.ndarray) -> TimecourseResu
     )
 
 
+def _tc_flatten_order(scan: ScanLoader, reco_key: tuple, full: Optional[tuple], want: tuple, held: object) -> str:
+    """brkraw's ``convert -F`` order for the data a time course reads: the loaded scan's own, else the plan's, else
+    the rule applied to the held array (a hook result)."""
+    if full is not None and full[0] == want and getattr(full[1], "fg_shape", ()):
+        return full[1].fg_order
+    if held is None:
+        plan = _scan_plan(scan, reco_key)
+        if plan is not None and plan.get("fg") is not None:
+            return str(plan["fg"]["order"])
+        return "F"
+    return framegroups.flatten_order(np.asarray(held))
+
+
 def _process_timecourse(task: TimecourseRequest, output_queue: multiprocessing.Queue) -> None:
     """One voxel's values over the frames, from the held array (no file, no full copy)."""
     try:
         reco_key = (task.path, task.scan_id, task.reco_id)
         held = None
-        if task.hook_name:
+        scaler = None
+        want = _hook_key(task.hook_name, task.hook_args) if task.hook_name else _hook_key(None, {})
+        full = _full_scans.get(reco_key)
+        grids = None
+        lost_of: Optional[int] = None  # frames the metadata promises when a fully loaded 2dseq is truncated
+        if full is not None and full[0] == want:
+            # fully loaded: read only the asked voxels from the read-only memmap, scaled per frame/slice
+            cached = full[1]
+            pack = int(task.slicepack_index or 0) if cached.packs else None
+            held = cached.normalized(pack=pack)  # brkraw's axis order and the selected slice pack: views
+            grids = tuple(cached.normalized(g, pack=pack) for g in cached.raw_grids())
+            promised = cached.layout.get("frames_expected")
+            lost_of = int(promised) if promised and int(promised) > int(cached.num_frames) else None
+        elif task.hook_name:
             # With a hook on, main shows one frame of the hook's result: answer from the whole
             # result the worker holds, never by reading the hook or the plain 2dseq again.
             entry = _held_hook_data.get(reco_key)
@@ -997,36 +1854,40 @@ def _process_timecourse(task: TimecourseRequest, output_queue: multiprocessing.Q
                 raise ValueError("The hook result is not held any more; reload the scan with the hook on.")
             held = entry[1]
         loader = _get_loader(task.path)
-        scan = _ensure_hook_state(loader, task.scan_id, enable_hook=held is not None)
-        view = _timecourse_view(scan, task, held)
-        expected = _truncated_frames(scan, reco_key) if held is None else None
+        scan = _ensure_hook_state(loader, task.scan_id, enable_hook=bool(task.hook_name))
+        view, scaler = _timecourse_view(scan, task, held, grids)
+        expected = _truncated_frames(scan, reco_key) if held is None else lost_of
         if held is None:
             _held_hook_keys.setdefault(reco_key, set()).add(_hook_key(None, {}))  # it also holds the plain 2dseq
         _held_recos[reco_key] = max(_held_recos.get(reco_key, 0), _held_bytes(reco_key, scan, task.reco_id))
         _held_scans[reco_key] = scan
         if view.ndim < 4:
             raise ValueError("Timecourse requires 4D data.")
-        while view.ndim > 4:  # axes after the 4th: the requested index, as for a voxel
-            extra = task.extra_indices[view.ndim - 5] if (view.ndim - 5) < len(task.extra_indices) else 0
-            view = view[..., min(max(int(extra), 0), view.shape[-1] - 1)]
+        order = _tc_flatten_order(scan, reco_key, full, want, held) if view.ndim > 4 and task.flatten else "F"
         if task.roi_mask is not None:
-            output_queue.put(dataclasses.replace(_roi_timecourse(task, view), frames_expected=expected))
+            output_queue.put(
+                dataclasses.replace(_roi_timecourse(task, view, scaler, order), frames_expected=expected)
+            )
             return
         xi, yi, zi = (int(v) for v in task.index)
         for axis, value in enumerate((xi, yi, zi)):
             if not 0 <= value < view.shape[axis]:
                 raise ValueError(f"index {task.index} is outside the data {view.shape[:3]}")
-        slicer: list = [xi, yi, zi, slice(None)]
-        for i in range(4, view.ndim):
-            extra = task.extra_indices[i - 4] if (i - 4) < len(task.extra_indices) else 0
-            slicer.append(min(max(int(extra), 0), view.shape[i] - 1))
-        series = np.asarray(view[tuple(slicer)], dtype=np.float64).reshape(-1)
+        # the frame axis (4 dimensions), or with several frame groups the flattened axis or the first group with
+        # the other group indices fixed
+        slicer: list = [xi, yi, zi] + framegroups.reduce_tail(
+            view.shape[3:], bool(task.flatten) and view.ndim > 4, task.extra_indices
+        )
+        series = np.asarray(view[tuple(slicer)], dtype=np.float64)
+        if scaler is not None:
+            series = scaler.apply(tuple(slicer), series)
+        series = framegroups.flatten_tail(series, series.ndim, order).reshape(-1)
         output_queue.put(
             TimecourseResult(
                 job_id=task.job_id,
                 values=series.tolist(),
                 index=(xi, yi, zi),
-                frames=int(view.shape[3]),
+                frames=int(series.shape[0]),
                 frames_expected=expected,
                 error=None,
             )

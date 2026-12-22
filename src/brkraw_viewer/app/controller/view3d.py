@@ -216,7 +216,10 @@ class View3DMixin:
         shown = self._display_grid()
         if pos == 0:
             src = np.asarray(self._viewer_volume)
-            if src.ndim > 4:
+            if self._fg is not None and src.ndim > 4:
+                # several frame groups, the whole series is held: the volume of the shown frame (flattened or not)
+                vol = np.asarray(src[(slice(None),) * 3 + self._fg_tuple()], dtype=np.float32)
+            elif src.ndim > 4:
                 extras = list(self.state.viewer.extra_indices or [])
                 sl: list = [slice(None)] * 3 + [min(max(base_frame, 0), src.shape[3] - 1)]
                 for k in range(4, src.ndim):

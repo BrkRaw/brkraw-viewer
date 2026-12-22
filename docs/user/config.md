@@ -16,6 +16,7 @@ that file, so teams can share one configuration.
 viewer:
   cache:
     memory_limit_mb: auto   # auto = 16 % of the installed memory (at least 512 MB); a number = MB; 0 = never ask
+    max_gb: 20              # size bound of the scan cache folder used by Full load; 0 = no bound
     hook_memory_percent: 25 # with a converter hook on: ask when its peak passes this % of the installed memory; 0 = off
     # path: cache           # optional, see "Disk cache" below
   registry:
@@ -29,6 +30,12 @@ viewer:
 - `viewer.cache.memory_limit_mb`: the memory notice below. Missing or `auto`: 16 % of
   the installed memory, at least 512 MB. A number is used as written (an older config
   that still holds `1536` keeps that number); `0` never asks.
+- `viewer.cache.max_gb`: the size bound, in GB, of the scan cache folder
+  `<cache>/viewer/scans` that Full load uses. It holds copies of archived or network
+  `2dseq` data and converter hook results; scans in a plain folder are memory-mapped in
+  place and use no space there. Default `20`; `0` means no bound. When a new entry would
+  pass the bound, the least recently used entries are removed first. `brkraw cache info`
+  shows the folder and `brkraw cache clear` removes it.
 - `viewer.cache.hook_memory_percent`: the hook notice ("Converter hook peak" below).
 - `viewer.registry.path`: the registry file, relative to the BrkRaw config folder
   unless it is absolute. A launch with `--registry`, the

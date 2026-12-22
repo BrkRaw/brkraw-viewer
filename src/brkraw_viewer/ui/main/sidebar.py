@@ -96,6 +96,7 @@ class Sidebar(ttk.Frame):
         get_prefs: Optional[Callable[[], Mapping[str, Any]]] = None,
         on_prefs_change: Optional[Callable[[dict], None]] = None,
         on_use_underlay: Optional[Callable[[int, int], None]] = None,
+        on_full_load: Optional[Callable[[int, int], None]] = None,
     ) -> None:
         super().__init__(master, padding=(0, 0, 8, 0))
         self.columnconfigure(0, weight=1)
@@ -105,6 +106,7 @@ class Sidebar(ttk.Frame):
         self._on_select_reco = on_select_reco
         self._on_prefs_change = on_prefs_change
         self._on_use_underlay = on_use_underlay
+        self._on_full_load = on_full_load
         self._scan_ids: list[int] = []
         self._disabled: set[int] = set()
         self._recos: dict[int, list[tuple[int, str]]] = {}
@@ -173,6 +175,7 @@ class Sidebar(ttk.Frame):
             )
         self._row_menu = tk.Menu(self, tearoff=False)
         self._row_menu.add_command(label="Use as underlay", command=self._use_underlay)
+        self._row_menu.add_command(label="Full load", command=self._full_load)
         self._row_target: tuple[Optional[int], Optional[int]] = (None, None)
         self.tree.tag_configure("disabled", foreground="#9a9a9a")
         self._tip = _RowTip(self.tree, self.tooltip_at)
@@ -263,6 +266,11 @@ class Sidebar(ttk.Frame):
         if sid is not None and callable(self._on_use_underlay):
             self._on_use_underlay(int(sid), int(rid if rid is not None else 1))
 
+    def _full_load(self) -> None:
+        sid, rid = self._row_target
+        if sid is not None and callable(self._on_full_load):
+            self._on_full_load(int(sid), int(rid if rid is not None else 1))
+
     def _on_right_click(self, event: Any) -> Optional[str]:
         region = self.tree.identify_region(event.x, event.y)
         if region in ("tree", "cell"):
@@ -274,6 +282,7 @@ class Sidebar(ttk.Frame):
                 return "break"
             try:
                 self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
+                self._row_menu.entryconfigure(1, state="normal" if callable(self._on_full_load) else "disabled")
                 self._row_menu.tk_popup(event.x_root, event.y_root)
             finally:
                 self._row_menu.grab_release()
@@ -544,6 +553,7 @@ class Sidebar(ttk.Frame):
         self._row_target = self.block_row_ids(row)
         try:
             self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
+            self._row_menu.entryconfigure(1, state="normal" if callable(self._on_full_load) else "disabled")
             self._row_menu.tk_popup(event.x_root, event.y_root)
         finally:
             self._row_menu.grab_release()

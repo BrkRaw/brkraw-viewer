@@ -160,7 +160,7 @@ def find_roi_radio(right, text):
     """The one ROI tool box radio button with ``text`` (Crosshair, Selection, Drawing, Square, Circle)."""
     found = []
     box = right._tool_box
-    tools = {"Crosshair": "crosshair", "Square": "square", "Circle": "circle"}
+    tools = {"Crosshair": "crosshair", "Square": "square"}
     found.append(box.all_tool_buttons[tools[text]])
     assert len(found) == 1, f"ROI button {text!r}: found {len(found)}"
     return found[0]
@@ -269,7 +269,7 @@ def test_old_roi_and_paint_radios_are_gone(gui):
 
     walk(gui.win.tabs.get_tab("Viewer")._tab_instance.frame)
     assert "Off" not in texts and "Erase" not in texts and "Paint" not in texts
-    for text in ("Crosshair", "Square", "Circle"):
+    for text in ("Crosshair", "Square"):
         assert find_roi_radio(gui.right, text) is not None
 
 
@@ -279,7 +279,7 @@ def test_s3_roi_buttons_decide_whether_a_click_moves_the_crosshair(gui):
     row, col = (start[1] + 5) % SHAPE[1], (start[0] + 7) % SHAPE[0]
     gui.click("xy", row, col)
     assert gui.idx()[:2] == (col, row)  # Off: the crosshair moved
-    for text, tool in (("Square", "square"), ("Circle", "circle")):
+    for text, tool in (("Square", "square"),):
         gui.choose(text)
         before = gui.idx()
         assert gui.right._roi_tool_var.get() == tool  # the new choice replaced the old one
@@ -304,19 +304,20 @@ def test_s4_drag_sets_square_and_circle_and_esc_off_click_slice_frame(gui):
     assert gui.views["xy"]._shape_data is not None  # drawn and kept after release
     assert gui.right._tool_box.mode == "selection"  # D4: Selection is sticky
 
-    gui.choose("Circle")  # the next drag adds a second ROI
+    gui.right._tool_box.add_button.invoke()  # + Add ROI: the next drag adds a second ROI
+    gui.root.update()
     gui.drag("xy", (6, 6), (14, 14))
-    assert gui.pump(lambda: ctrl._roi is not None and ctrl._roi["shape"] == "ellipse")
+    assert gui.pump(lambda: ctrl._roi is not None and ctrl._roi["id"] == "R2")
     assert gui.pump(gui.answered)
     assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"] and ctrl._roi["id"] == "R2"
     ref = RoiDrag()
-    ref.set_tool("circle")
+    ref.set_tool("square")
     ref.press("xy", 6, 6)
     axis, _shape, geometry = ref.release("xy", 14, 14)
     assert (ctrl._roi["axis"], ctrl._roi["geometry"]) == (axis, tuple(geometry))
-    _, n = _expected(geometry, "ellipse", 2, ctrl._roi["index"])
+    _, n = _expected(geometry, "rect", 2, ctrl._roi["index"])
     assert ctrl.roi_timecourse()["n_mask"] == n > 0
-    assert gui.views["xy"]._shape_data[0] == "ellipse"
+    assert gui.views["xy"]._shape_data[0] == "rect"
     assert len(gui.views["xy"].roi_outlines()) == 2
 
     gui.click("xy", 7, 7)  # a plain click in Selection sets nothing
@@ -341,37 +342,37 @@ def test_s4_drag_sets_square_and_circle_and_esc_off_click_slice_frame(gui):
     assert len(gui.views["xy"].roi_outlines()) == 2
 
 
-def test_s5_timecourse_plot_shows_roi_mean_in_its_own_window(gui):
+def test_s5_timecourse_panel_shows_roi_mean_and_the_voxel_timecourse(gui):
     ctrl = gui.ctrl
+    panel = gui.right.timecourse
+    assert panel.folded and panel.roi_keys() == []
     gui.choose("Square")
     gui.drag("xy", (5, 4), (12, 14))
     assert gui.pump(gui.answered)
     box = gui.right._tool_box
     assert box.plot_enabled()
-    box.plot_button.invoke()  # Selection: Plot opens the active ROI's window
-    gui.root.update()
     roi = ctrl._roi
-    win = roi["win"]
-    assert win is not None and win.exists() and ctrl._timecourse_window is None
-    plot = win.plot
+    win = roi["win"]  # the ROI's tab in the Timecourse panel, no popup window
+    assert win is not None and win.exists() and not panel.folded and panel.current == "R1"
+    plot = panel.plot
     assert gui.pump(lambda: plot._mode == "lines")
     exp, n = _expected((4.0, 14.0, 5.0, 12.0), "rect", 2, ctrl.state.viewer.z_index)
     assert plot._meta.title == f"R1 - rect - z={ctrl.state.viewer.z_index} - {n} voxels"
     assert list(plot._ys[0]) == pytest.approx(exp)
     assert np.diff(list(plot._ys[0])) == pytest.approx([1000.0] * (N - 1))
 
-    gui.choose("Off")  # Crosshair, ROI deselected: Plot is the voxel timecourse again, in the shared window
+    gui.choose("Off")  # Crosshair, ROI deselected: Plot is the voxel timecourse again, in the Voxel tab
     box.clear_selection()
     gui.root.update()
     box.plot_button.invoke()
     gui.root.update()
     vplot = ctrl._timecourse_plot
-    assert vplot is not None and ctrl._timecourse_window.winfo_exists()
-    assert gui.pump(lambda: vplot._mode == "lines" and "ROI" not in vplot._meta.title)
+    assert vplot is not None and ctrl._timecourse_window.winfo_exists() and panel.current == "voxel"
+    assert gui.pump(lambda: plot._mode == "lines" and "ROI" not in plot._meta.title)
     xi, yi, zi = gui.idx()
     ras, _ = reorient_to_ras(PHANTOM, np.eye(4))
-    assert list(vplot._ys[0]) == pytest.approx([float(v) for v in ras[xi, yi, zi, :]])
-    assert win.exists()  # the ROI window is independent of the voxel window
+    assert list(plot._ys[0]) == pytest.approx([float(v) for v in ras[xi, yi, zi, :]])
+    assert win.exists()  # the ROI tab stays next to the Voxel tab
 
 
 def test_s6_python_api_and_the_example_hook(gui, capsys):

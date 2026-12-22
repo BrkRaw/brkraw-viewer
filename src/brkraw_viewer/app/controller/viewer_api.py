@@ -216,7 +216,7 @@ class ViewAPI:
     @extra_indices.setter
     def extra_indices(self, values: Sequence[int]) -> None:
         _main_thread()
-        dims = list(self._shape()[4:])
+        dims = self._ctl._fg_extra_dims() if self._ctl._fg is not None else list(self._shape()[4:])
         try:
             vals = [_int("extra_indices", v) for v in values]
         except TypeError:
@@ -609,7 +609,8 @@ class ViewerAPI:
         Current slice pack and hook state, on the same display grid and orientation as
         ``layers.get_image()``. A worker load of every frame is waited for on the main thread while the
         Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the
-        result. A derived image is not returned: it is always the scan's series. In external image mode the held array is returned. A 3D scan gives ``t=1``. Raises
+        result. After a Full load of the scan the array is a read-only view of the scan's memmap (stored
+        values, native dtype; nothing is copied), not a float copy. A derived image is not returned: it is always the scan's series. In external image mode the held array is returned. A 3D scan gives ``t=1``. Raises
         ValueError when no scan is shown (or the load fails), TimeoutError after ``timeout`` seconds.
         """
         _main_thread()

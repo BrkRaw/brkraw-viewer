@@ -767,6 +767,14 @@ class ViewportCanvas(ttk.Frame):
         if self._last_base is None:
             return
 
+        # A Configure event for the size already rendered changes nothing: keep the mapping valid.
+        try:
+            size = (int(self._canvas.winfo_width()), int(self._canvas.winfo_height()))
+        except tk.TclError:
+            return
+        if self._render_state is not None and size == getattr(self, "_rendered_size", None):
+            return
+
         # Invalidate mapping while geometry is changing so painters don't stamp with stale state.
         self._render_state = None
 
@@ -887,6 +895,7 @@ class ViewportCanvas(ttk.Frame):
             self._resize_job = self.after(16, self._render)
             return
 
+        self._rendered_size = (cw, ch)
         self._canvas.delete("all")
         # After delete("all"), all canvas items are gone - reset stored ids so layers recreate.
         self._img_id = None

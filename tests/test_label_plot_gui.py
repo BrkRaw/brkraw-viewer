@@ -70,7 +70,7 @@ def test_custom_colour_of_a_label_is_used(gui):
     assert gui.ctrl.label_window().list_rows()[0]["colour"] == "#0a141e"
 
 
-def test_entering_drawing_closes_selection_windows_but_keeps_the_rois(gui):
+def test_entering_drawing_keeps_the_rois_and_their_timecourse_tabs(gui):
     ctrl = gui.ctrl
     _drag_roi(gui)
     assert ctrl.plot_roi()
@@ -79,11 +79,11 @@ def test_entering_drawing_closes_selection_windows_but_keeps_the_rois(gui):
     _new_layer(gui)
     gui.box.all_tool_buttons["brush"].invoke()
     gui.root.update()
-    assert not roi_win.exists() and ctrl._roi["win"] is None
+    assert roi_win.exists() and ctrl._roi["win"] is roi_win  # the tab stays in the Timecourse panel
     assert len(ctrl.rois()) == 1  # F2: the ROI and its outline stay
     gui.box.all_tool_buttons["square"].invoke()
     gui.root.update()
-    assert ctrl.plot_roi() and ctrl._roi["win"].exists()  # a ROI window can be reopened
+    assert ctrl.plot_roi() and ctrl._roi["win"].exists()  # Plot selects the tab again
 
 
 def test_overlay_and_stack_modes_persist_across_refreshes(gui):
