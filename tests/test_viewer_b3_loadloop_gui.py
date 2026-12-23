@@ -15,7 +15,9 @@ from test_paint_tool_gui import gui  # noqa: F401  (fixture)
 
 WIDTHS = list(range(1000, 1701, 20)) + list(range(1700, 999, -20))
 PUMP_LIMIT_S = 5.0
+SLOW_PUMP_LIMIT_S = 20.0
 MAX_PLACEMENTS = 10  # placements per window width
+MAX_MOVES = 5  # changes of place of the box before it is held
 
 
 def _pump(root, limit: float = PUMP_LIMIT_S) -> None:
@@ -36,6 +38,32 @@ def _count_placements(right) -> list:
 
     right._place_load_box = counted
     return counter
+
+
+def _count_moves(right) -> list:
+    """Record every change of the load box between pack, grid and hidden."""
+    moves: list = []
+    original = right._place_load_box
+
+    def counted():
+        before = right._load_box.winfo_manager()
+        original()
+        after = right._load_box.winfo_manager()
+        if after != before:
+            moves.append(after)
+
+    right._place_load_box = counted
+    return moves
+
+
+def _rest(root, right) -> None:
+    """Run the event loop until the panel has seen its layout at rest."""
+    end = time.monotonic() + PUMP_LIMIT_S
+    while right._rest_job is not None or right._place_job is not None:
+        if time.monotonic() > end:
+            pytest.fail("the layout never came to rest")
+        root.tk.dooneevent(_tkinter.DONT_WAIT)
+        time.sleep(0.005)
 
 
 def _check_final(right) -> None:
@@ -100,8 +128,12 @@ def test_pending_placement_is_cancelled_when_the_panel_is_destroyed(gui):
     _pump(gui.root)
     right._schedule_place_load_box()
     assert right._place_job is not None
+    right._returns = [(0, (), 0)]
+    right._watch_for_rest()
+    assert right._rest_job is not None
     right.destroy()
     assert right._place_job is None
+    assert right._rest_job is None
     _pump(gui.root)
 
 
@@ -166,19 +198,58 @@ def test_bar_that_gets_wider_with_the_box_on_its_own_line_still_ends(gui):
         return wide if right._load_box.winfo_manager() == "grid" else narrow
 
     right._bottom_bar.winfo_width = fake_width
-    counter = _count_placements(right)
+    moves = _count_moves(right)
     right._schedule_place_load_box()
     _pump(root)
     for _ in range(3):
         right._schedule_place_load_box()
         _pump(root)
-    assert len(counter) <= MAX_PLACEMENTS
+    assert len(moves) <= MAX_MOVES, moves
     assert right._load_box.winfo_manager() == "grid"
-    before = len(counter)
+    before = len(moves)
     right._schedule_place_load_box()
     _pump(root)
     assert right._load_box.winfo_manager() == "grid"
-    assert len(counter) - before <= 2
+    assert len(moves) == before
+
+
+@pytest.mark.parametrize("delay", [0.05, 0.3])
+def test_slow_placements_still_come_to_rest_on_own_line(gui, delay):
+    root, right = _prepared(gui)
+    need = right._frame_line_need() + right._leaf_need(right._load_box) + 8
+    right._bottom_bar.winfo_width = lambda: need + 5 if right._load_box.winfo_manager() == "grid" else need - 400
+    moves = _count_moves(right)
+    original = right._place_load_box
+
+    def slow():
+        time.sleep(delay)
+        original()
+
+    right._place_load_box = slow
+    for _ in range(4):
+        right._schedule_place_load_box()
+        _pump(root, SLOW_PUMP_LIMIT_S)
+    assert len(moves) <= MAX_MOVES, moves
+    assert right._load_box.winfo_manager() == "grid"
+
+
+def test_returns_of_separate_actions_are_not_counted_together(gui):
+    root, right = _prepared(gui)
+    need = right._frame_line_need() + right._leaf_need(right._load_box) + 8
+    state = {"w": need + 100}
+    right._bottom_bar.winfo_width = lambda: state["w"]
+
+    def two_returns():
+        for _ in range(2):
+            for width in (need - 400, need + 100):
+                state["w"] = width
+                right._place_load_box()
+
+    two_returns()
+    _rest(root, right)
+    two_returns()
+    assert right._load_box.winfo_manager() == "pack"
+    assert right._wrap_ref is None
 
 
 def test_wrap_then_wider_narrower_and_wide_again_ends_on_the_frame_line(gui):

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 from typing import Optional
@@ -26,6 +25,8 @@ FRAME_SLIDER_FULL = 160
 FRAME_SLIDER_MIN = 70
 LOAD_BOX_PAD = 8
 LOAD_LINE_GAP = 10
+# The load box layout is at rest when no placement ran for this long and the event loop is then idle.
+LOAD_REST_MS = 100
 NEEDS_FULL_LOAD = "needs Full load"  # tooltip of a control that is off in preview
 
 
@@ -288,6 +289,7 @@ class ViewerRightPanel(ttk.Frame):
         self._place_job = None
         self._wrap_ref = None
         self._returns = []
+        self._rest_job = None
         bottom_bar.bind("<Configure>", lambda _e: self._schedule_place_load_box(), add="+")
         frame_inner.bind("<Configure>", lambda _e: self._schedule_place_load_box(), add="+")
         self._win_drag: Optional[dict] = None  # the canvas window drag (the Window bar is gone, spec G)
@@ -1469,21 +1471,41 @@ class ViewerRightPanel(ttk.Frame):
         self._place_job = None
         self._place_load_box()
 
-    def destroy(self) -> None:
-        job = getattr(self, "_place_job", None)
+    def _cancel_job(self, name: str) -> None:
+        job = getattr(self, name, None)
         if job is not None:
-            self._place_job = None
+            setattr(self, name, None)
             try:
                 self.after_cancel(job)
             except tk.TclError:
                 pass
+
+    def _watch_for_rest(self) -> None:
+        """(Re)start the wait for rest after a placement; only needed while returns are being counted."""
+        self._cancel_job("_rest_job")
+        if self._returns:
+            self._rest_job = self.after(LOAD_REST_MS, self._check_rest_when_idle)
+
+    def _check_rest_when_idle(self) -> None:
+        # Idle callbacks run after the queued events and after the geometry work queued before them.
+        self._rest_job = self.after_idle(self._on_rest)
+
+    def _on_rest(self) -> None:
+        self._rest_job = None
+        if self._place_job is None:  # nothing ran and nothing waits: the next return is a new action
+            self._returns = []
+
+    def destroy(self) -> None:
+        self._cancel_job("_place_job")
+        self._cancel_job("_rest_job")
         super().destroy()
 
     def _place_load_box(self) -> None:
         """Left of the Frame label when the line has room, else on its own line; nothing when it is empty.
 
         Only numbers that do not depend on where the box is now are used (bar width, requested widths of the
-        parts). A third return onto the Frame line within a second holds it on its own line.
+        parts). A third return onto the Frame line with the same numbers, with no rest of the layout in between,
+        holds it on its own line, however long the placements take.
         """
         box = self._load_box
         if not self._load_box_has_content():
@@ -1492,6 +1514,7 @@ class ViewerRightPanel(ttk.Frame):
             self._load_wrapped = False
             self._wrap_ref = None
             self._returns = []
+            self._cancel_job("_rest_job")
             if int(self._frame_scale.cget("length")) != FRAME_SLIDER_FULL:
                 self._frame_scale.configure(length=FRAME_SLIDER_FULL)
             return
@@ -1522,7 +1545,6 @@ class ViewerRightPanel(ttk.Frame):
                 length = FRAME_SLIDER_FULL - missing
             else:
                 wrap = True
-        now = time.monotonic()
         if hold is not None and not wrap:
             if width <= hold[1]:
                 wrap = True  # the bar is not wider than where the hold began: stay on its own line
@@ -1532,15 +1554,15 @@ class ViewerRightPanel(ttk.Frame):
         if wrap:
             length = FRAME_SLIDER_FULL
         elif not inside and self._load_wrapped:
-            recent = [r for r in self._returns if now - r[0] < 1.0 and r[2] == signature and r[3] == top]
+            recent = [r for r in self._returns if r[1] == signature and r[2] == top]
             if len(recent) >= 2:
-                # third return with the same numbers within a second: the bar follows the box, so hold
-                self._wrap_ref = (signature, max([width] + [r[1] for r in recent]), top)
+                # third return with the same numbers and no rest in between: the bar follows the box, so hold
+                self._wrap_ref = (signature, max([width] + [r[0] for r in recent]), top)
                 self._returns = []
                 wrap = True
                 length = FRAME_SLIDER_FULL
             else:
-                recent.append((now, width, signature, top))
+                recent.append((width, signature, top))
                 self._returns = recent
         if length != current:
             scale.configure(length=length)
@@ -1555,6 +1577,7 @@ class ViewerRightPanel(ttk.Frame):
                 ref = self._frame_row if self._frame_row.winfo_manager() == "pack" else self._play_box
                 box.pack(side=tk.LEFT, padx=(0, 4 if self._dense else 8), before=ref)
             self._load_wrapped = False
+        self._watch_for_rest()
 
     def set_load_state(self, state: dict) -> None:
         """``mode`` none / preview / loading; ``frames`` N; ``percent`` of a running Full load; ``notice``."""
