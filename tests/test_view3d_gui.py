@@ -207,7 +207,7 @@ def test_corner_icons_quality_reset_and_snapshot(gui, tmp_path):
     pane = _pane(gui)
     gui.ctrl.on_viewer_layer_3d(_base_id(gui), mode="MIP")
     _wait_render(gui, pane)
-    assert set(pane.buttons) == {"reset", "quality", "snapshot", "menu"}
+    assert set(pane.buttons) == {"reset", "quality", "snapshot", "cut", "menu"}
     pane.buttons["quality"].event_generate("<Button-1>")
     assert pane.quality == "fast"
     _wait_render(gui, pane, count=pane.rendered + 1)
@@ -246,6 +246,45 @@ def test_scene_holds_the_visible_3d_layers_in_the_display_grid(gui):
     assert [l.mode for l in ctrl.viewer_3d_scene().layers] == ["atlas"]
     ctrl.on_viewer_layer_3d(atlas, mode="Off")
     assert ctrl.viewer_3d_scene() is None
+
+
+def test_turn_on_button_turns_3d_on_and_comes_back_when_off(gui):
+    ctrl = gui.ctrl
+    ctrl.set_viewport_layout(layout="2x2")
+    pane = _pane(gui)
+    button = pane.turn_on_button
+    assert button.cget("text") == "Turn on 3D" and button.winfo_manager() == "place"
+    button.invoke()
+    base = _base_id(gui)
+    assert ctrl.viewer_layer_3d(base)["mode"] == "MIP"
+    _wait_render(gui, pane)
+    assert button.winfo_manager() == "" and pane._canvas.winfo_manager() == "place"
+    ctrl.on_viewer_layer_3d(base, mode="Off")
+    gui.root.update()
+    assert button.winfo_manager() == "place"
+
+
+def test_cut_panel_clips_the_scene_and_resets(gui):
+    ctrl = gui.ctrl
+    ctrl.on_viewer_layer_3d(_base_id(gui), mode="MIP")
+    pane = _pane(gui)
+    _wait_render(gui, pane)
+    pane.buttons["cut"].event_generate("<Button-1>")
+    gui.root.update()
+    assert pane.cut_panel.winfo_manager() == "place"
+    key = ctrl.viewer_3d_key()
+    pane.set_clip("x", 0.0, 0.5)
+    assert ctrl.viewer_3d_key() != key
+    assert ctrl.viewer_3d_scene().clip == ((0.0, 0.5), (0.0, 1.0), (0.0, 1.0))
+    pane.mask_check.invoke()
+    assert ctrl.viewer_3d_cut()["mask"] is True
+    mask = ctrl.viewer_3d_scene().mask
+    assert mask is not None and mask.shape == ctrl._display_grid().shape
+    pane.reset_cut()
+    scene = ctrl.viewer_3d_scene()
+    assert scene.clip is None and scene.mask is None and pane.mask_var.get() is False
+    with pytest.raises(ValueError):
+        ctrl.on_viewer_3d_clip("w", 0.0, 1.0)
 
 
 def test_config_tab_has_the_3d_settings():

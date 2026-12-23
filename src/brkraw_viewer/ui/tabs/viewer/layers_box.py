@@ -17,7 +17,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
-from brkraw_viewer.core.colormaps import ALL_CMAPS, LABELS_CMAP, label_colour_table, lut as colormap_lut
+from brkraw_viewer.core import colormaps
+from brkraw_viewer.core.colormaps import ALL_CMAPS, LABELS_CMAP, label_colour_table, table as colormap_table
 
 from brkraw_viewer.core.window import WINDOW_PRESETS
 from brkraw_viewer.core import render3d as r3d
@@ -27,6 +28,7 @@ from brkraw_viewer.ui.components.popup import place_popup
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.ui import icons
 from brkraw_viewer.ui.components.tooltip import Tooltip
+from brkraw_viewer.ui.tabs.viewer.colormap_card import ColormapCard
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, compact
 
 CMAPS = ALL_CMAPS
@@ -211,21 +213,37 @@ class LayersBox(ttk.LabelFrame):
         cmap_row.columnconfigure(1, weight=1)
         self.cmap_var = tk.StringVar(master=self, value="gray")
         self.cmap_combo = ttk.Combobox(cmap_row, textvariable=self.cmap_var, values=ALL_CMAPS, state="disabled", width=10)
+        self.cmap_combo.configure(values=colormaps.all_names())
         self.cmap_combo.grid(row=0, column=0, sticky="w")
         self.cmap_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_cmap_selected())
         self.source_var = tk.StringVar(master=self, value="")
-        self.cmap_source_label = ttk.Label(cmap_row, textvariable=self.source_var)
-        self.cmap_source_label.grid(row=0, column=0, sticky="w")
+        # A label layer's source text takes the room the button leaves and wraps in it: it asks for one
+        # character only, so it never makes the side panel wider.
+        self.cmap_source_label = ttk.Label(cmap_row, textvariable=self.source_var, width=1, justify=tk.LEFT)
+        self.cmap_source_label.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.cmap_source_label.bind("<Configure>", self._wrap_source_label)
+        self.source_tip = Tooltip(self.cmap_source_label, "")
         self.cmap_source_label.grid_remove()
         self.lut_button = ttk.Button(cmap_row, text="Load table...", command=self.import_lut)
         self.lut_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
         self.lut_button.grid_remove()
+        # Folds and opens the Colormap card (positive / negative maps, colour bar) of an image row.
+        self.card_button = ttk.Button(cmap_row, text="Card \u25b8", width=6, padding=0, command=self.toggle_colormap_card)
+        self.card_button.grid(row=0, column=3, sticky="e", padx=(4, 0))
+        self.card_button.grid_remove()
+        self.card_open = True  # open by default; the button folds it
+        #: set by the Viewer tab: receives the ``core.colorbar`` spec of the selected layer, or None
+        self.colorbar_sink: Optional[Callable] = None
+        self.colormap_card = ColormapCard(style_parent, callbacks=callbacks, on_changed=self._after_change)
+        self.colormap_card.grid(row=4, column=0, sticky="ew", pady=(gap, 0))
+        self.colormap_card.grid_remove()
         self.cmap_preview = tk.Canvas(style, width=1, height=10, highlightthickness=0, background="#f4f4f4")
         self.cmap_preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         self._preview_img: Optional[tk.PhotoImage] = None
         self._preview_big: Optional[tk.PhotoImage] = None
         self.cmap_preview.bind("<Configure>", lambda e: self._rescale_preview(int(e.width)))
         self._preview_name: Optional[str] = None
+        self._preview_revision = -1  # colormaps.revision() of the drawn strip
 
         self.range_frame = ttk.Frame(style)
         self.range_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
@@ -351,6 +369,11 @@ class LayersBox(ttk.LabelFrame):
         )
         Tooltip(btn, tip)
         return btn
+
+    def _wrap_source_label(self, event: tk.Event) -> None:
+        """Wrap at the label's own width (the height follows, the width does not: no layout loop)."""
+        if event.width > 1:
+            self.cmap_source_label.configure(wraplength=event.width)
 
     # ----- the Add (+) menu -----
 
@@ -695,8 +718,50 @@ class LayersBox(ttk.LabelFrame):
             return
         self._after_change()
 
+    def open_card_for_measure(self) -> list:
+        """Show the card and its button, as with an image layer selected, so that the side panel can count
+        their width. Returns the widgets that were hidden; the caller hides them again."""
+        hidden = [w for w in (self.card_button, self.colormap_card) if not w.winfo_manager()]
+        for widget in hidden:
+            widget.grid()
+        return hidden
+
+    def toggle_colormap_card(self) -> None:
+        self.card_open = not self.card_open
+        self._refresh_card()
+
+    def _refresh_card(self) -> None:
+        """The Colormap card and the colour bar of the selected row (the bar falls back to the base row)."""
+        row = self._row(self._selected)
+        info = self._card_query("viewer_colormap_info", row)
+        if info is None:
+            self.card_button.grid_remove()
+            self.colormap_card.grid_remove()
+        else:
+            self.card_button.configure(text="Card \u25be" if self.card_open else "Card \u25b8")
+            self.card_button.grid()
+            if self.card_open:
+                self.colormap_card.grid()
+            else:
+                self.colormap_card.grid_remove()
+        enabled = getattr(self._callbacks, "viewer_colorbar_enabled", None)
+        self.colormap_card.show(info, bool(enabled()) if callable(enabled) else False)
+        if self.colorbar_sink is not None:
+            target = row if row is not None else next((r for r in self._rows if r["base"]), None)
+            self.colorbar_sink(self._card_query("viewer_colorbar_data", target))
+
+    def _card_query(self, name: str, row: Optional[dict]) -> Optional[dict]:
+        getter = getattr(self._callbacks, name, None)
+        if row is None or not callable(getter):
+            return None
+        try:
+            return getter(row["id"])
+        except ValueError:
+            return None
+
     def _refresh_style(self) -> None:
         self._refresh_opacity()
+        self._refresh_card()
         row = self._row(self._selected)
         parent = self._style_parent
         if isinstance(parent, ttk.LabelFrame):
@@ -711,7 +776,7 @@ class LayersBox(ttk.LabelFrame):
                     info = None
             if info is None:  # a controller without the style info: the row's own fields
                 info = {"cmap": row["cmap"], "window": row["window"], "used": row["window"], "range": None,
-                        "source": None, "discrete": row["kind"] == "label", "cmaps": ALL_CMAPS,
+                        "source": None, "discrete": row["kind"] == "label", "cmaps": colormaps.all_names(),
                         "presets": tuple(WINDOW_PRESETS), "kind": row["kind"]}
         if info is None:
             self._synced = None
@@ -737,6 +802,7 @@ class LayersBox(ttk.LabelFrame):
         if label:  # a label layer follows its index table: no colormap combo, no range
             self.cmap_combo.grid_remove()
             self.source_var.set(str(info["source"]))
+            self.source_tip.text = str(info["source"])
             self.cmap_source_label.grid()
             self.lut_button.grid()
             self.range_frame.grid_remove()
@@ -820,19 +886,27 @@ class LayersBox(ttk.LabelFrame):
             self.histogram.set_window(used[0], used[1])
 
     def _draw_preview(self, name: str) -> None:
-        if self._preview_name == name and self._preview_img is not None:
+        revision = colormaps.revision()  # a saved map may change under the same name
+        if (self._preview_name, self._preview_revision) == (name, revision) and self._preview_img is not None:
             return
         n = 128
         if name == LABELS_CMAP:
             table = label_colour_table(13)[1:]
             cols = [tuple(int(c) for c in table[min(i * len(table) // n, len(table) - 1)]) for i in range(n)]
         else:
-            lut = colormap_lut(name)
-            cols = [tuple(int(c) for c in lut[min(i * 256 // n, 255)]) for i in range(n)]
+            lut = colormap_table(name)
+            cols = []
+            for i in range(n):
+                px = [int(c) for c in lut[min(i * 256 // n, 255)]]
+                if len(px) == 4:  # transparent parts over a checker
+                    under = 255 if (i // 5) % 2 == 0 else 190
+                    px = [(c * px[3] + under * (255 - px[3])) // 255 for c in px[:3]]
+                cols.append(tuple(px))
         img = tk.PhotoImage(master=self, width=n, height=10)
         img.put("{" + " ".join("#%02x%02x%02x" % c for c in cols) + "}", to=(0, 0, n, 10))
         self._preview_img = img
         self._preview_name = name
+        self._preview_revision = revision
         self._rescale_preview(int(self.cmap_preview.winfo_width()))
 
     def _rescale_preview(self, width: int) -> None:
@@ -981,7 +1055,13 @@ class LayersBox(ttk.LabelFrame):
         return True
 
     def _on_cmap_selected(self) -> None:
-        self._apply(cmap=str(self.cmap_var.get()))
+        """A picked map is kept on either background; marked first, as the change redraws at once."""
+        row = self._style_row()
+        if row is None:
+            return
+        name = str(self.cmap_var.get())  # read before marking: nothing may resync the combo in between
+        self._call("on_viewer_cmap_chosen", row["id"])
+        self._apply(cmap=name)
 
     def _on_preset_selected(self) -> None:
         row = self._style_row()

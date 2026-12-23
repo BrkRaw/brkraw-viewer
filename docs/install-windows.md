@@ -35,6 +35,9 @@ written to `Program Files`.
 Your own Python installations are not touched. The installer needs an internet connection: during the
 install, `uv` downloads Python 3.12 and the packages, which can take a few minutes.
 
+The installer includes the Rust engine for the 3D view. With `pip`, the same is
+`pip install "brkraw-viewer[accel]"`.
+
 ## Desktop icon and Start menu
 
 The wizard offers a **Create a desktop shortcut** checkbox (on by default). The shortcut is named

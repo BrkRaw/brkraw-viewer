@@ -20,11 +20,16 @@ def parse_range(lo: str, hi: str) -> Optional[Tuple[float, float]]:
 
 
 class YRangeControl(ttk.Frame):
-    """Auto / Manual radio plus min and max entries; Apply or Enter commits, bad input is refused."""
+    """Auto / Manual radio plus min and max entries; Apply or Enter commits, bad input is refused.
 
-    def __init__(self, parent: tk.Misc, on_change: Callable[[], None]) -> None:
+    With ``manual_fields_only`` a host that lays the controls out with ``wrap`` shows the two entries, "to" and
+    Apply only while Manual is chosen.
+    """
+
+    def __init__(self, parent: tk.Misc, on_change: Callable[[], None], *, manual_fields_only: bool = False) -> None:
         super().__init__(parent)
         self._on_change = on_change
+        self._manual_fields_only = manual_fields_only
         self._ylim: Optional[Tuple[float, float]] = None
         self.mode_var = tk.StringVar(master=self, value="auto")
         self.min_var = tk.StringVar(master=self, value="")
@@ -45,6 +50,53 @@ class YRangeControl(ttk.Frame):
         ttk.Label(self, textvariable=self.message_var, foreground="#b00020").pack(side=tk.LEFT)
         for entry in (self.min_entry, self.max_entry):
             entry.bind("<Return>", lambda _e: self.apply())
+        # (widget, gap left, gap right) in order, for wrap()
+        gaps = ((0, 4), (0, 0), (0, 4), (0, 0), (2, 2), (0, 0), (4, 4), (0, 0))
+        self._flow = [(w, left, right) for w, (left, right) in zip(self.winfo_children(), gaps)]
+
+    def _shown_groups(self) -> list:
+        """The shown parts of "Y axis: Auto Manual", "min to max", Apply and the message."""
+        groups = [self._flow[0:3], self._flow[3:6], self._flow[6:7], self._flow[7:]]
+        if self._manual_fields_only and self.mode_var.get() != "manual":
+            groups[1:3] = [[], []]
+        if not self.message_var.get():
+            groups[3] = []
+        return groups
+
+    def _shown_flow(self) -> list:
+        return [item for group in self._shown_groups() for item in group]
+
+    def one_line_width(self) -> int:
+        return sum(w.winfo_reqwidth() + left + right for w, left, right in self._shown_flow())
+
+    def wrap(self, width: int) -> int:
+        """Lay the controls out in as many lines as ``width`` px needs (replaces the one-line packing).
+
+        "Y axis: Auto Manual" and "min to max" stay together where a line holds them. Returns the height."""
+        rows: list = [[]]
+        x = 0
+        for group in self._shown_groups():
+            need = sum(left + w.winfo_reqwidth() + right for w, left, right in group)
+            for part in [group] if need <= width else [[item] for item in group]:
+                need = sum(left + w.winfo_reqwidth() + right for w, left, right in part)
+                if rows[-1] and x + need > width:
+                    rows.append([])
+                    x = 0
+                for widget, left, right in part:
+                    rows[-1].append((widget, x + left))
+                    x += left + widget.winfo_reqwidth() + right
+        for widget, _left, _right in self._flow:
+            widget.pack_forget()
+            widget.place_forget()
+        y = widest = 0
+        for row in rows:
+            height = max(widget.winfo_reqheight() for widget, _x in row) + 2
+            for widget, left in row:
+                widget.place(x=left, y=y + height // 2, anchor="w")
+                widest = max(widest, left + widget.winfo_reqwidth())
+            y += height
+        self.configure(width=widest, height=y)
+        return y
 
     @property
     def ylim(self) -> Optional[Tuple[float, float]]:

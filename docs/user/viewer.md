@@ -48,6 +48,41 @@ Before it reads a scan, the viewer estimates the size of the data and asks first
 when it is larger than `viewer.cache.memory_limit_mb`; see
 [Config](config.md#memory-notice).
 
+## Last session and presets
+
+The viewer remembers how it looked. When you close the window it saves the settings below, and the next start applies
+them again. It does not reopen a dataset or a file, and layers and ROIs are not saved.
+
+- the window size;
+- the layout, the view picked in the single layout and **Direction labels**;
+- the left panel and the side panel (folded or open, width), the height of the Layers box, which boxes are folded;
+- the Timecourse panel (folded or open, height);
+- **Space** and **Flip**, the crosshair and its style, the playback speed (fps);
+- colour map, range, opacity and interpolation of the shown scan and of the underlay, with the negative map and its
+  range, and the [colour bar](#colour-maps) switch;
+- the style that new image layers start with (colour map, range, opacity, interpolation, negative map) and the opacity
+  that new label layers start with;
+- the 3D choice of the shown scan (mode, opacity curve, glass) and **Fast / Full**;
+- the [background](#background) (Black or White).
+
+The 3D [cut-away](#cut-away) and the Hook **Apply** state are not saved. A remembered range is used only when it
+overlaps the data, so that no image turns blank.
+
+**Presets** keep the same settings under a name. The **Presets** menu in the top bar has:
+
+- **Save current as...**: asks for a name (1 to 64 letters, digits, blanks or `- _ . ( ) +`, not starting with a dot)
+  and asks before it replaces a preset of that name;
+- the saved presets: click one to apply it;
+- **Delete**: pick a preset to delete (the viewer asks first);
+- **Reset to defaults**: back to the settings of a first start; negative maps of image layers are switched off.
+
+The files are in the BrkRaw config folder (`~/.brkraw`, or `BRKRAW_CONFIG_HOME`): `viewer/last_session.json` for the
+last session and `viewer/presets/<name>.json`, one file per preset. Copy a preset file to use it on another computer.
+A file that cannot be read is ignored, and a setting that names a colour map this computer does not have gets the
+default map; both are logged.
+
+While a NIfTI image is part of the view, the saved **Space** and **Flip** are not applied, see [NIfTI mode](#nifti-mode).
+
 ## Preview and Full load
 
 Opening a scan shows its **first volume** (frame 0) at once. While only that frame is held, the
@@ -179,10 +214,11 @@ dependency: it is rendered with numpy.
 
 ### Faster 3D (optional)
 
-Install `brkraw-viewer[accel]` to render the 3D view with a Rust kernel. Full-quality renders are about 6x to
+With `brkraw-viewer[accel]` installed, the viewer renders the 3D view with a Rust kernel. Full-quality renders are about 6x to
 11x faster on 8 threads (a 128^3 volume drops from about 0.7 s to under 0.1 s); fast quality gains less. If the
 accelerator is not installed, the numpy path is used with identical output. Set `BRKRAW_VIEWER_3D=numpy` to
-force numpy.
+force numpy. The accelerator is the Rust engine: install it with `pip install "brkraw-viewer[accel]"`. The
+[Windows](../install-windows.md) and [macOS](../install-macos.md) installers include it.
 
 Mouse (in the 3D view only):
 
@@ -211,7 +247,26 @@ Layers list.
 - **Glass** style (low opacity, edge emphasis) is available for mask and atlas surfaces; the **Glass brain**
   preset in the corner menu applies it.
 - Global 3D settings are in the Config tab under **Viewer > 3D view**: ray step (`viewer.view3d.step`),
-  ambient light (`viewer.view3d.ambient`) and background (`viewer.view3d.background`: black, gray, white).
+  ambient light (`viewer.view3d.ambient`) and background (`viewer.view3d.background`: black, gray, white). The
+  configured background applies while the Control box [background](#background) is Black; White there wins.
+
+### Turn on 3D
+
+While no layer is drawn in 3D, the 3D pane shows a **Turn on 3D** button. It switches 3D on for the first layer that
+can be drawn in 3D (visible layers first, from the shown scan up; a hidden layer is made visible). The **3D** row of
+the Layers box still chooses the mode of each layer.
+
+### Cut-away
+
+The **Cut** icon of the 3D view opens a panel at the bottom of the view:
+
+- **X**, **Y** and **Z**: a range slider per axis; only the part inside the range is drawn. A reduced image is drawn
+  while you drag.
+- **Brain mask**: hides what lies outside a rough brain mask, made from the shown scan (a brightness threshold, the
+  largest connected part, holes filled). It is a viewing aid, not a segmentation.
+- **Reset cut**: the full volume again, mask off.
+
+Click **Cut** again to close the panel. The cut applies to the 3D view only and is not saved.
 
 For developers: the engine is `brkraw_viewer.core.render3d` (no Tk) behind one small interface, so the
 accelerator can be added later with numpy staying the fallback.
@@ -260,6 +315,7 @@ when you select another scan. PNG capture uses the current range. There is no se
 - **RGB**: show data whose fourth axis has three channels as colour; the indicator is on only for data the
   scan declares as colour, and it is off for other data
 - **Zoom**: scale the view from 1x to 4x
+- **Background**: Black or White, see [Background](#background).
 - **Value**: the value at the crosshair is listed in the [Layers box](#layers-box). For multi-frame data the time series
   of the crosshair voxel is the **Voxel** tab of the [Timecourse panel](#roi-timecourse); clicking the plot moves to that frame.
 - **Slider arrows**: every index slider (X, Y, Z, Frame and the extra-dimension sliders of 5-D data) has a left and a right arrow button.
@@ -286,15 +342,16 @@ The control boxes (Control, Orientation, ROI tool, Segment tool, Layers) are fra
 right of the views. Click a box title to fold or unfold it (Control, ROI tool and Layers start
 open; Orientation and Segment tool start folded), and click the narrow handle at the panel's left edge
 to fold the whole panel into a thin strip so the views take the full width. At the start the panel is as wide as its contents need, so no horizontal scroll bar shows when the window has room; the bar appears only when you drag the panel narrower (that width is remembered) or the window is small. The panel's width is yours to set: drag the vertical sash between the views and the panel (double-click it to reset the width to the default); the width is remembered in the viewer settings for the next start. A second, horizontal sash separates the scrolling tools area (top) from the Layers box (bottom); drag it to give Layers more or less height. When the boxes are taller
-than the window, the panel scrolls with the mouse wheel. Fold state lasts for the session only.
+than the window, the panel scrolls with the mouse wheel. Which boxes are folded is remembered for the next start (see [Last session and presets](#last-session-and-presets)).
 
-The **Control** box is the first box of the panel, above Orientation. It has three lines:
+The **Control** box is the first box of the panel, above Orientation. Its lines are:
 
 - **Crosshair**: the on/off toggle with colour, line style, width and Gap.
 - **Direction labels** (and **RGB** for RGB data).
 - **Zoom**, with its number at the right end.
+- **Background**: **Black** or **White**.
 
-The window opens at about 1350 px, and its minimum width is the side panel plus a minimum view width. The window never opens larger than the usable screen area
+At the first start the window opens at about 1350 px (later at its last size), and its minimum width is the side panel plus a minimum view width. The window never opens larger than the usable screen area
 (taskbar, menu bar and dock excluded) and is placed fully inside it; on a smaller screen the
 views shrink first, and the status bar at the bottom of the window stays visible. On Linux (X11) with a tall default font (for
 example DejaVu Sans 10) the panel uses a compact layout, so boxes are not cut and the slider arrows stay visible.
@@ -302,6 +359,14 @@ example DejaVu Sans 10) the panel uses a compact layout, so boxes are not cut an
 The status line under the views shows space, hook, zoom and slicepack (the same values as the Status panel).
 Tabs can be detached into their own window and re-attached from the right-click menu on
 the tab title. The icon at the right of the main status bar opens the [Log window](#log-window).
+
+## Background
+
+**Background: Black | White** in the Control box switches the slice views, the mosaic and the 3D view at once; PNG
+pictures and movies use the same background. On White, the area outside the data is white, the texts are dark, and a
+light crosshair colour is drawn dark. A grey image for which you did not pick a colour map is drawn with `gray_r`
+(dark on light) and turns back to `gray` on Black; a colour map you picked stays, also when it is `gray`. The choice is
+part of the [last session and of presets](#last-session-and-presets).
 
 ## ROI tool box
 
@@ -377,6 +442,50 @@ kind (image, label or rgb) and a **Value** column.
 The list follows layers added or removed in the GUI, through the
 [Python layers API](../dev/hooks.md) (provisional) and on a scan reload.
 
+## Colour maps
+
+The **Colormap** card in the **Layer** frame sets the maps of an image row: the shown scan or an image layer. It is
+open at first; the **Card** button beside the **Colormap** drop-down folds and opens it. Label, RGB and underlay rows
+have no card. While an underlay is shown, the card of the base row acts on the shown scan drawn over it.
+
+- **Positive**: the colour map, with its range in **Low** and **High**.
+- **Negative**: tick it to draw negative values with a second map. Values at or above the positive **Low** take the
+  positive map. Values at or below minus the negative **Low** take the negative map. Everything between is transparent.
+- The negative **Low** and **High** are magnitudes (0 or more): with Low 2 and High 8, the values -2 to -8 run through
+  the map. With **Negative** on, the positive **Low** is 0 or more too.
+- **Copy range + to -** and **- to +** copy one range to the other side.
+- The strip below shows the result; the checkered part is transparent.
+- **Colour bar on the main window**: shows a colour bar with ticks right of the views, for the selected layer (the
+  shown scan when no row is selected).
+
+Press Return or leave a field to apply a typed range. When you switch **Negative** on for the first time, both sides
+start with the same range, with Low above 0.
+
+With **Negative** off, one map covers Low to High. In an added image layer, values below zero are not drawn while Low
+is 0 or above. The shown scan keeps all its values.
+
+The 3D view draws both sides too. The built-in maps include `reds-w`, `blues-w`, `greens-w`, `grays-w`, `purples-w`
+and `hot-w`, which start at white, and `cool`, `spring`, `summer`, `autumn`, `winter`, `copper` and `bone`.
+
+### Colour map editor
+
+**Edit colour maps...** on the card opens the colour map editor. It saves a new map; it does not change a built-in one.
+
+1. **Start from**: the map to copy. **Name**: the name of your map (1 to 64 letters, digits, blanks or
+   `- _ . ( ) +`, not starting with a dot, not ending in `.pair`, and not the name of a built-in map).
+2. **Stops**: each stop has a position from 0 (Low) to 1 (High) and a colour (click the colour square to change it).
+   **+ Add stop**, **Remove** and **Reverse** edit the list; a map has 2 to 32 stops.
+3. **At Low**: **Map colour** (the colour of the map), **White** or **Transparent**.
+4. **Steps**: **Smooth**, or **Steps** with a number from 2 to 64 for that many equal bands of one colour each.
+5. **Save** saves the map under **Name**. **Save as pair...** saves two maps, `<name>-pos` (the map in the window) and
+   `<name>-neg` (made from the map you choose under **Negative side from**), for the two sides of a signed layer. A
+   built-in map chosen for the negative side takes the **At Low** and **Steps** of the window.
+
+The editor asks before it replaces a saved map. Saved maps are listed after the built-in maps in the **Colormap**
+drop-down and in the card; pick the map there to use it. They are kept in the BrkRaw config folder under
+`viewer/colormaps/`, one `<name>.json` file per map (a pair adds `<name>.pair.json`). Copy a file to use the map on
+another computer; the viewer reads the folder at start.
+
 ## Underlay
 
 An underlay shows another image as the background, for example an anatomical scan below a functional one.
@@ -410,6 +519,11 @@ instead of a Bruker dataset (an open dataset is closed first).
   scan by its subject RAS affine. Each image is read at the world position of the crosshair; nothing is resampled and the values do not change.
 - While a NIfTI is part of the view the **Space** choice is fixed to subject RAS (the radio buttons for raw and scanner are
   disabled, with a tooltip saying so); a scan shown at the time is reloaded in subject RAS.
+- A NIfTI file locks **Space** only. The session and presets then leave **Space** and **Flip** alone: a preset does
+  not change them, and closing the viewer keeps the values saved earlier.
+- When a NIfTI file is opened, the view settings stay as they are (background, layout, panels, crosshair, colour map,
+  negative map, opacity). The range starts at Auto for the new image; a range restored from the last session is applied
+  to the first image shown, when it overlaps the data. Layers and ROIs of the image shown before are not kept.
 - A label NIfTI with a `*_dseg.nii.gz` name takes its names and colours from the `dseg.tsv` beside it, otherwise from the viewer's label sidecar.
   A warning shows when an added image and the scan do not overlap in world space.
 - The status rows describe the NIfTI (dimensions, frames) instead of the scan.
@@ -427,6 +541,8 @@ Tabs at the top of the panel (real tabs; the ROI colour and the close mark are i
 
 - **Voxel**: the timecourse of the voxel under the crosshair.
 - **ROI1, ROI2, ...**: one tab per ROI, with the ROI colour in the tab and a close mark (**x**) in the same tab that deletes that ROI. Closing a tab falls back to the Voxel tab. With many ROIs, when the tabs do not fit, a button at the right end of the strip shows how many are hidden and opens a list of all of them; the mouse wheel over the strip steps through the tabs.
+- **Labels**: the mean timecourse of each label, see [Labels tab](#labels-tab). It stands after **Voxel** while there
+  is a label layer.
 - **+** (the last tab): adds the next ROI, the same as **+ Add ROI** in the ROI tool box.
 
 Drawing an ROI:
@@ -449,8 +565,22 @@ Drawing an ROI:
 **Export CSV** in the column writes the shown timecourse as CSV, and the capture button saves the plot as PNG. Clicking the plot moves to that frame.
 
 Limits: ROIs are squares drawn on one slice of one view (three slices with **±1 slice** on) and are never saved. Values that are not finite are left out of the mean.
-Python access is described under [Viewer hooks](../dev/hooks.md) (provisional). The Segment tool's label plots and the plot windows of
-extensions (`viewer_api`) stay separate windows.
+Python access is described under [Viewer hooks](../dev/hooks.md) (provisional). The plot windows of
+extensions (`viewer_api`) are separate windows.
+
+### Labels tab
+
+The **Labels** tab shows the label layer selected for painting; otherwise the one shown last, or the top label layer.
+**Plot** in the Segment tool box unfolds the panel and selects the tab.
+
+- Left: one row per label with a checkbox, its colour and its voxel count. Unticking hides it from the plot, the table
+  and the export; the labels on the image are not changed.
+- Middle: **Overlay** (all labels in one plot) or **Stack** (one plot per label), the y axis control and the plot with
+  a band of mean +/- 1 SEM.
+- Right: a table (label, n, mean, SD, tSNR) and **Export CSV** of the ticked labels.
+
+Data with a single volume show the table only. In a [preview](#preview-and-full-load) the tab shows
+**Full load needed**.
 
 ![The Timecourse panel under the views, showing the mean of ROI1 with its statistics and Export CSV beside the plot](img/roi-timecourse.png)
 
@@ -549,7 +679,8 @@ named `<stem>_itksnap.txt` (for `seg.nii.gz` it is `seg_itksnap.txt`), with the 
 and loads its names and colours onto the selected label layer; a file that cannot be read shows an error message and changes
 nothing. **Load table...** in the Layer frame of a label layer also reads FreeSurfer ColorLUT, BIDS `dseg.tsv`,
 3D Slicer `.ctbl` and the viewer's `.json` tables.
-The label index table holds more than one label per layer: each row has a value, a name and a colour, and **Plot** shows the mean timecourse of each label.
+The label index table holds more than one label per layer: each row has a value, a name and a colour, and **Plot** shows the mean timecourse of each label
+in the [Labels tab](#labels-tab).
 
 ## Log window
 
@@ -557,6 +688,23 @@ The icon at the right of the main status bar opens the Log window; pressing it a
 (there is one instance). It lists worker messages and the lines that extensions write with `viewer_api.log`, each as
 `HH:MM:SS [LEVEL] source: text`. Lines written while the window is closed are kept (up to 5000) and shown when it opens.
 Extension authors: see [Viewer API](../dev/viewer-api.md#log).
+
+## Debug log
+
+For a problem report, start the viewer with the debug log on:
+
+```bash
+brkraw viewer --debug
+```
+
+or set `BRKRAW_VIEWER_DEBUG=1` before the viewer starts (also for an installed app). The log is off by default. It is
+printed to the terminal and written to `viewer/logs/viewer-debug.log` in the BrkRaw config folder (`~/.brkraw`, or
+`BRKRAW_CONFIG_HOME`); the file is rotated at 2 MB and two older files are kept.
+
+The log holds versions, screen size, layout changes, renders and load times, with scan and reco numbers. It holds no
+image data and no subject or study names, and an error is written by its type without its message. File paths are
+written as `<path>`, except Python source files of the installed libraries and the log file's own path in the first
+line. Read the file before you attach it to a report.
 
 ## Registry
 

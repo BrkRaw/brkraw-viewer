@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import _tkinter
+import time
+
 from brkraw_viewer.ui.tabs.viewer.playback import FramePlayer
 from test_frame_playback import FakeAfter, make_player, store  # noqa: F401
 from test_paint_tool_gui import SHAPE, gui  # noqa: F401
@@ -114,18 +117,29 @@ def test_stop_goes_back_to_the_start_frame(store, gui):
     assert gui.pump(lambda: gui.ctrl.state.viewer.frame_index == 1, 2.0)
 
 
+def _wait(gui, cond, limit=10.0) -> bool:
+    """One event at a time: ``update()`` does not return during playback when callbacks are slow."""
+    end = time.monotonic() + limit
+    while not cond():
+        if time.monotonic() > end:
+            return False
+        if not gui.root.tk.dooneevent(_tkinter.DONT_WAIT):
+            time.sleep(0.002)
+    return True
+
+
 def test_stop_moves_the_vertical_line_of_the_timecourse_plot_back(store, gui):
     right = gui.right
     gui.ctrl.on_viewer_timecourse_open()  # the Timecourse panel, Voxel tab
     panel = right.timecourse
-    assert gui.pump(lambda: not panel.folded and panel.current == "voxel", 2.0)
+    assert _wait(gui, lambda: not panel.folded and panel.current == "voxel")
     right._goto_axis("frame", 1)
-    assert gui.pump(lambda: panel.voxel._vline == 1.0, 2.0)
+    assert _wait(gui, lambda: panel.voxel._vline == 1.0)
     right.play_button.invoke()
     right._player._tick()
-    assert gui.pump(lambda: panel.voxel._vline == 2.0 and panel.plot._vline_x == 2.0, 2.0)
+    assert _wait(gui, lambda: panel.voxel._vline == 2.0 and panel.plot._vline_x == 2.0)
     right.stop_button.invoke()
-    assert gui.pump(lambda: panel.voxel._vline == 1.0 and panel.plot._vline_x == 1.0, 2.0)
+    assert _wait(gui, lambda: panel.voxel._vline == 1.0 and panel.plot._vline_x == 1.0)
 
 
 def test_stop_goes_back_to_the_start_slice(store, gui):

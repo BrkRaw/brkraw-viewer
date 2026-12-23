@@ -168,6 +168,26 @@ jobs:
           fetch("brkraw", os.environ["BRKRAW"])
           if os.environ["EVENT"] != "push":
               fetch("brkraw_viewer", os.environ["VIEWER"])
+      - name: Build accelerator wheel from source
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: src/accel
+          target: ${{ matrix.target }}
+          args: --release --out ../../tools/macos-installer/wheels
+      - name: Check accelerator wheel
+        shell: python
+        env:
+          EVENT: ${{ github.event_name }}
+          VIEWER: ${{ steps.ver.outputs.viewer }}
+        run: |
+          import os
+          from pathlib import Path
+          wheels = sorted(p.name for p in Path("tools/macos-installer/wheels").glob("brkraw_viewer_accel-*.whl"))
+          assert len(wheels) == 1, "expected one accelerator wheel, found %s" % wheels
+          # A push builds both from the branch, where the versions meet only at release preparation.
+          if os.environ["EVENT"] != "push":
+              want = "brkraw_viewer_accel-%s-" % os.environ["VIEWER"]
+              assert wheels[0].startswith(want), "%s does not match viewer %s" % (wheels[0], os.environ["VIEWER"])
       - name: Build app and dmg
         working-directory: tools/macos-installer
         run: |
@@ -183,6 +203,8 @@ jobs:
 
   smoke:
     needs: build
+    # Each arch is checked on its own; a leg without a dmg fails at the download.
+    if: ${{ !cancelled() && github.repository == 'BrkRaw/brkraw-viewer' }}
     strategy:
       fail-fast: false
       matrix:
@@ -227,11 +249,18 @@ jobs:
           PY="$SUPPORT/tools/brkraw/bin/python"
           [ -x "$PY" ] || fail "tool environment python missing: $PY"
           "$PY" "$APP/Contents/Resources/launch-viewer.py" --check || fail "launch-viewer.py --check failed"
+          "$PY" tools/check_accel_engine.py || fail "3D engine of the installed viewer is not the accelerator"
           codesign --verify --deep --strict "$APP" || fail "codesign --verify failed"
           id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
           [ "$id" = "org.brkraw.viewer" ] || fail "unexpected CFBundleIdentifier: $id"
           bash "$APP/Contents/Resources/uninstall.sh"
           [ ! -e "$SUPPORT" ] || fail "$SUPPORT still exists after uninstall.sh"
+      # Only a dmg that passed the checks above is attached to the release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrkRaw-checked-${{ matrix.arch }}
+          path: dist/BrkRaw-*-macos-${{ matrix.arch }}.dmg
+          if-no-files-found: error
 
   release:
     needs: [build, smoke]
@@ -240,7 +269,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: BrkRaw-macOS-*
+          pattern: BrkRaw-checked-*
           path: dist
           merge-multiple: true
       - name: Attach installer to the GitHub Release

@@ -40,7 +40,7 @@ def _from_thread(fn):
 
 
 def test_version_and_event_names():
-    assert API_VERSION == "1.1"
+    assert API_VERSION == "1.2"
     assert {"roi_selected", "load_changed", "layout_changed"} <= set(EVENT_NAMES)
 
 

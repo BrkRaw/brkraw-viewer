@@ -163,6 +163,22 @@ def test_t2_many_tabs_stay_reachable_and_the_window_does_not_grow(tk_root):
     assert seen >= {"voxel"} | {f"R{n}" for n in range(1, 21)}
 
 
+def test_t2_voxel_and_labels_stay_in_the_row_among_many_tabs(tk_root):
+    panel = _panel(tk_root, width=420)
+    panel.add_labels(lambda parent, is_shown: ttk.Frame(parent))
+    for n in range(1, 21):
+        panel.add_roi(f"R{n}", label=f"ROI{n}", colour="#ff0000")
+    for chosen in ("R10", "voxel", "R20", "labels"):
+        panel.select(chosen, notify=False)
+        tk_root.update()
+        tk_root.update()
+        assert panel.tab_box("voxel") is not None and panel.tab_box("labels") is not None
+        assert panel.tab_box(chosen) is not None and panel.tab_box(chosen)[1] < panel.tabs.winfo_width()
+        states = [str(panel.tabs.tab(panel._tabs[k]["frame"], "state")) for k in panel.roi_keys()]
+        assert panel.hidden_tabs() == states.count("hidden") > 0
+    assert tk_root.winfo_width() <= 430
+
+
 def test_t2_the_caption_is_not_shown_twice(tk_root):
     panel = _panel(tk_root)
     page = panel.add_roi("R1", label="ROI1", colour="#ff0000")

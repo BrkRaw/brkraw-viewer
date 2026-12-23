@@ -4,6 +4,7 @@ import logging
 import multiprocessing
 from typing import Optional, Callable
 import queue
+import time
 
 from ..workers.convert_worker import run_worker
 from ..workers.protocol import (
@@ -21,6 +22,8 @@ from ..workers.protocol import (
     ReleaseSharedRequest,
     ReloadDatasetRequest,
 )
+
+from brkraw_viewer.utils import debug_log
 
 logger = logging.getLogger("brkraw.manager")
 
@@ -83,12 +86,38 @@ class WorkerManager:
         self._running = False
         logger.info("Worker stopped.")
 
+    def _log_request(self, request: object) -> None:
+        """Debug log: one line when a load starts. Numbers and the hook name only, never a path."""
+        job = getattr(request, "job_id", None)
+        if job is not None:
+            self.__dict__.setdefault("_debug_began", {})[job] = time.perf_counter()
+        debug_log.event(
+            "worker", "start %s job=%s scan=%s reco=%s frame_start=%s frames=%s hook=%s",
+            type(request).__name__, job, getattr(request, "scan_id", None), getattr(request, "reco_id", None),
+            getattr(request, "frame_start", None), getattr(request, "frame_count", None),
+            getattr(request, "hook_name", None),
+        )
+
+    def _log_result(self, result: object) -> None:
+        """Debug log: one line when a load ends, with the time since it was sent."""
+        if isinstance(result, FullLoadProgress):
+            return
+        job = getattr(result, "job_id", None)
+        began = self.__dict__.get("_debug_began", {}).pop(job, None)
+        debug_log.event(
+            "worker", "end %s job=%s ms=%.1f error=%s", type(result).__name__, job,
+            -1.0 if began is None else (time.perf_counter() - began) * 1000.0,
+            "yes" if getattr(result, "error", None) else "no",
+        )
+
     def submit(self, request: ConvertRequest | LoadVolumeRequest | TimecourseRequest | RegistryRequest | ReleaseSharedRequest | ReloadDatasetRequest | FullLoadRequest) -> None:
         if not self._running:
             self.start()
         if isinstance(request, FullLoadRequest):
             self._cancel_event.clear()  # a Cancel pressed for an earlier load must not stop this one
             self._full_job_id = request.job_id
+        if debug_log.on():
+            self._log_request(request)
         self._input_queue.put(request)
 
     def cancel_full_load(self) -> None:
@@ -131,6 +160,8 @@ class WorkerManager:
             self._handle_result(result)
 
     def _handle_result(self, result: object) -> None:
+        if debug_log.on():
+            self._log_result(result)
         if isinstance(result, ConvertResult):
             if self._on_convert_result:
                 self._on_convert_result(result)

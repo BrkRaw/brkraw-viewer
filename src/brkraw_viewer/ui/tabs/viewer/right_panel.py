@@ -6,11 +6,15 @@ from typing import Optional
 
 from brkraw_viewer.core import movie as mv
 from brkraw_viewer.core import render3d as r3d
+from brkraw_viewer.ui.components.colour_bar import ColourBar
 from brkraw_viewer.ui import icons
+from brkraw_viewer.utils import debug_log
 from brkraw_viewer.core.roi import RoiDrag, plane_axis
+from brkraw_viewer.ui.components.refit import Refit
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
 from brkraw_viewer.ui.tabs.viewer.layout import compact
+from brkraw_viewer.core.background import normalize_background
 from brkraw_viewer.ui.tabs.viewer.movie_dialog import MovieExportDialog
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, make_icon
 from brkraw_viewer.ui.tabs.viewer.playback import DEFAULT_FPS, FramePlayer, clamp_fps
@@ -23,18 +27,21 @@ from brkraw_viewer.ui.tabs.viewer.viewport_layout import ViewportLayout, cell_ma
 
 FRAME_SLIDER_FULL = 160
 FRAME_SLIDER_MIN = 70
+AXIS_SLIDER_MIN = 70  # narrower than this side by side: the Y, Z and X boxes take two lines
 LOAD_BOX_PAD = 8
 LOAD_LINE_GAP = 10
-# The load box layout is at rest when no placement ran for this long and the event loop is then idle.
-LOAD_REST_MS = 100
 NEEDS_FULL_LOAD = "needs Full load"  # tooltip of a control that is off in preview
 
 
 class ViewerRightPanel(ttk.Frame):
+    TC_OPEN_HEIGHT = 330
+
     def __init__(self, parent: tk.Misc, *, callbacks, tool_box: Optional[RoiToolBox] = None) -> None:
         super().__init__(parent)
         self._callbacks = callbacks
-        self._resize_job: Optional[str] = None
+        # the one refit step of the views, the mosaic, the axis boxes and the load box
+        self._refit = Refit(self, self._draw_views, layout=self._lay_out, name="viewer-host")
+        self._refit_forced = False  # asked for without a size change (layout, fold)
         self._stepped: dict = {}  # axis -> the index playback or an export set (an echo of it is not a manual edit)
         self._arrows: list = []  # (scale, var, left, right) of every slider row
         self._row_parts: dict = {}  # scale -> (entry, tooltips) of a slider row below the viewports
@@ -58,6 +65,11 @@ class ViewerRightPanel(ttk.Frame):
         axis_bar.columnconfigure(4, weight=0)  # layout toggles
         self._axis_boxes: dict = {}
         self._axis_labels: dict = {}
+        # second line of a narrow bar: Z and X side by side (made before the boxes, so they are drawn above it)
+        self._axis_pair = ttk.Frame(axis_bar)
+        self._axis_pair.columnconfigure(0, weight=1, uniform="pair")
+        self._axis_pair.columnconfigure(1, weight=1, uniform="pair")
+        self._axis_place: Optional[tuple] = None  # (shown axes, single, narrow) of the present grid
 
         def _axis_box(parent: tk.Misc, axis: str, var: tk.IntVar, on_change, column: int):
             pad_x = (0, 4 if self._dense else 6) if column < 2 else (0, 0)
@@ -144,6 +156,9 @@ class ViewerRightPanel(ttk.Frame):
         # viewports on top, the collapsible Timecourse panel under them, in a resizable vertical split
         self._split = ttk.PanedWindow(self, orient=tk.VERTICAL)
         self._split.grid(row=1, column=0, sticky="nsew")
+        self.colour_bar = ColourBar(self)  # of the selected layer; hidden until switched on
+        self.colour_bar.grid(row=1, column=1, sticky="ns", padx=(4, 0))
+        self.colour_bar.grid_remove()
         viewer_host = ttk.Frame(self._split)
         self._split.add(viewer_host, weight=1)
         viewer_host.bind("<Configure>", self._on_resize)
@@ -155,7 +170,9 @@ class ViewerRightPanel(ttk.Frame):
             on_click=self._tc_cb("on_viewer_timecourse_click"),
         )
         self._split.add(self.timecourse, weight=0)
-        self._tc_open_height = 330  # the handle and the tab strip take a little more than the old header
+        self._tc_open_height = self.TC_OPEN_HEIGHT  # the handle and the tab strip take a little more than the old header
+        self._tc_pending: Optional[dict] = None  # a restored state that waits for the split to have a size
+        self._tc_job: Optional[str] = None
         self.timecourse.on_fold = self._on_timecourse_fold
 
         self._xz = ViewportCanvas(viewer_host)
@@ -169,7 +186,9 @@ class ViewerRightPanel(ttk.Frame):
         )
         self.pane3d: View3DPane = self._layout.pane3d  # type: ignore[assignment]
         self._layout.make_toggles(axis_bar).grid(row=0, column=4, sticky="e", padx=(6, 6))
+        axis_bar.bind("<Configure>", lambda _e: self._refit.mark(), add="+")
         self._mosaic = MosaicView(viewer_host, on_click=self._on_mosaic_click, on_capture=self._on_mosaic_capture)
+        self._mosaic.refit = self._refit
         self._mosaic_controls = MosaicControls(axis_bar, on_change=self._on_mosaic_change)
         self._mosaic_controls.grid(row=0, column=0, columnspan=3, sticky="w", padx=(4, 0), pady=4)
         self._mosaic_controls.grid_remove()
@@ -179,6 +198,10 @@ class ViewerRightPanel(ttk.Frame):
         self._last_brush: Optional[tuple] = None  # (view, event) of the last pointer move
         self._mosaic.set_tile_binder(self._bind_tile)
         self._last_set_views: Optional[dict] = None
+        self._background = "black"
+        getter = getattr(callbacks, "viewer_background", None)
+        if callable(getter):
+            self.set_background(getter())
         self._on_layout_change(resize=False)
         self._xz.set_click_callback(lambda r, c: self._on_view_click("xz", r, c))
         self._xy.set_click_callback(lambda r, c: self._on_view_click("xy", r, c))
@@ -191,13 +214,14 @@ class ViewerRightPanel(ttk.Frame):
         self._xy.set_zoom_callback(lambda delta, rc: self._on_view_zoom("xy", delta, rc))
         self._zy.set_zoom_callback(lambda delta, rc: self._on_view_zoom("zy", delta, rc))
         for vp in (self._xz, self._xy, self._zy):
-            vp.set_stale_scale_hook(lambda: self._on_resize())  # a view drawn at another size than scaled for
+            vp.refit = self._refit
         self._xz.set_capture_callback(lambda: self._on_view_capture("xz", self._xz))
         self._xy.set_capture_callback(lambda: self._on_view_capture("xy", self._xy))
         self._zy.set_capture_callback(lambda: self._on_view_capture("zy", self._zy))
 
         self._views = {"xz": self._xz, "xy": self._xy, "zy": self._zy}
         for plane, vp in self._views.items():
+            vp.debug_name = plane
             vp.bind_canvas("<ButtonPress-1>", lambda e, p=plane: self._on_tool_press(p, e, 1))
             vp.bind_canvas("<B1-Motion>", lambda e, p=plane: self._on_tool_move(p, e, 1))
             vp.bind_canvas("<ButtonRelease-1>", lambda e, p=plane: self._on_tool_release(p, e, 1))
@@ -219,8 +243,12 @@ class ViewerRightPanel(ttk.Frame):
             vp.bind_canvas("<Leave>", lambda _e, p=plane: self._views[p].clear_brush_preview())
             vp.bind_canvas("<Enter>", lambda _e, p=plane: self._focus_canvas(p))
 
-        bottom_bar = ttk.Frame(self)
-        bottom_bar.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        # The bar is placed in a room whose requested width does not count the load box, so the width the box is
+        # placed by cannot change with that place.
+        self._bar_room = ttk.Frame(self)
+        self._bar_room.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        bottom_bar = ttk.Frame(self._bar_room)
+        bottom_bar.place(x=0, y=0, relwidth=1.0)
         bottom_bar.columnconfigure(0, weight=0)
         bottom_bar.columnconfigure(1, weight=1)
         bottom_bar.columnconfigure(2, weight=0)
@@ -286,12 +314,8 @@ class ViewerRightPanel(ttk.Frame):
         self._frame_inner = frame_inner
         self._extra_frame_ref = extra_frame
         self._slicepack_ref = slicepack_box
-        self._place_job = None
-        self._wrap_ref = None
-        self._returns = []
-        self._rest_job = None
-        bottom_bar.bind("<Configure>", lambda _e: self._schedule_place_load_box(), add="+")
-        frame_inner.bind("<Configure>", lambda _e: self._schedule_place_load_box(), add="+")
+        for widget in (bottom_bar, frame_inner, extra_frame, slicepack_box, load_box, self._bar_room):
+            widget.bind("<Configure>", lambda _e: self._refit.mark(), add="+")
         self._win_drag: Optional[dict] = None  # the canvas window drag (the Window bar is gone, spec G)
 
         self._slicepack_box = slicepack_box
@@ -310,6 +334,14 @@ class ViewerRightPanel(ttk.Frame):
     def set_window(self, vmin: float, vmax: float, lo: float, hi: float, *, auto: bool = True) -> None:
         """Kept for the controller's push; the range now lives in the Layer box (spec G removed the Window bar)."""
         return None
+
+    def set_colorbar(self, spec: Optional[dict]) -> None:
+        """Show the colour bar right of the views for a ``core.colorbar`` spec; None hides it."""
+        self.colour_bar.set_spec(spec)
+        if spec is None:
+            self.colour_bar.grid_remove()
+        else:
+            self.colour_bar.grid()
 
     def _on_window_auto(self) -> None:
         handler = getattr(self._callbacks, "on_viewer_window_reset", None)
@@ -669,6 +701,7 @@ class ViewerRightPanel(ttk.Frame):
         btn.tooltip.text = tip  # type: ignore[attr-defined]
 
     def _on_play_state(self, playing: bool) -> None:
+        debug_log.event("playback", "%s axis=%s", "play" if playing else "pause", self.play_axis())
         self._set_play_icon(playing)
         pane = self.pane3d
         try:
@@ -751,6 +784,7 @@ class ViewerRightPanel(ttk.Frame):
         if fmt is None:
             fmt = "gif" if target.lower().endswith(".gif") else "apng"
         fmt = mv.normalize_format(fmt)
+        self._player.pause()  # ticks due all the time would keep dlg.update() below from returning
         dlg = MovieExportDialog(
             self.winfo_toplevel(), source=_MovieSource(self), views=views, default_view=view,
             fps=int(fps) if fps is not None else self._current_fps(), default_axis=axis,
@@ -830,7 +864,7 @@ class ViewerRightPanel(ttk.Frame):
         show = bool((self._last_set_views or {}).get("show_crosshair", False))
         sel = self._mosaic_selected()  # the crosshair is on the selected slice's tile only
         return mv.mosaic_rgb([tile_h(t, crosshair=show and sel is not None and int(t["index"]) == sel)
-                              for t in tiles], columns)
+                              for t in tiles], columns, fill=255 if self._background == "white" else 0)
 
     def _movie_3d(self):
         pane = self.pane3d
@@ -844,8 +878,7 @@ class ViewerRightPanel(ttk.Frame):
             rgba = r3d.render(scene, camera, size, "full")
             if rgba is None:
                 raise ValueError("3D render was cancelled")
-            a = rgba[..., 3:4].astype("float32") / 255.0
-            return (rgba[..., :3].astype("float32") * a + 0.5).astype("uint8")
+            return rgba[..., :3].copy()  # already composited over the background (A is coverage only)
 
         render.size = size  # type: ignore[attr-defined]
         return render
@@ -946,7 +979,6 @@ class ViewerRightPanel(ttk.Frame):
         last = getattr(self, "_last_extra", None)
         if last and last[0]:
             self.set_extra_dims(*last)  # the sliders take the axis names brkraw resolved
-        self._update_bottom_visibility()
 
     def _on_extra_dim(self, index: int, value: str) -> None:
         if self._suspend_callbacks:
@@ -1236,16 +1268,7 @@ class ViewerRightPanel(ttk.Frame):
             self._mosaic_controls.grid()
         else:
             self._mosaic_controls.grid_remove()
-        for axis, box in self._axis_boxes.items():
-            if axis in shown:
-                box.grid()
-            else:
-                box.grid_remove()
         single = self._layout.layout == "single"
-        if self._dense:  # large fonts: a third of the row is too narrow for the one slider of the single layout
-            for column, axis in enumerate(("y", "z", "x")):
-                if axis in shown:
-                    self._axis_boxes[axis].grid_configure(column=0 if single else column, columnspan=3 if single else 1)
         if single:
             self._picker.grid()
         else:
@@ -1255,11 +1278,63 @@ class ViewerRightPanel(ttk.Frame):
             on = key == picked
             btn.configure(background="#3478f6" if on else self._normal_bg,
                           foreground="#ffffff" if on else self._normal_fg)
+        self._place_axis_boxes()  # after the picker: its width counts
+        if resize:
+            self._on_resize()  # first: what is drawn below waits for the new sizes
         if in_mosaic:
             self._refresh_mosaic()
         if resize:
             self._fit_to_pane()
-            self._on_resize()
+
+    def _axis_bar_narrow(self) -> bool:
+        """True when the three boxes side by side would leave a slider under ``AXIS_SLIDER_MIN`` pixels."""
+        bar = self._axis_boxes["x"].master
+        width = int(bar.winfo_width())
+        if width <= 1:  # not mapped yet
+            return False
+        need = 0
+        for column, axis in enumerate(("y", "z", "x")):
+            scale = {"x": self._x_scale, "y": self._y_scale, "z": self._z_scale}[axis]
+            over = int(self._axis_boxes[axis].winfo_reqwidth()) - int(scale.winfo_reqwidth())
+            pad = (4 if self._dense else 6) if column < 2 else 0
+            need = max(need, over + AXIS_SLIDER_MIN + pad)
+        toggles = self._layout.toggles
+        taken = 0 if toggles is None else int(toggles.winfo_reqwidth()) + 12  # its padx
+        return 3 * need > width - taken - 4  # 4: the frame's border
+
+    def _place_axis_boxes(self) -> None:
+        """Grid the slice sliders the layout shows.
+
+        Single: the one box takes the row. Else side by side, or (a narrow bar) Y on the first line and Z and X
+        on a second one, so every slider stays usable.
+        """
+        layout = self._layout.layout
+        shown = () if layout == "mosaic" else tuple(visible_axes(layout, self._layout.single))
+        single = layout == "single"
+        narrow = bool(shown) and not single and self._axis_bar_narrow()
+        state = (shown, single, narrow)
+        if state == self._axis_place:
+            return
+        self._axis_place = state
+        for box in self._axis_boxes.values():
+            box.grid_forget()
+        self._axis_pair.grid_forget()
+        gap = 4 if self._dense else 6
+        bar = self._axis_boxes["x"].master
+        for column, axis in enumerate(("y", "z", "x")):
+            if axis not in shown:
+                continue
+            options = {"in_": bar, "row": 0, "column": column, "columnspan": 1, "sticky": "new",
+                       "padx": (0, gap if column < 2 else 0)}
+            if single:
+                options.update(column=0, columnspan=3)
+            elif narrow and axis == "y":
+                options.update(columnspan=3)
+            elif narrow:
+                options.update(in_=self._axis_pair, column=column - 1, padx=(0, gap) if axis == "z" else (0, 0))
+            self._axis_boxes[axis].grid(**options)
+        if narrow:
+            self._axis_pair.grid(row=1, column=0, columnspan=5, sticky="ew")
 
     def _fit_to_pane(self) -> None:
         """A switched layout or picked view starts at 1x: the image fits the width or the height of its pane."""
@@ -1462,122 +1537,44 @@ class ViewerRightPanel(ttk.Frame):
             total += self._leaf_need(slave) + self._pack_pad_x(slave)
         return total
 
-    def _schedule_place_load_box(self) -> None:
-        """Many events in a row lead to one placement (one idle job)."""
-        if self._place_job is None:
-            self._place_job = self.after_idle(self._run_place_load_box)
-
-    def _run_place_load_box(self) -> None:
-        self._place_job = None
-        self._place_load_box()
-
-    def _cancel_job(self, name: str) -> None:
-        job = getattr(self, name, None)
-        if job is not None:
-            setattr(self, name, None)
-            try:
-                self.after_cancel(job)
-            except tk.TclError:
-                pass
-
-    def _watch_for_rest(self) -> None:
-        """(Re)start the wait for rest after a placement; only needed while returns are being counted."""
-        self._cancel_job("_rest_job")
-        if self._returns:
-            self._rest_job = self.after(LOAD_REST_MS, self._check_rest_when_idle)
-
-    def _check_rest_when_idle(self) -> None:
-        # Idle callbacks run after the queued events and after the geometry work queued before them.
-        self._rest_job = self.after_idle(self._on_rest)
-
-    def _on_rest(self) -> None:
-        self._rest_job = None
-        if self._place_job is None:  # nothing ran and nothing waits: the next return is a new action
-            self._returns = []
-
-    def destroy(self) -> None:
-        self._cancel_job("_place_job")
-        self._cancel_job("_rest_job")
-        super().destroy()
-
     def _place_load_box(self) -> None:
         """Left of the Frame label when the line has room, else on its own line; nothing when it is empty.
 
-        Only numbers that do not depend on where the box is now are used (bar width, requested widths of the
-        parts). A third return onto the Frame line with the same numbers, with no rest of the layout in between,
-        holds it on its own line, however long the placements take.
+        Only numbers that do not depend on where the box is are used (the room's width, requested widths of
+        the parts).
         """
-        box = self._load_box
-        if not self._load_box_has_content():
-            box.pack_forget()
-            box.grid_forget()
-            self._load_wrapped = False
-            self._wrap_ref = None
-            self._returns = []
-            self._cancel_job("_rest_job")
-            if int(self._frame_scale.cget("length")) != FRAME_SLIDER_FULL:
-                self._frame_scale.configure(length=FRAME_SLIDER_FULL)
-            return
-        bar = self._bottom_bar
-        width = int(bar.winfo_width())
-        inside = box.winfo_manager() == "pack"
-        scale = self._frame_scale
-        current = int(scale.cget("length"))
-        box_need = self._leaf_need(box) + (LOAD_BOX_PAD // 2 if self._dense else LOAD_BOX_PAD)
+        box, bar, scale = self._load_box, self._bottom_bar, self._frame_scale
         inner = self._frame_line_need()
         extra = self._leaf_need(self._extra_frame_ref) if self._extra_frame_ref.winfo_manager() else 0
         pack = self._leaf_need(self._slicepack_ref) if self._slicepack_ref.winfo_manager() else 0
         shown = bool(self._extra_frame_ref.winfo_manager() or self._slicepack_ref.winfo_manager())
-        gap = LOAD_LINE_GAP if shown else 0
-        signature = (inner, extra, pack, gap, box_need)
-        try:
-            top = int(self.winfo_toplevel().winfo_width())
-        except tk.TclError:
-            top = 0
-        hold = self._wrap_ref
-        if hold is not None and (hold[0] != signature or hold[2] != top):
-            hold = self._wrap_ref = None
-        missing = (inner + extra + pack + gap + box_need) - width if width > 1 else 0
-        length = FRAME_SLIDER_FULL
-        wrap = False
-        if missing > 0:
-            if FRAME_SLIDER_FULL - missing >= FRAME_SLIDER_MIN:
-                length = FRAME_SLIDER_FULL - missing
-            else:
-                wrap = True
-        if hold is not None and not wrap:
-            if width <= hold[1]:
-                wrap = True  # the bar is not wider than where the hold began: stay on its own line
-            else:
-                self._wrap_ref = None
-                self._returns = []
-        if wrap:
-            length = FRAME_SLIDER_FULL
-        elif not inside and self._load_wrapped:
-            recent = [r for r in self._returns if r[1] == signature and r[2] == top]
-            if len(recent) >= 2:
-                # third return with the same numbers and no rest in between: the bar follows the box, so hold
-                self._wrap_ref = (signature, max([width] + [r[0] for r in recent]), top)
-                self._returns = []
-                wrap = True
-                length = FRAME_SLIDER_FULL
-            else:
-                recent.append((width, signature, top))
-                self._returns = recent
-        if length != current:
+        need = inner + extra + pack + (LOAD_LINE_GAP if shown else 0)
+        notice = int(self._load_notice.winfo_reqwidth()) if str(self._load_notice.cget("text")) else 0
+        self._bar_room.configure(width=max(need, notice))
+        width = int(self._bar_room.winfo_width())
+        content = self._load_box_has_content()
+        length, wrap = FRAME_SLIDER_FULL, False
+        if content and width > 1:
+            missing = need + self._leaf_need(box) + (LOAD_BOX_PAD // 2 if self._dense else LOAD_BOX_PAD) - width
+            if missing > 0:
+                if FRAME_SLIDER_FULL - missing >= FRAME_SLIDER_MIN:
+                    length = FRAME_SLIDER_FULL - missing
+                else:
+                    wrap = True
+        if int(scale.cget("length")) != length:
             scale.configure(length=length)
-        if wrap:
+        self._load_wrapped = wrap
+        if not content:
+            box.pack_forget()
+            box.grid_forget()
+        elif wrap:
             if box.winfo_manager() != "grid":
                 box.pack_forget()
                 box.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0), in_=bar)
-            self._load_wrapped = True
-        else:
-            if not inside:
-                box.grid_forget()
-                ref = self._frame_row if self._frame_row.winfo_manager() == "pack" else self._play_box
-                box.pack(side=tk.LEFT, padx=(0, 4 if self._dense else 8), before=ref)
-            self._load_wrapped = False
-        self._watch_for_rest()
+        elif box.winfo_manager() != "pack":
+            box.grid_forget()
+            ref = self._frame_row if self._frame_row.winfo_manager() == "pack" else self._play_box
+            box.pack(side=tk.LEFT, padx=(0, 4 if self._dense else 8), before=ref)
 
     def set_load_state(self, state: dict) -> None:
         """``mode`` none / preview / loading; ``frames`` N; ``percent`` of a running Full load; ``notice``."""
@@ -1612,7 +1609,6 @@ class ViewerRightPanel(ttk.Frame):
         self._load_mode = mode
         self._sync_load_gate()
         self._place_load_box()
-        self._schedule_place_load_box()
 
     def set_ranges(self, *, x: int, y: int, z: int, frames: int, slicepacks: int) -> None:
         self._x_scale.configure(to=max(x - 1, 0))
@@ -1634,7 +1630,6 @@ class ViewerRightPanel(ttk.Frame):
         else:
             self._slicepack_box.grid()
         self._place_load_box()
-        self._update_bottom_visibility()
 
     def set_extra_dims(self, sizes: list[int], indices: list[int], names: Optional[tuple] = None) -> None:
         if names is not None:
@@ -1647,7 +1642,6 @@ class ViewerRightPanel(ttk.Frame):
             self._extra_dim_scales = []
             self._extra_frame.grid_remove()
             self._place_load_box()
-            self._update_bottom_visibility()
             return
         labels = tuple(self._extra_label(i) for i in range(len(sizes)))
         if len(self._extra_dim_scales) != len(sizes) or labels != getattr(self, "_extra_labels", ()):
@@ -1675,15 +1669,11 @@ class ViewerRightPanel(ttk.Frame):
         self._extra_frame.grid()
         self._place_load_box()
         self._sync_load_gate()
-        self._update_bottom_visibility()
 
     def _extra_label(self, index: int) -> str:
         """Slider label of group ``index + 1``: brkraw's axis name (``Echo``), else ``Dim 5``."""
         name = self._extra_names[index] if index < len(self._extra_names) else ""
         return str(name).strip().replace("_", " ").capitalize() if str(name).strip() else f"Dim {index + 5}"
-
-    def _update_bottom_visibility(self) -> None:
-        self._bottom_bar.grid()  # always: the playback controls step slices of 3D data too
 
     def set_indices(self, *, x: int, y: int, z: int, frame: int, slicepack: int) -> None:
         self._suspend_callbacks = True
@@ -1695,6 +1685,19 @@ class ViewerRightPanel(ttk.Frame):
             self._slicepack_var.set(int(slicepack))
         finally:
             self._suspend_callbacks = False
+
+    def set_background(self, name: str) -> None:
+        """Black or white behind the slice views, the mosaic and the 3D pane (drawn by the next render)."""
+        name = normalize_background(name)
+        if name == self._background:
+            return
+        self._background = name
+        white = name == "white"
+        for vp in (self._xz, self._xy, self._zy):
+            vp.set_white_background(white)
+        self._mosaic.set_white_background(white)
+        self.pane3d.set_white_background(white)
+        self.colour_bar.set_background(name)
 
     def set_crosshair_style(self, style: Optional[dict]) -> None:
         for vp in (self._xz, self._xy, self._zy):
@@ -1749,13 +1752,7 @@ class ViewerRightPanel(ttk.Frame):
             if lock_scale
             else None
         )
-        # The canvas sizes that scale belongs to (shown views only): a view later drawn at another size
-        # asks for a refit, however late Tk applies the geometry.
-        shown = cell_map(self._layout.layout, self._layout.single) if lock_scale else {}
-        sizes = {
-            plane: vp.get_canvas_size() if axis in shown else None
-            for plane, axis, vp in (("xz", "y", self._xz), ("xy", "z", self._xy), ("zy", "x", self._zy))
-        }
+        debug_log.event("shared-scale", "mm_per_px=%s", lock_mm_per_px)
         if "xz" in views:
             self._xz.set_view(
                 base=views["xz"],
@@ -1770,7 +1767,6 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("xz"),
-                scale_size=sizes["xz"],
             )
         if "xy" in views:
             self._xy.set_view(
@@ -1786,7 +1782,6 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("xy"),
-                scale_size=sizes["xy"],
             )
         if "zy" in views:
             self._zy.set_view(
@@ -1802,7 +1797,6 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("zy"),
-                scale_size=sizes["zy"],
             )
         self._last_zoom_source = None
         self._refresh_mosaic()
@@ -1879,6 +1873,43 @@ class ViewerRightPanel(ttk.Frame):
 
         return call
 
+    def timecourse_look(self) -> dict:
+        """Fold state and open height of the Timecourse panel."""
+        if self._tc_pending is not None:
+            return dict(self._tc_pending)
+        height = self._tc_open_height
+        total = int(self._split.winfo_height())
+        if not self.timecourse.folded and total > 1:
+            height = total - int(self._split.sashpos(0))
+        return {"folded": bool(self.timecourse.folded), "height": int(height)}
+
+    def apply_timecourse_look(self, look: dict) -> None:
+        """Restore the fold state and height, as soon as the split has a size."""
+        self._tc_pending = {**self.timecourse_look(), **look}
+        if self._tc_job is not None:
+            self.after_cancel(self._tc_job)
+            self._tc_job = None
+        self._place_timecourse(50)
+
+    def _place_timecourse(self, tries: int) -> None:
+        self._tc_job = None
+        if tries and (not self._split.winfo_ismapped() or int(self._split.winfo_height()) <= 1):
+            self._tc_job = self.after(100, lambda: self._place_timecourse(tries - 1))
+            return
+        look, self._tc_pending = self._tc_pending, None
+        if look is None:
+            return
+        self._tc_open_height = int(look.get("height") or self.TC_OPEN_HEIGHT)
+        if look["folded"]:
+            self.timecourse.fold()
+        elif self.timecourse.folded:
+            self.timecourse.unfold()  # moves the sash
+        else:
+            self._move_sash_for_fold(False)
+
+    def set_fps(self, fps: int) -> None:
+        self._fps_var.set(clamp_fps(fps))
+
     def _on_timecourse_fold(self, folded: bool) -> None:
         """Fold: the panel keeps its header only; unfold: it gets its last height back (the sash moves)."""
         try:
@@ -1909,29 +1940,40 @@ class ViewerRightPanel(ttk.Frame):
             self.update_idletasks()
         except tk.TclError:
             return
-        # the viewports got their new size: render them now, so the mapping is valid before the next mouse event
-        for vp in self._views.values():
-            if getattr(vp, "_last_base", None) is None:
-                continue
-            job = getattr(vp, "_resize_job", None)
-            if job is not None:
-                try:
-                    vp.after_cancel(job)
-                except tk.TclError:
-                    pass
-                vp._resize_job = None
-            vp._render()
+        self._refit.run()  # now, so the mapping is valid before the next mouse event
 
-    def _on_resize(self, *_: object) -> None:
-        handler = getattr(self._callbacks, "on_viewer_resize", None)
-        if not callable(handler):
+    def _on_resize(self, *events: object) -> None:
+        """Mark the refit as due (``events``: a <Configure>; none: asked for, so drawn without a size change)."""
+        if events:
+            debug_log.event("viewer-host", "configure %sx%s",
+                            getattr(events[0], "width", "?"), getattr(events[0], "height", "?"))
+        else:
+            self._refit_forced = True
+        self._refit.mark()
+
+    def _lay_out(self) -> None:
+        """Refit, first part: what takes height from the views."""
+        self._place_axis_boxes()
+        self._place_load_box()
+        self.update_idletasks()
+        self._bar_room.configure(height=self._bottom_bar.winfo_reqheight())
+
+    def _shown_views(self) -> list:
+        if self._layout.layout == "mosaic":
+            return [tile for _i, tile in self._mosaic.shown]
+        shown = cell_map(self._layout.layout, self._layout.single)
+        return [vp for axis, vp in (("y", self._xz), ("z", self._xy), ("x", self._zy)) if axis in shown]
+
+    def _draw_views(self) -> None:
+        """Refit, second part: the shared scale from the present sizes and one draw of each shown view."""
+        forced, self._refit_forced = self._refit_forced, False
+        if not forced and not any(vp.stale() for vp in self._shown_views()):
             return
-        if self._resize_job is not None:
-            try:
-                self.after_cancel(self._resize_job)
-            except Exception:
-                pass
-        self._resize_job = self.after(50, handler)
+        handler = getattr(self._callbacks, "on_viewer_resize", None)
+        if callable(handler):
+            handler()  # pushes the views again, with the shared scale of these sizes
+        for vp in self._shown_views():
+            vp.draw_if_stale()
 
 
 class _MovieSource:

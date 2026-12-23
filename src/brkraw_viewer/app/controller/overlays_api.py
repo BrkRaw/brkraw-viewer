@@ -169,8 +169,11 @@ class OverlaysAPI:
                         from ...core.composite import window_to_index
 
                         idx = window_to_index(e.data, e.vmin, e.vmax)
-                        rgb = np.asarray(_lut(e.cmap), dtype=np.uint8)[idx].astype(np.float32)
+                        colours = np.asarray(_lut(e.cmap), dtype=np.uint8)
+                        rgb = colours[idx, :3].astype(np.float32)
                         a = np.where(np.isfinite(e.data), np.float32(e.alpha), np.float32(0.0)).astype(np.float32)
+                        if colours.shape[1] == 4:  # a saved map with transparent parts
+                            a = (a * (colours[idx, 3] / np.float32(255.0))).astype(np.float32)
                         out[plane].append((rgb, a))
                 except Exception:
                     logger.warning("Overlay of %r on %s dropped", owner, plane, exc_info=True)

@@ -60,7 +60,7 @@ core viewer so the default install stays lightweight.
 brkraw-viewer keeps the BrkRaw design philosophy: extend the ecosystem
 without changing core logic. The viewer uses the same rules/spec/layout
 system as the CLI and Python API, and it exposes UI extensions via the
-`brkraw.viewer.hook` entry point so new tabs can be added with standalone
+`brkraw.viewer.hook` entry point so new panels can be added with standalone
 packages. Viewer hooks can coexist with converter hooks and CLI hooks,
 so modality-specific logic can flow from conversion into UI without
 patching the viewer itself.
@@ -84,15 +84,15 @@ install.
 ## Viewer hooks
 
 Viewer extensions are implemented as hooks discovered through
-`brkraw.viewer.hook`. Each hook can provide a tab in the Extensions panel,
-enabling feature panels to live outside the Viewer host while staying
-compatible with BrkRaw rules, specs, and converter hooks. The current host
-calls `build_tab` when a panel is selected; see `docs/dev/hooks.md` for the
+`brkraw.viewer.hook`. Each hook can provide a panel, opened from the Extensions
+menu in its own window, so feature panels live outside the Viewer host while
+staying compatible with BrkRaw rules, specs, and converter hooks. The current
+host calls `build_tab` when the panel is opened; see `docs/dev/hooks.md` for the
 implemented interface and entry point setup.
 
 Hooks can also read and drive the Viewer tab through the extension API
 `viewer_api` (layers, ROIs, view, events, overlays, output helpers,
-`get_series` and `repetition_time`, `plots.show` for curves in the label plot
+`get_series` and `repetition_time`, `plots.show` for curves in a plot
 window, and an external image mode through `open_external`); see
 `docs/dev/viewer-api.md`. An example extension is `brkraw-fmri` (an fMRI tab
 with GLM, clusters and averages): `pip install "brkraw-fmri[viewer]"`.
@@ -101,6 +101,9 @@ Plugins can also be installed from the viewer; see [Plugin manager](docs/user/pl
 ---
 
 ## Installation
+
+The 3D view has an optional Rust engine: `pip install "brkraw-viewer[accel]"`. The Windows and macOS installers
+include it.
 
 On Windows, use the installer wizard; see [Install on Windows](docs/install-windows.md).
 On macOS, use the `.dmg` installer (Apple silicon and Intel; the app is not
@@ -170,8 +173,10 @@ archives using `Load` (folder or archive file).
   capture, `Space` selection (`raw`, `scanner`, `subject_ras`) with subject
   type/pose and per-axis flips, frame, slicepack and extra-dimension sliders
   that appear only when the data has them, an RGB mode for three-channel data,
-  a voxel value box that opens a timecourse plot for multi-frame data, and an
-  `Apply` switch for the converter hook that the rules select for the scan.
+  and a Timecourse panel under the views with the crosshair voxel's timecourse
+  for multi-frame data.
+- Hook controls in the top bar: an `Apply` switch for the converter hook that
+  the rules select for the scan.
 - Addons tab: rule, spec and context map selection (installed or from a file)
   for info, metadata and converter hook, with resolved output.
 - Params tab: summary of the selected scan and a searchable table of `acqp`,
@@ -180,13 +185,14 @@ archives using `Load` (folder or archive file).
   map or config template), a layout key browser, optional JSON/YAML metadata
   sidecar, converter hook options, and an option to reuse the Viewer
   orientation. Work runs in a separate worker process.
-- ROI tool: draw temporary ROIs on a view (square or circle), keep several at
+- ROI tool: draw temporary ROIs on a view (square), keep several at
   once in an ROI list, and read statistics for the frame series (mean, SD,
-  min, max and tSNR) in a plot window with a mean +/- 1 SEM band and CSV
-  export. Label layers get a per-label timecourse plot.
-- Layers box and label painting: add, select and delete layers (image, rgb and
-  label layers), paint a label layer with a brush (undo, erase) and save it as
-  NIfTI.
+  min, max and tSNR) in the Timecourse panel with a mean +/- 1 SEM band and
+  CSV export. The panel's Labels tab plots the timecourse of each label of a
+  label layer.
+- Layers box and label painting: add image and label layers, select and delete
+  layers (extensions can also add rgb layers), paint a label layer with a brush
+  (undo, erase) and save it as NIfTI.
 - Refresh: re-reads the settings and reopens the dataset, so scans added
   later load.
 - Outputs: files written from the viewer keep layout sub-folders, as in
@@ -204,16 +210,16 @@ archives using `Load` (folder or archive file).
 
 ## Known limitations
 
-- The Viewer tab shows one image volume at a time; extra layers are
-  overlays (label and rgb layers). A label layer carries a single label value
-  (painting always uses label id 1), and there is no underlay colormap yet.
-- Brightness is one range per frame (1st to 99th percentile of the whole frame), the
-  same on every slice; there is no window/level control yet.
+- The Viewer tab shows one image volume at a time; other images are added as
+  layers or as an underlay. The underlay itself is always drawn in grey (inverted on a
+  white background); the scan drawn over it can take any colour map.
+- The default brightness range is one per frame (1st to 99th percentile of the whole
+  frame), the same on every slice; change it in the Layer frame of the Layers box.
 - When a whole scan has been read, the worker process keeps that one copy so frames
   and timecourses are fast, and frees it when another scan is selected. It keeps the
   loader of every dataset opened earlier until the viewer is closed.
 - Extensions open from the Extensions menu, each in its own window, and use
-  `viewer_api` to work with the Viewer tab; `viewer_api` is version 1.1 and may still change (see
+  `viewer_api` to work with the Viewer tab; `viewer_api` is version 1.2 and may still change (see
   `docs/dev/viewer-api.md`).
 
 ---

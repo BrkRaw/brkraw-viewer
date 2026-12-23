@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
@@ -9,10 +10,13 @@ from typing import Callable, Optional, Tuple, Dict, List
 import numpy as np
 from PIL import Image, ImageTk, ImageDraw
 
+from ...core.background import WHITE_HEX, text_colour
 from ...core.composite import composite_over, window_to_index
 from ...core.window import default_window, normalize_window
+from ...utils import debug_log
 from ..assets import load_icon
 from .icon_button import IconButton
+from .refit import Refit
 
 
 ClickCallback = Callable[[int, int], None]
@@ -46,7 +50,8 @@ class ColorbarWidget(ttk.Frame):
         self._bar_w = int(width)
         self._bar_h = int(height)
 
-        self._canvas = tk.Canvas(self, highlightthickness=0, background="#111111")
+        self._background = "#111111"
+        self._canvas = tk.Canvas(self, highlightthickness=0, background=self._background)
         self._canvas.pack(fill="both", expand=True)
 
         self._tk_img: Optional[ImageTk.PhotoImage] = None
@@ -58,6 +63,11 @@ class ColorbarWidget(ttk.Frame):
         self._label: str = ""
 
         self._canvas.bind("<Configure>", self._on_resize)
+
+    def set_background(self, colour: str) -> None:
+        """The next draw of the bar uses this background and a text colour that reads on it."""
+        self._background = colour
+        self._canvas.configure(background=colour)
 
     def set_colorbar(
         self,
@@ -116,12 +126,12 @@ class ColorbarWidget(ttk.Frame):
             tt = float(t)
             tt = 0.0 if tt < 0.0 else 1.0 if tt > 1.0 else tt
             yy = y0 + int(round((1.0 - tt) * (bar_h - 1)))
-            self._canvas.create_line(x1 + 2, yy, x1 + 8, yy, fill="#dddddd", width=1)
+            self._canvas.create_line(x1 + 2, yy, x1 + 8, yy, fill=text_colour(self._background), width=1)
             tid = self._canvas.create_text(
                 x1 + 10,
                 yy,
                 anchor="w",
-                fill="#dddddd",
+                fill=text_colour(self._background),
                 text=str(txt),
                 font=("TkDefaultFont", 9),
             )
@@ -132,10 +142,13 @@ class ColorbarWidget(ttk.Frame):
                 x0,
                 y1 + 8,
                 anchor="nw",
-                fill="#dddddd",
+                fill=text_colour(self._background),
                 text=self._label,
                 font=("TkDefaultFont", 9, "bold"),
             )
+
+
+TITLE_XY = (10, 10)  # the view title's usual place (top left)
 
 
 class ViewportCanvas(ttk.Frame):
@@ -146,11 +159,15 @@ class ViewportCanvas(ttk.Frame):
       - no matplotlib, uses numpy + PIL + ImageTk
     """
 
+    debug_name = "tile"  # the plane in debug lines; the panel names its three views
+
     def __init__(self, parent: tk.Misc, *, background: str = "#111111") -> None:
         super().__init__(parent)
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
 
+        self._dark_background = background
+        self._background = background
         self._canvas = tk.Canvas(self, background=background, highlightthickness=0)
         self._canvas.grid(row=0, column=0, sticky="nsew")
 
@@ -165,6 +182,7 @@ class ViewportCanvas(ttk.Frame):
         self._tk_img: Optional[ImageTk.PhotoImage] = None
         self._img_id: Optional[int] = None
         self._title_id: Optional[int] = None
+        self._title_xy: Tuple[int, int] = TITLE_XY
         self._dir_labels: Optional[dict] = None  # left/right/top/bottom texts of the direction labels
         self._dir_label_ids: dict = {}
         self._capture_icon: Optional[tk.PhotoImage] = None
@@ -206,10 +224,7 @@ class ViewportCanvas(ttk.Frame):
         self._render_state: Optional[Tuple[int, int, int, int, int, int]] = None
         self._rendered_size: Optional[Tuple[int, ...]] = None
         self._fit_size_fn: Optional[Callable[[], Optional[Tuple[int, int]]]] = None
-        self._resize_job: Optional[str] = None
-        # canvas size the owner's shared scale (mm_per_px) was computed with (None: no shared scale)
-        self._scale_size: Optional[Tuple[int, int]] = None
-        self._stale_scale_hook: Optional[Callable[[], None]] = None
+        self.refit = Refit(self, self.draw_if_stale)  # the owner of several views puts its own here
 
         # cache
         self._last_base: Optional[np.ndarray] = None
@@ -232,6 +247,7 @@ class ViewportCanvas(ttk.Frame):
         self._allow_overflow: bool = False
 
         self._canvas.bind("<Configure>", self._on_resize)
+        self._canvas.bind("<Map>", lambda _e: self._on_resize())
         self._canvas.bind("<Button-1>", self._on_click)
         self._canvas.bind("<MouseWheel>", self._on_mousewheel)
         self._canvas.bind("<Button-4>", self._on_mousewheel)
@@ -268,6 +284,17 @@ class ViewportCanvas(ttk.Frame):
         self._capture_btn.place(relx=1.0, rely=1.0, x=-3, y=-3, anchor="se")
 
     # -------- public API --------
+
+    def set_white_background(self, white: bool) -> None:
+        """White or the widget's own dark background; texts drawn on it follow."""
+        colour = WHITE_HEX if white else self._dark_background
+        if colour == self._background:
+            return
+        self._background = colour
+        self._canvas.configure(background=colour)
+        self._colorbar.set_background(colour)
+        if self._last_base is not None:
+            self._render()
 
     def set_click_callback(self, cb: Optional[ClickCallback]) -> None:
         self._click_cb = cb
@@ -309,11 +336,11 @@ class ViewportCanvas(ttk.Frame):
         resampling = getattr(Image, "Resampling", Image)
         resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
         pic = Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample)
-        out = Image.new("RGB", (cw, ch), (0, 0, 0))
+        out = Image.new("RGB", (cw, ch), (255, 255, 255) if self._background == WHITE_HEX else (0, 0, 0))
         out.paste(pic, (int(ox), int(oy)))
         draw = ImageDraw.Draw(out)
         if title and self._last_title:
-            draw.text((10, 10), self._last_title, fill=(221, 221, 221))
+            draw.text(self._title_xy, self._last_title, fill=text_colour(self._background))
         rc = self._crosshair_rc
         if crosshair and self._show_crosshair and rc is not None and 0 <= rc[0] < img_h and 0 <= rc[1] < img_w:
             x = ox + (int(rc[1]) + 0.5) * tw / img_w
@@ -644,9 +671,7 @@ class ViewportCanvas(ttk.Frame):
         zoom_fit: bool = False,
         window: Optional[Tuple[float, float]] = None,
         layers: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
-        scale_size: Optional[Tuple[int, int]] = None,
     ) -> None:
-        self._scale_size = None if scale_size is None else (int(scale_size[0]), int(scale_size[1]))
         self._zoom_fit = bool(zoom_fit)  # no shared scale: enlarge the fitted image by the zoom (mosaic tiles)
         self._last_base = np.asarray(base)
         self._last_title = str(title)
@@ -718,7 +743,7 @@ class ViewportCanvas(ttk.Frame):
         for side, text in self._dir_labels.items():
             x, y, anchor = spots[side]
             item = self._canvas.create_text(
-                x, y, anchor=anchor, fill="#dddddd", text=text, font=("TkDefaultFont", 10, "bold"), tags=("dirlabel",)
+                x, y, anchor=anchor, fill=text_colour(bg), text=text, font=("TkDefaultFont", 10, "bold"), tags=("dirlabel",)
             )
             self._dir_label_ids[side] = item
             box = self._canvas.bbox(item)
@@ -728,6 +753,19 @@ class ViewportCanvas(ttk.Frame):
                 )
                 self._canvas.tag_lower(rect, item)
         self._raise_direction_labels()
+
+    def _move_title_off_labels(self) -> None:
+        """A title that a direction label would cover (narrow view) goes to a line below that label."""
+        if self._title_id is None:
+            return
+        boxes = [self._canvas.bbox(item) for item in self._dir_label_ids.values()]
+        for box in sorted((b for b in boxes if b), key=lambda b: b[1]):
+            title = self._canvas.bbox(self._title_id)
+            x0, y0, x1, y1 = box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2  # the label's backing rectangle
+            if title and title[0] < x1 and x0 < title[2] and title[1] < y1 and y0 < title[3]:
+                self._canvas.move(self._title_id, 0, y1 + 1 - title[1])
+        x, y = self._canvas.coords(self._title_id)
+        self._title_xy = (int(x), int(y))
 
     def _raise_direction_labels(self) -> None:
         """Keep the labels (rectangle under text) above the crosshair, ROI outlines and image."""
@@ -745,6 +783,7 @@ class ViewportCanvas(ttk.Frame):
         self._tk_img = None
         self._img_id = None
         self._title_id = None
+        self._title_xy = TITLE_XY
         self._dir_label_ids = {}
         self._render_state = None
         self._overlay_rgba = None
@@ -756,16 +795,6 @@ class ViewportCanvas(ttk.Frame):
     def set_fit_size_provider(self, fn: Optional[Callable[[], Optional[Tuple[int, int]]]]) -> None:
         """``fn()`` returns the (width, height) the image is fitted to (mosaic: one size for every tile)."""
         self._fit_size_fn = fn
-
-    def set_resize_hook(self, fn: Optional[Callable[[], None]]) -> None:
-        """``fn()`` is called instead of rendering when this canvas is resized (mosaic: the owner re-renders
-        every tile at one common size, so a tile never fits itself)."""
-        self._resize_hook = fn
-
-    def set_stale_scale_hook(self, fn: Optional[Callable[[], None]]) -> None:
-        """``fn()`` is called after a render at a canvas size other than the ``scale_size`` of the last
-        ``set_view``: the shared scale is out of date and its owner computes it again."""
-        self._stale_scale_hook = fn
 
     def _fit_size(self) -> Tuple[int, int]:
         cw, ch = self.get_canvas_size()
@@ -907,7 +936,10 @@ class ViewportCanvas(ttk.Frame):
 
     # -------- internal rendering --------
 
-    def _on_resize(self, *_: object) -> None:
+    def _on_resize(self, *events: object) -> None:
+        if events:
+            debug_log.event(self.debug_name, "configure %sx%s",
+                            getattr(events[0], "width", "?"), getattr(events[0], "height", "?"))
         if self._last_base is None:
             return
 
@@ -921,22 +953,18 @@ class ViewportCanvas(ttk.Frame):
 
         # Invalidate mapping while geometry is changing so painters don't stamp with stale state.
         self._render_state = None
+        self.refit.mark()
 
-        hook = getattr(self, "_resize_hook", None)
-        if hook is not None:
-            hook()
-            return
+    def stale(self) -> bool:
+        """True when the view has an image and a size that it is not drawn at."""
+        cw, ch = self.get_canvas_size()
+        if self._last_base is None or cw < 8 or ch < 8:
+            return False
+        return self._render_state is None or self._rendered_size != self._render_key()
 
-        # Debounce resize to avoid excessive full renders.
-        if self._resize_job is not None:
-            try:
-                self.after_cancel(self._resize_job)
-            except Exception:
-                pass
-            self._resize_job = None
-
-        # Schedule a render on the next idle tick (slightly delayed to coalesce rapid resizes).
-        self._resize_job = self.after(16, self._render)
+    def draw_if_stale(self) -> None:
+        if self.stale():
+            self._render()
 
     def _on_click(self, event: tk.Event) -> None:
         if self._click_cb is None or not self._click_enabled:
@@ -1027,12 +1055,22 @@ class ViewportCanvas(ttk.Frame):
             pass
 
     def _render(self) -> None:
-        if self._resize_job is not None:
-            try:
-                self.after_cancel(self._resize_job)
-            except Exception:
-                pass
-            self._resize_job = None
+        if not debug_log.on():
+            self._render_now()
+            return
+        began = time.perf_counter()
+        self._render_now()
+        state = self._render_state
+        if state is not None and self._rendered_size is not None:
+            cw, ch = self.get_canvas_size()
+            debug_log.event(self.debug_name, "render canvas=%dx%d image=%dx%d ms=%.1f",
+                            cw, ch, state[4], state[5], (time.perf_counter() - began) * 1000.0)
+
+    def _render_now(self) -> None:
+        # A shown view waits for a pending refit; a view not shown takes no part in one.
+        if self.refit.due if self.winfo_manager() else self.refit.running:
+            self._rendered_size = None  # drawn when the step runs, or when it is shown
+            return
 
         prev_state = self._render_state
         # During live resize (especially on macOS), the canvas can report transient 1px sizes.
@@ -1040,8 +1078,7 @@ class ViewportCanvas(ttk.Frame):
         cw = int(self._canvas.winfo_width())
         ch = int(self._canvas.winfo_height())
         if cw < 8 or ch < 8:
-            self._render_state = None
-            self._resize_job = self.after(16, self._render)
+            self._render_state = None  # not shown: its <Configure> marks the refit
             return
 
         self._rendered_size = self._render_key()
@@ -1162,11 +1199,14 @@ class ViewportCanvas(ttk.Frame):
         if self._overlay_rgba is not None:
             self._render_overlay_layer()
 
+        self._title_xy = TITLE_XY
         if self._last_title:
             self._title_id = self._canvas.create_text(
-                10, 10, anchor="nw", fill="#dddddd", text=self._last_title, font=("TkDefaultFont", 10, "bold")
+                *TITLE_XY, anchor="nw", fill=text_colour(self._background), text=self._last_title,
+                font=("TkDefaultFont", 10, "bold")
             )
         self._draw_direction_labels(cw, ch)
+        self._move_title_off_labels()
 
         if self._show_crosshair and self._crosshair_rc is not None:
             self._draw_crosshair(self._crosshair_rc[0], self._crosshair_rc[1])
@@ -1180,12 +1220,6 @@ class ViewportCanvas(ttk.Frame):
             self.add_box(r0, c0, r1, c1, color=color, width=width)
         self._draw_shape()
         self._raise_direction_labels()
-
-        # The size really applied differs from the one the shared scale came from (the scale was computed
-        # before Tk applied a new geometry): ask for a refit.
-        if (self._scale_size is not None and self._stale_scale_hook is not None
-                and self._scale_size != (int(base_cw), int(base_ch))):
-            self._stale_scale_hook()
 
     def _render_overlay_layer(self) -> None:
         if self._overlay_rgba is None:

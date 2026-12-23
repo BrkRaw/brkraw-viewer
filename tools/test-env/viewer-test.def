@@ -1,0 +1,88 @@
+Bootstrap: docker
+From: ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+
+# Base: ubuntu:22.04, the OS of the PR CI jobs (.github/workflows/ci.yml).
+# brkraw-viewer test image: system packages, interpreters, uv and nox; no project code.
+# Contents, build and pin bumps: README.md in this directory.
+
+%labels
+    org.brkraw.image viewer-test
+    org.brkraw.uv 0.11.7
+    org.brkraw.nox 2025.11.12
+
+%post
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    # python3 is 3.10 on 22.04; python3-tk links the system Tk 8.6, which draws text with Xft.
+    apt-get install -y --no-install-recommends \
+        python3 python3-tk python3.10-venv \
+        xvfb xauth fontconfig fonts-dejavu-core \
+        git ca-certificates curl gnupg
+
+    d=$(mktemp -d)
+
+    # deadsnakes PPA: the key is accepted only if it is exactly the pinned one
+    PPA_KEY=F23C5A6CF475977595C89F51BA6932366A755776
+    export GNUPGHOME="$d/gnupg"
+    mkdir -m 700 "$GNUPGHOME"
+    curl -fsSL -o "$d/deadsnakes.asc" \
+        "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${PPA_KEY}"
+    got=$(gpg --batch --show-keys --with-colons "$d/deadsnakes.asc" \
+        | awk -F: '$1 == "pub" { p = 1 } $1 == "sub" { p = 0 } $1 == "fpr" && p { print $10; p = 0 }')
+    if [ "$got" != "$PPA_KEY" ]; then
+        echo "deadsnakes key fingerprint mismatch: got '$got', pinned $PPA_KEY" >&2
+        exit 1
+    fi
+    mkdir -p /etc/apt/keyrings
+    gpg --batch --dearmor -o /etc/apt/keyrings/deadsnakes.gpg "$d/deadsnakes.asc"
+    chmod 0644 /etc/apt/keyrings/deadsnakes.gpg
+    echo "deb [signed-by=/etc/apt/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main" \
+        > /etc/apt/sources.list.d/deadsnakes.list
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        python3.9 python3.9-tk python3.9-venv python3.9-dev \
+        python3.11 python3.11-tk python3.11-venv python3.11-dev \
+        python3.12 python3.12-tk python3.12-venv python3.12-dev
+    rm -rf /var/lib/apt/lists/*
+
+    # every interpreter must link the system Tk 8.6, and that Tk must link Xft
+    for v in 3.9 3.10 3.11 3.12; do
+        so=$(/usr/bin/python$v -c 'import _tkinter; print(_tkinter.__file__)')
+        tklib=$(ldd "$so" | awk '$1 == "libtk8.6.so" { print $3 }')
+        case "$tklib" in
+            /usr/lib/*|/lib/*) ;;
+            *) echo "python$v does not link the system Tk 8.6: '$tklib'" >&2; exit 1 ;;
+        esac
+        ldd "$tklib" | grep -q 'libXft\.so' || { echo "$tklib does not link Xft" >&2; exit 1; }
+    done
+
+    # uv, pinned by version and by the sha256 of the extracted binary
+    UV_VERSION=0.11.7
+    UV_SHA256=cd952ca51e2c730e848a45c4e0dfb58926d79d90550b6a5feb5543b43d3248b4
+    curl -fsSL -o "$d/uv.tar.gz" \
+        "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+    tar -xzf "$d/uv.tar.gz" -C "$d" --strip-components=1
+    echo "${UV_SHA256}  $d/uv" | sha256sum -c -
+    install -m 0755 "$d/uv" /usr/local/bin/uv
+
+    # nox in its own environment
+    export UV_CACHE_DIR="$d/uv-cache" UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+    uv venv --python /usr/bin/python3.10 /opt/viewer-test/nox
+    uv pip install --python /opt/viewer-test/nox/bin/python nox==2025.11.12
+    ln -s /opt/viewer-test/nox/bin/nox /usr/local/bin/nox
+
+    # what was installed, so a rebuild can be compared
+    {
+        dpkg -l | grep -E '^ii +(lib)?(python3|tk|tcl|blt|xft)'
+        uv --version
+        uv pip freeze --python /opt/viewer-test/nox/bin/python
+    } > /opt/viewer-test/versions.txt
+    chmod -R a+rX /opt/viewer-test
+    rm -rf "$d"
+
+%environment
+    export VIEWER_TEST_IMAGE=1
+    export LANG=C.UTF-8
+    export LC_ALL=C.UTF-8
+    export UV_PYTHON_DOWNLOADS=never

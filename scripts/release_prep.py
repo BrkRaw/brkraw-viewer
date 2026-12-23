@@ -3,7 +3,11 @@
 
 What it changes (and nothing else):
 
-- ``pyproject.toml``: ``version`` and the ``Development Status`` classifier (if present)
+- ``pyproject.toml``: ``version``, the ``Development Status`` classifier (if present) and
+  the ``[accel]`` extra pin ``brkraw-viewer-accel==<version>``
+- ``src/accel/pyproject.toml`` and ``src/accel/Cargo.toml``: the accelerator version
+  (Cargo form in ``Cargo.toml``: 0.6.0b4 -> 0.6.0-beta.4)
+- ``src/accel/src/lib.rs``: the engine's ``__version__`` line
 - ``src/brkraw_viewer/__init__.py``: ``__version__`` (only if the file defines it)
 - ``CITATION.cff``: ``version:`` and ``date-released:`` (only if the file exists)
 - ``README.md``: ``brkraw-viewer (vX)`` and the BibTeX block made from CITATION.cff
@@ -52,6 +56,22 @@ DOCS_LINE_RE = re.compile(
 )
 
 
+def _load_verify_module():
+    """verify_release_version.py next to this file (shared names and the Cargo version form)."""
+    path = Path(__file__).resolve().parent / "verify_release_version.py"
+    spec = importlib.util.spec_from_file_location("_viewer_verify_release_version", path)
+    module = importlib.util.module_from_spec(spec)
+    old_flag = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True  # no __pycache__ in the tree, also in --dry-run
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = old_flag
+    return module
+
+
+_verify = _load_verify_module()
+
 BRKRAW_REQ_RE = re.compile(r"""(?P<q>["'])brkraw\s*(?:[<>=!~][^"']*)?(?P=q)""")
 
 
@@ -97,6 +117,36 @@ def update_pyproject(text: str, version: str) -> str:
             f"the Development Status classifier in {PYPROJECT_REL}", flags=re.MULTILINE,
         )
     return text
+
+
+def update_accel_pin(text: str, version: str) -> str:
+    return _sub_once(
+        _verify.ACCEL_PIN_RE.pattern, f'"brkraw-viewer-accel=={version}"', text,
+        f"the brkraw-viewer-accel== pin in {PYPROJECT_REL}",
+    )
+
+
+def update_accel_pyproject(text: str, version: str) -> str:
+    return _sub_once(
+        r"""^version\s*=\s*['"][^'"]+['"][ \t]*$""", f'version = "{version}"', text,
+        f"version in {_verify.ACCEL_PYPROJECT_REL}", flags=re.MULTILINE,
+    )
+
+
+def update_accel_cargo(text: str, version: str) -> str:
+    new_text, count = _verify.CARGO_VERSION_RE.subn(
+        lambda m: f'{m.group(1)}"{_verify.cargo_version(version)}"', text, count=1
+    )
+    if count != 1:
+        raise ReleasePrepError(f"Could not find the [package] version in {_verify.ACCEL_CARGO_REL}.")
+    return new_text
+
+
+def update_accel_lib(text: str, version: str) -> str:
+    new_text, count = _verify.LIB_VERSION_RE.subn(lambda m: f"{m.group(1)}{version}", text, count=1)
+    if count != 1:
+        raise ReleasePrepError(f"Could not find the __version__ line in {_verify.ACCEL_LIB_REL}.")
+    return new_text
 
 
 def brkraw_range(brkraw: str) -> str:
@@ -255,9 +305,16 @@ def plan_release(
         raise ReleasePrepError(f"The version is already {version}.")
 
     new: Dict[str, str] = {
-        PYPROJECT_REL: update_pyproject(old[PYPROJECT_REL], version),
+        PYPROJECT_REL: update_accel_pin(update_pyproject(old[PYPROJECT_REL], version), version),
         NOTES_REL: update_release_notes(old[NOTES_REL], version, date),
     }
+    for rel, update in (
+        (_verify.ACCEL_PYPROJECT_REL, update_accel_pyproject),
+        (_verify.ACCEL_CARGO_REL, update_accel_cargo),
+        (_verify.ACCEL_LIB_REL, update_accel_lib),
+    ):
+        old[rel] = read(rel)
+        new[rel] = update(old[rel], version)
 
     if brkraw is not None:
         new[PYPROJECT_REL] = update_brkraw_requirement(new[PYPROJECT_REL], brkraw)

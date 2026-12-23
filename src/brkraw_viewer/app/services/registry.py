@@ -106,7 +106,7 @@ def _discover_study_paths(path: Path) -> List[Path]:
 def _discover_dataset_paths(path: Path) -> List[Path]:
     logger.info("Scanning for datasets under %s", path)
     if _is_archive(path):
-        logger.debug("Found archive dataset: %s", path)
+        logger.debug("Found an archive dataset")
         return [path]
     if path.is_dir():
         direct = _discover_study_paths(path)
@@ -125,7 +125,7 @@ def _discover_dataset_paths(path: Path) -> List[Path]:
                 if child.name.startswith("."):
                     continue
                 if _is_archive(child):
-                    logger.debug("Found archive dataset: %s", child)
+                    logger.debug("Found an archive dataset")
                     discovered.append(child)
                     continue
                 if child.is_dir():

@@ -4,7 +4,7 @@ Viewer extensions (brkraw-fmri, brkraw-backup, brkraw-dti, brkraw-mrs, brkraw-bi
 
 ## Open it
 
-Open the **Extensions** menu (top bar, right of the Hook controls) and choose the plugin manager entry, or press the **+** button where it is shown. The Plugin manager window lists the installed viewer extensions and a catalog of known ones. The main window has no Plugins tab. In the Config tab, **Manage packages...** in the Packages section opens the same window for CLI plugins.
+Open the **Extensions** menu (top bar, right of the Hook controls) and choose the plugin manager entry, or press the **+** button where it is shown. The Plugin manager window lists the installed viewer extensions and a catalog of known ones. The main window has no tab of its own for it. In the Config tab, **Manage packages...** in the Packages section opens the same window for CLI plugins.
 
 ## Actions
 

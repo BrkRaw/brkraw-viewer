@@ -81,7 +81,7 @@ jobs:
   publish:
     if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
     runs-on: ubuntu-latest
-    needs: [build, accel]
+    needs: [build]
     permissions:
       id-token: write
       contents: write
@@ -92,12 +92,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: dist-artifacts
-          path: dist/
-      - name: Download accelerator wheels and sdist
-        uses: actions/download-artifact@v4
-        with:
-          pattern: accel-*
-          merge-multiple: true
           path: dist/
       - name: Resolve publish target
         id: target
@@ -111,6 +105,36 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
       - name: Publish to PyPI
         if: ${{ steps.target.outputs.target == 'pypi' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  # The accelerator is uploaded after the viewer, in its own job: a failed accelerator build or upload
+  # shows as a red job and can never stop the viewer upload.
+  publish-accel:
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-latest
+    needs: [accel, publish]
+    permissions:
+      id-token: write
+    environment:
+      name: ${{ inputs.target || 'pypi' }}
+      url: https://${{ (inputs.target == 'pypi' || github.event_name == 'release') && 'pypi.org' || 'test.pypi.org' }}/p/brkraw-viewer-accel
+    steps:
+      - name: Download accelerator wheels and sdist
+        uses: actions/download-artifact@v4
+        with:
+          pattern: accel-*
+          merge-multiple: true
+          path: dist/
+      - name: Publish to TestPyPI
+        if: ${{ inputs.target == 'testpypi' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: https://test.pypi.org/legacy/
+      - name: Publish to PyPI
+        if: ${{ inputs.target == 'pypi' }}
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/

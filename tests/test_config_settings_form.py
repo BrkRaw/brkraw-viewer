@@ -32,7 +32,8 @@ def _write(home, text):
 def test_defaults_include_core_and_viewer():
     d = sf.default_values()
     assert d["output"]["slicepack_suffix"] == "_slpack{index}"
-    assert "registry" in d["viewer"] and d["viewer"]["cache"]["max_items"] == 10
+    assert "registry" in d["viewer"] and d["viewer"]["cache"]["hook_memory_percent"] == 25
+    assert not {"enabled", "max_items"} & set(d["viewer"]["cache"])
 
 
 def test_infer_type_by_shape():
@@ -62,8 +63,22 @@ def test_schema_and_undocumented():
 
 def test_search_matches_key_and_description():
     fields = sf.build_fields({})
-    assert any(f.key == "viewer.cache.max_items" for f in sf.search_fields(fields, "lru"))
+    assert any(f.key == "viewer.cache.hook_memory_percent" for f in sf.search_fields(fields, "hook's peak"))
     assert sf.search_fields(fields, "zzzz-none") == []
+
+
+def test_removed_cache_keys_are_not_listed_and_stay_in_the_file(cfg_home, root):
+    _write(cfg_home, "viewer:\n  cache:\n    enabled: false\n    max_items: 3\n    max_gb: 5\n")
+    form = sf.SettingsForm(root, extra_fields=[])  # a saved config that still has them loads
+    keys = {f.key for f in form._fields}
+    assert not sf.REMOVED_KEYS & keys and "viewer.cache.max_gb" in keys
+    form.select_section("Viewer > Cache")
+    form._rows["viewer.cache.hook_memory_percent"].var.set("40")
+    assert form.save()
+    data = sf.parse_yaml((cfg_home / "config.yaml").read_text(encoding="utf-8"))
+    assert data["viewer"]["cache"]["enabled"] is False and data["viewer"]["cache"]["max_items"] == 3
+    form.reset_all()
+    assert not sf.REMOVED_KEYS & set(form.modified_keys())
 
 
 def test_apply_edits_keeps_comments_and_unknown_keys():
@@ -89,23 +104,23 @@ def test_coerce_range():
 
 
 def test_form_modified_reset_and_save(cfg_home, root):
-    _write(cfg_home, "# my comment\nmystery: 4\nviewer:\n  cache:\n    max_items: 10\n")
+    _write(cfg_home, "# my comment\nmystery: 4\nviewer:\n  cache:\n    hook_memory_percent: 25\n")
     form = sf.SettingsForm(root, extra_fields=[])
     form.pack()
     root.update()
     assert form.modified_keys() == ["mystery"]
     form.select_section("Viewer > Cache")
-    form._rows["viewer.cache.max_items"].var.set("25")
+    form._rows["viewer.cache.hook_memory_percent"].var.set("40")
     root.update()
-    assert "viewer.cache.max_items" in form.modified_keys()
-    assert form._rows["viewer.cache.max_items"].marker.cget("text") == "modified"
-    form.reset_field("viewer.cache.max_items")
-    assert "viewer.cache.max_items" not in form.modified_keys()
-    form._rows["viewer.cache.max_items"].var.set("25")
+    assert "viewer.cache.hook_memory_percent" in form.modified_keys()
+    assert form._rows["viewer.cache.hook_memory_percent"].marker.cget("text") == "modified"
+    form.reset_field("viewer.cache.hook_memory_percent")
+    assert "viewer.cache.hook_memory_percent" not in form.modified_keys()
+    form._rows["viewer.cache.hook_memory_percent"].var.set("40")
     assert form.save()
     text = (cfg_home / "config.yaml").read_text(encoding="utf-8")
-    assert "# my comment" in text and "mystery: 4" in text and "max_items: 25" in text
-    assert form.value("viewer.cache.max_items") == 25
+    assert "# my comment" in text and "mystery: 4" in text and "hook_memory_percent: 40" in text
+    assert form.value("viewer.cache.hook_memory_percent") == 40
 
 
 def test_form_range_error_blocks_save(cfg_home, root, monkeypatch):
@@ -132,12 +147,12 @@ def test_table_add_remove_reorder_and_preview(cfg_home, root):
 
 
 def test_reset_section_and_all(cfg_home, root):
-    _write(cfg_home, "viewer:\n  cache:\n    max_items: 3\noutput:\n  slicepack_suffix: _x\n")
+    _write(cfg_home, "viewer:\n  cache:\n    hook_memory_percent: 3\noutput:\n  slicepack_suffix: _x\n")
     form = sf.SettingsForm(root, extra_fields=[])
-    assert set(form.modified_keys()) == {"viewer.cache.max_items", "output.slicepack_suffix"}
+    assert set(form.modified_keys()) == {"viewer.cache.hook_memory_percent", "output.slicepack_suffix"}
     form.select_section("Output")
     form.reset_section()
-    assert form.modified_keys() == ["viewer.cache.max_items"]
+    assert form.modified_keys() == ["viewer.cache.hook_memory_percent"]
     form.reset_all()
     assert form.modified_keys() == []
 

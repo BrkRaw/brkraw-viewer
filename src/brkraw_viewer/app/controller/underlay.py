@@ -22,9 +22,10 @@ from typing import Any, Optional
 import numpy as np
 
 from brkraw_viewer.core import underlay as _ul
+from brkraw_viewer.core.background import inverted_gray
 from brkraw_viewer.core.layers import DisplayStyle
 from brkraw_viewer.core.colormaps import LABELS_CMAP, labels_rgba
-from brkraw_viewer.core.composite import layer_rgba, rgb_rgba
+from brkraw_viewer.core.composite import layer_rgba, rgb_rgba, signed_rgba
 from brkraw_viewer.core.resample import Grid, display_to_layer_matrix, grid_matrix, sample_slice
 from brkraw_viewer.core.window import default_window
 from brkraw_viewer.utils.orientation import ras_display_affine, reorient_to_ras
@@ -502,6 +503,7 @@ class UnderlayMixin:
         }
         self._ul_cursor = None
         self._ul_job_key = None
+        self._take_pending_underlay_window(self._underlay["data"])
         if self._view is not None:
             self._view.set_status("Underlay loaded.")
         self._render_viewer_views()
@@ -556,12 +558,15 @@ class UnderlayMixin:
         interp = "linear" if self._ul_smooth else "nearest"
         views: dict = {}
         overlay: dict = {}
+        white = self.viewer_background() == "white"
         for name, axis, transpose in _PLANES:
             index = cur[axis]
             base = _ul.underlay_plane(udata, n, axis, index)
             if not self._ul_visible:
                 base = np.zeros_like(base, dtype=float)
             views[name] = base.T if transpose else base
+            if white:  # the underlay is the bottom picture: gray_r, white outside the data
+                views[name] = inverted_gray(views[name], uwin, bool(self._ul_visible))
             if rgb_on:
                 chans = []
                 for c in range(int(data.shape[3])):
@@ -575,7 +580,14 @@ class UnderlayMixin:
                 if self._ul_cmap == LABELS_CMAP:
                     overlay[name] = labels_rgba(vals, alpha=float(self._ul_alpha))
                 else:
-                    overlay[name] = layer_rgba(vals, lut=_lut(self._ul_cmap), vmin=lo, vmax=hi, alpha=float(self._ul_alpha))
+                    st = self._ul_style
+                    if st.negative:
+                        overlay[name] = signed_rgba(vals, lut=_lut(st.cmap), vmin=lo, vmax=hi, negative=True,
+                                                    neg_lut=_lut(st.neg_cmap), neg_window=st.neg_window,
+                                                    alpha=float(self._ul_alpha))
+                    else:  # the shown scan never loses its negative values
+                        overlay[name] = layer_rgba(vals, lut=_lut(st.cmap), vmin=lo, vmax=hi,
+                                                   alpha=float(self._ul_alpha))
         res = tuple(float(np.linalg.norm(render.affine[:3, k])) for k in range(3))
         rx, ry, rz = res
         return {

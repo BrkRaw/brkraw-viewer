@@ -308,7 +308,7 @@ def _process_convert(task: ConvertRequest, output_queue: multiprocessing.Queue) 
     saved: list[str] = []
     try:
         logger.info("Processing scan %s, reco %s", task.scan_id, task.reco_id)
-        logger.debug("Convert request: path=%s space=%s flip=%s hook=%s", task.path, task.space, task.flip, bool(task.hook_args))
+        logger.debug("Convert request: space=%s flip=%s hook=%s", task.space, task.flip, bool(task.hook_args))
         loader = _get_loader(task.path)
         enable_hook = bool(task.hook_args)
         _ensure_hook_state(loader, task.scan_id, enable_hook=enable_hook)
@@ -412,7 +412,7 @@ def _write_sidecars(
         return
     for dest in output_paths:
         try:
-            logger.debug("Writing sidecar for %s", dest)
+            logger.debug("Writing a sidecar")
             Path(dest).parent.mkdir(parents=True, exist_ok=True)
             _write_sidecar(Path(dest), meta, sidecar_format=sidecar_format)
         except Exception as exc:

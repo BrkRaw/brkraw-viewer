@@ -43,8 +43,10 @@ def test_single_layout_slider_takes_the_row_when_compact(dense, gui):
     layout.set_layout("single")
     gui.root.update()
     assert span(layout.single) == 3
+    gui.root.geometry("1920x1080+0+0")  # wide: the three boxes sit side by side
     layout.set_layout("1x3")
-    gui.root.update()
+    for _ in range(6):
+        gui.root.update()
     assert [span(a) for a in "yzx"] == [1, 1, 1]
     assert [int(right._axis_boxes[a].grid_info()["column"]) for a in "yzx"] == [0, 1, 2]
 

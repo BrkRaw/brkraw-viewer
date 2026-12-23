@@ -58,6 +58,7 @@ class MainWindow(ttk.Frame):
             on_open_registry=self._cb.on_open_registry,
             on_open_nifti_folder=getattr(self._cb, "on_open_nifti_folder", None),
             on_open_nifti_file=getattr(self._cb, "on_open_nifti_file", None),
+            preset_callbacks=self._cb if hasattr(self._cb, "viewer_preset_names") else None,
         )
         self.top.pack(side="top", fill="x")
 
@@ -279,6 +280,12 @@ class MainWindow(ttk.Frame):
 
     def _on_close(self) -> None:
         try:
+            save = getattr(self._cb, "on_save_session", None)
+            if callable(save):
+                save()  # while every widget still has its size
+        except Exception:
+            pass
+        try:
             if hasattr(self._cb, "on_close"):
                 self._cb.on_close()
         except Exception:
@@ -326,6 +333,93 @@ class MainWindow(ttk.Frame):
             self.after(0, _apply)
         except Exception:
             _apply()
+
+    # ----- the look (last session and presets) -----
+
+    def _viewer_tab(self):
+        return getattr(self.tabs.get_tab("Viewer"), "_tab_instance", None)
+
+    def capture_window_look(self) -> dict:
+        """Window size, panels, sections and 3D quality as shown."""
+        root = self.winfo_toplevel()
+        root.update_idletasks()
+        look: dict = {}
+        width, height = int(root.winfo_width()), int(root.winfo_height())
+        if width > 1 and height > 1:
+            look["window"] = {"width": width, "height": height}
+        if self._left_open:
+            self._remember_dragged_width()
+        look["left_panel"] = {"open": self._left_open, "width": self._left_width}
+        tab = self._viewer_tab()
+        if tab is None:
+            return look
+        top, right = tab.top, tab.right
+        look["side_panel"] = {
+            "open": top.panel_open, "width": top.chosen_width, "layers_height": top.chosen_layers_height,
+            "sections": {title: sec.expanded for title, sec in top.sections.items()},
+        }
+        look["timecourse"] = right.timecourse_look()
+        look["view3d"] = {"quality": right.pane3d.quality}
+        return look
+
+    def apply_window_look(self, look: dict) -> None:
+        """The window's part of a saved look; absent settings stay as they are."""
+        if "window" in look:
+            self._apply_window_size(look["window"])
+        left = look.get("left_panel", {})
+        if left:
+            if "width" in left:
+                width = left["width"]
+                self._left_width = width if width and width >= self._LEFT_MIN else None
+            if "open" in left:
+                self._left_open = left["open"]
+            self._apply_left_state()
+            self._apply_left_width()
+            self._save_sidebar_width()
+        tab = self._viewer_tab()
+        if tab is None:
+            return
+        top, right = tab.top, tab.right
+        side = look.get("side_panel", {})
+        for title, expanded in side.get("sections", {}).items():
+            section = top.sections.get(title)
+            if section is not None:
+                section.set_expanded(expanded)
+        if "width" in side:
+            if side["width"]:
+                top.set_panel_width(side["width"])
+            else:
+                top.reset_panel_width()
+        if "layers_height" in side:
+            if side["layers_height"]:
+                top.set_layers_height(side["layers_height"])
+            else:
+                top.reset_layers_height()
+        if "open" in side:
+            top.set_panel_open(side["open"])
+        if "timecourse" in look:
+            right.apply_timecourse_look(look["timecourse"])
+        if "fps" in look:
+            right.set_fps(look["fps"])
+        if "quality" in look.get("view3d", {}):
+            right.pane3d.set_quality(look["view3d"]["quality"])
+        state = getattr(self._cb, "state", None)
+        if "orientation" in look and state is not None:  # what is in effect (a locked space keeps its own)
+            top.set_flip_values(state.viewer.flip_x, state.viewer.flip_y, state.viewer.flip_z)
+            top.set_space(state.viewer.space)
+        cross = look.get("crosshair", {})
+        if cross:
+            top.set_crosshair(cross.get("show"), cross.get("style"))
+
+    def _apply_window_size(self, size: Optional[dict]) -> None:
+        from brkraw_viewer.app.bootstrap import WINDOW_HEIGHT, WINDOW_WIDTH, center_on_current_monitor
+
+        root = self.winfo_toplevel()
+        min_w, min_h = root.minsize()
+        width = max(int(size["width"]) if size else WINDOW_WIDTH, min_w)
+        height = max(int(size["height"]) if size else WINDOW_HEIGHT, min_h)
+        root.geometry(f"{width}x{height}")
+        center_on_current_monitor(root, width=width, height=height)
 
     # ----- Methods controller can call (UI update API) -----
     def schedule_poll(self, callback, interval_ms: int) -> None:
@@ -572,6 +666,12 @@ class MainWindow(ttk.Frame):
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "set_smooth"):
             target.set_smooth(smooth)
+
+    def set_viewer_background(self, name: str) -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_background"):
+            target.set_background(name)
 
     def set_viewer_crosshair_style(self, style: dict | None) -> None:
         tab = self.tabs.get_tab("Viewer")

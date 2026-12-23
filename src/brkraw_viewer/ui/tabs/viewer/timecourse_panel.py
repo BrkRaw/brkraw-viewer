@@ -2,7 +2,7 @@
 
 One shared plot area (the plot over the whole body height, and to its right one column with the statistics
 table, the Y axis control and Export CSV) under a real tab strip (a ttk.Notebook, styled like the tabs of the main window): "Voxel" (the crosshair voxel timecourse),
-one tab per ROI (colour swatch, label and a close mark inside the tab) and a last "+" tab that adds the next ROI. A
+a "Labels" tab while there is a label layer, one tab per ROI (colour swatch, label and a close mark inside the tab) and a last "+" tab that adds the next ROI. A
 slim handle over the whole width at the top edge folds and unfolds the panel (like the right side panel's handle).
 
 Each tab owns a *page*: an object with the plot-like API the controller already uses for the old ROI plot
@@ -25,9 +25,11 @@ from brkraw_viewer.ui.components.plotter import LineStyle, PlotCanvas, PlotMeta
 from brkraw_viewer.ui.components.yrange import YRangeColumn
 
 VOXEL = "voxel"
+LABELS = "labels"  # the label plot tab: its own widgets instead of the shared plot
 VOXEL_COLOUR = "#3b6ea5"
 STATS_WRAP = 190  # px; wrap of a free text line in the statistics column
 MORE_WIDTH = 5  # characters of the "hidden tabs" button
+MORE_GAP = 2  # pixels between that button and the statistics column under it
 CLOSE_MARK = "\u00d7"
 CLOSE_MARK_HOT = "\u2716"
 TAB_PAD_X = 8
@@ -384,7 +386,7 @@ class TimecoursePanel(ttk.Frame):
 
     def _tab_text(self, key: str, hot: bool = False) -> str:
         page = self.pages[key]
-        if key == VOXEL:
+        if key in (VOXEL, LABELS):
             return page.label
         return f"{page.label}  {CLOSE_MARK_HOT if hot else CLOSE_MARK}"
 
@@ -395,10 +397,12 @@ class TimecoursePanel(ttk.Frame):
         entry: dict[str, Any] = {"frame": frame}
         self._tabs[key] = entry
         kw: dict[str, Any] = {"text": self._tab_text(key)}
-        if key != VOXEL:
+        if key not in (VOXEL, LABELS):
             kw.update(image=self._swatch(colour), compound="left")
         if key == VOXEL or not self.tabs.tabs():
             self.tabs.add(frame, **kw)
+        elif key == LABELS:
+            self.tabs.insert(1, frame, **kw)  # right after Voxel, before the ROI tabs
         else:
             self.tabs.insert(str(self._plus_frame), frame, **kw)
         return page
@@ -512,7 +516,7 @@ class TimecoursePanel(ttk.Frame):
         self._step_tab(-1 if int(getattr(event, "delta", 0)) > 0 else 1)
 
     def _step_tab(self, step: int) -> None:
-        keys = [VOXEL] + self.roi_keys()
+        keys = self.tab_keys()
         if self.current not in keys:
             return
         i = max(0, min(len(keys) - 1, keys.index(self.current) + step))
@@ -526,13 +530,15 @@ class TimecoursePanel(ttk.Frame):
                 self._fit_job = None
 
     def _fit_tabs(self) -> None:
-        """Many tabs: hide the ones far from the selected tab until the strip fits; a button lists them all."""
+        """Many tabs: hide the ROI tabs far from the selected tab until the strip fits; a button lists them all.
+
+        The Voxel and Labels tabs are never hidden."""
         self._fit_job = None
         try:
             if self.folded or not self.winfo_exists() or int(self.tabs.winfo_width()) <= 40:
                 self.more_button.place_forget()
                 return
-            keys = [VOXEL] + self.roi_keys()
+            keys = self.tab_keys()
             for k in keys:
                 self.tabs.tab(self._tabs[k]["frame"], state="normal")
             self.update_idletasks()
@@ -545,26 +551,33 @@ class TimecoursePanel(ttk.Frame):
             if over(width - 3):
                 edge = width - 3 - int(self.more_button.winfo_reqwidth()) - 4
                 cur = keys.index(self.current) if self.current in keys else 0
-                i = 0
+                first = 2 if LABELS in self.pages else 1  # Voxel and Labels stay
+                i = first
                 while over(edge) and i < cur:
                     self.tabs.tab(self._tabs[keys[i]]["frame"], state="hidden")
                     i += 1
                     self.update_idletasks()
                 j = len(keys) - 1
-                while over(edge) and j > cur:
+                while over(edge) and j > max(cur, first - 1):
                     self.tabs.tab(self._tabs[keys[j]]["frame"], state="hidden")
                     j -= 1
                     self.update_idletasks()
-                self._hidden = i + (len(keys) - 1 - j)
+                self._hidden = (i - first) + (len(keys) - 1 - j)
             self._rebuild_more()
             if self._hidden:
                 self.more_button.configure(text=f"{FOLD_OPEN} {self._hidden}")
-                self.more_button.place(in_=self.tabs, relx=1.0, x=-2, y=0, anchor="ne")
+                self.more_button.place(in_=self.tabs, relx=1.0, x=-2, y=0, anchor="ne", height=self._more_height())
                 self.more_button.lift()
             else:
                 self.more_button.place_forget()
         except tk.TclError:
             return
+
+    def _more_height(self) -> int:
+        """Height of the hidden-tabs button: it ends ``MORE_GAP`` above the body (plot and statistics)."""
+        strip = int(self.body.winfo_rooty()) - int(self.tabs.winfo_rooty())
+        height = int(self.more_button.winfo_reqheight())
+        return min(height, strip - MORE_GAP) if strip > MORE_GAP else height
 
     def hidden_tabs(self) -> int:
         """How many tabs the strip hides (the number on the button)."""
@@ -580,10 +593,10 @@ class TimecoursePanel(ttk.Frame):
         except tk.TclError:
             line = 24
         per_column = max(8, (int(self.winfo_screenheight()) - 120) // max(line, 1))
-        for n, key in enumerate([VOXEL] + self.roi_keys()):
+        for n, key in enumerate(self.tab_keys()):
             page = self.pages[key]
             kw: dict[str, Any] = {}
-            if key != VOXEL:
+            if key not in (VOXEL, LABELS):
                 kw.update(image=self._swatch(page.colour), compound="left")
             if n and n % per_column == 0:
                 kw["columnbreak"] = 1
@@ -601,7 +614,7 @@ class TimecoursePanel(ttk.Frame):
 
     def _recolour(self, page: TimecoursePage) -> None:
         entry = self._tabs.get(page.key)
-        if entry is not None and page.key != VOXEL:
+        if entry is not None and page.key not in (VOXEL, LABELS):
             self.tabs.tab(entry["frame"], image=self._swatch(page.colour))
         if page.key == self.current:
             self._render(page)
@@ -624,6 +637,21 @@ class TimecoursePanel(ttk.Frame):
             self.unfold()  # the first ROI unfolds the panel; a panel the user folded stays folded
         self._fit_later()
         return page
+
+    def add_labels(self, make_view: Callable[[tk.Misc, Callable[[], bool]], tk.Widget]) -> tk.Widget:
+        """The "Labels" tab; ``make_view(parent, is_shown)`` builds its content once. Returns the content."""
+        if LABELS not in self.pages:
+            self._make_page(LABELS, label="Labels", colour=VOXEL_COLOUR)
+            entry = self._tabs[LABELS]
+            view = make_view(entry["frame"], lambda: not self.folded and self.current == LABELS)
+            view.place(x=0, y=0, relwidth=1, relheight=1)
+            entry["view"] = view
+            self._fit_later()
+        return self._tabs[LABELS]["view"]
+
+    def remove_labels(self) -> None:
+        if LABELS in self.pages:
+            self.remove_page(LABELS)  # destroys the tab's frame and the content with it
 
     def remove_page(self, key: str) -> None:
         if key == self.current and key in self.pages:
@@ -655,9 +683,12 @@ class TimecoursePanel(ttk.Frame):
             self.tabs.select(frame)
         finally:
             self._busy = False
-        self._place_body(frame)
+        if key == LABELS:
+            self.body.place_forget()  # the tab has its own content
+        else:
+            self._place_body(frame)
         page = self.pages[key]
-        self.set_caption(page.title if key != VOXEL else "")
+        self.set_caption(page.title if key not in (VOXEL, LABELS) else "")
         self._render(page)
         self._fit_later()
         if changed and notify and self._on_select is not None:
@@ -667,11 +698,17 @@ class TimecoursePanel(ttk.Frame):
         self.caption_var.set(text)
 
     def roi_keys(self) -> list[str]:
-        return [k for k in self.pages if k != VOXEL]
+        return [k for k in self.pages if k not in (VOXEL, LABELS)]
+
+    def tab_keys(self) -> list[str]:
+        """Every tab in strip order: Voxel, Labels (when present), the ROIs."""
+        return [VOXEL] + ([LABELS] if LABELS in self.pages else []) + self.roi_keys()
 
     # ----- drawing -----
 
     def _render(self, page: TimecoursePage) -> None:
+        if page.key == LABELS:
+            return
         kind, args, _kw = page._draw
         self.export_button.configure(state="normal" if page.on_export is not None else "disabled")
         if kind == "stats":
@@ -891,7 +928,7 @@ class TimecoursePanel(ttk.Frame):
             self._on_add()
 
     def _delete_clicked(self, key: str) -> None:
-        if key == VOXEL:
+        if key in (VOXEL, LABELS):
             return
         if self._on_delete is not None:
             self._on_delete(key)

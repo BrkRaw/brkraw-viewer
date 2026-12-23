@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brkraw-viewer"
-version = "0.6.0b3"
+version = "0.6.0b4"
 description = "BrkRaw scan viewer plugin for brkraw CLI."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -24,7 +24,7 @@ classifiers = [
 
 [project.optional-dependencies]
 accel = [
-  "brkraw-viewer-accel==0.6.0b1",
+  "brkraw-viewer-accel==0.6.0b4",
 ]
 docs = [
   "mkdocs-material>=9.5.0",

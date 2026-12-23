@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -26,6 +27,21 @@ def _blocker(name: str):
         )
 
     return _fail
+
+
+def pytest_configure(config):
+    """Captured log lines carry a millisecond time (runs before pytest's logging plugin reads the options)."""
+    if not config.getoption("log_format"):
+        config.option.log_format = "%(asctime)s.%(msecs)03d %(levelname).1s %(name)s: %(message)s"
+    if not config.getoption("log_date_format"):
+        config.option.log_date_format = "%H:%M:%S"
+
+
+@pytest.fixture(autouse=True)
+def _viewer_debug_lines(caplog):
+    """The viewer's DEBUG lines are captured in every test; pytest prints them for a failed test only."""
+    for name in ("brkraw.viewer", "brkraw_viewer", "brkraw.manager"):
+        caplog.set_level(logging.DEBUG, logger=name)
 
 
 @pytest.fixture(autouse=True)

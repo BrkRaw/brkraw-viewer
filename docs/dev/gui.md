@@ -52,7 +52,7 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
 - **Settings form.** The Config tab builds its fields from `builtin_fields()` and from `settings_schema` of extensions,
   hooks and CLI plugins (format in [Viewer API](viewer-api.md#settings-schema-config-tab)); keys with no definition
   are shown under "Not documented". Save keeps the comments and unknown keys of `config.yaml`; **Edit as YAML...** is under the "..." menu.
-- **Plugin manager.** `open_plugin_manager(parent, on_changed, kinds)` opens the one Plugin manager window; there is no Plugins tab.
+- **Plugin manager.** `open_plugin_manager(parent, on_changed, kinds)` opens the one Plugin manager window; the main window has no tab of its own for it.
   The Extensions menu opens it with `kinds=["viewer-extension"]` and the Config tab's Packages section with `["cli"]`.
 - **NIfTI mode.** `NiftiModeMixin` (`app/controller/nifti_mode.py`): `open_nifti_folder`, `open_nifti_file`, `nifti_show`,
   `add_nifti_layer` and `add_nifti_label_layer`; `nifti_mode` is true while a folder is open. World space is RAS mm: a NIfTI

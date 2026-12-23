@@ -116,6 +116,8 @@ class PlotCanvas(ttk.Frame):
         self._last_plot_bounds: Optional[Tuple[int, int, int, int]] = None
         self._last_x_bounds: Optional[Tuple[float, float]] = None
         self._x_gap: int = X_TICK_GAP_PX
+        # texts a very low canvas has room for: title, x title, x ticks, y ticks
+        self._show_title = self._show_x_title = self._show_x_ticks = self._show_y_ticks = True
         self._capture_btn: Optional[tk.Widget] = None
         self._capture_icon: Optional[tk.PhotoImage] = None
 
@@ -385,6 +387,23 @@ class PlotCanvas(ttk.Frame):
         last_row = max(line_h + 4 if self._meta.x_label else 0, overlay_h)
         pad_b = max(36, self._x_gap + line_h + 4 + last_row)
 
+        # A canvas too low for all of it leaves texts out, one after the other, instead of cutting them
+        # or drawing them over each other: the title, the x title, the x ticks, at last the y ticks.
+        self._show_title = self._show_x_title = self._show_x_ticks = self._show_y_ticks = True
+        edge = line_h // 2 + 2  # half a y tick label above and below the plot
+
+        def too_low() -> bool:
+            return h - pad_t - pad_b < PLOT_MIN_PX
+
+        if too_low() and self._meta.title:
+            self._show_title, pad_t = False, edge
+        if too_low() and self._meta.x_label:
+            self._show_x_title, pad_b = False, self._x_gap + line_h + 4 + overlay_h
+        if too_low():
+            self._show_x_title, self._show_x_ticks, pad_b = False, False, edge
+        if too_low():
+            self._show_title, self._show_y_ticks, pad_t, pad_b = False, False, 2, 2
+
         # The side margins depend on the tick texts, which are known only once drawn: draw, measure,
         # and draw again when a label does not fit.
         pad_l, pad_r = 64, 16
@@ -456,7 +475,7 @@ class PlotCanvas(ttk.Frame):
         )
 
         # Title and labels
-        if self._meta.title:
+        if self._meta.title and self._show_title:
             c.create_text(
                 (plot_l + plot_r) // 2,
                 6,
@@ -465,7 +484,7 @@ class PlotCanvas(ttk.Frame):
                 anchor="n",
             )
 
-        if self._meta.x_label:
+        if self._meta.x_label and self._show_x_title:
             half = (self._text_size(self._meta.x_label)[0] + 1) // 2
             c.create_text(
                 max(half, min((plot_l + plot_r) // 2, overlay_left - 4 - half)),
@@ -570,17 +589,17 @@ class PlotCanvas(ttk.Frame):
                 break
         else:
             x_values = x_values[:1]  # not even two ticks fit side by side
-        for v in x_values:
+        for v in x_values if self._show_x_ticks else []:
             c.create_text(x_pos(v), b + self._x_gap, text=x_fmt(v), fill=self.theme.tick, anchor="n", tags="xtick")
 
         # y labels: fewer ticks when the plot is low, and distinct labels
         step = max(Y_TICK_MIN_PX, self._text_size("0g")[1] + 4)
         ny = max(1, min(ny, int((b - t) // step)))
         y_values = [y_min + (y_max - y_min) * j / ny for j in range(ny + 1)]
-        labels = distinct_labels(y_values, y_fmt)
-        if b - t < self._text_size("0g")[1]:
+        labels = tick_labels(y_values, y_fmt)
+        if b - t < self._text_size("0g")[1] + 2:
             labels = labels[:1]  # not even two labels fit above each other
-        for j, text in enumerate(labels):
+        for j, text in enumerate(labels if self._show_y_ticks else []):
             y = b - int((b - t) * j / ny)
             c.create_text(l - Y_TICK_GAP_PX, y, text=text, fill=self.theme.tick, anchor="e", tags="ytick")
 
@@ -804,7 +823,7 @@ class PlotCanvas(ttk.Frame):
             c.create_rectangle(x0, y1, x1, b, outline="", fill="#6aa6ff")
 
             # label (skip if too crowded)
-            if bw >= 40:
+            if bw >= 40 and self._show_x_ticks:
                 c.create_text((x0 + x1) // 2, b + self._x_gap, text=self._bar_labels[i], fill=self.theme.tick, anchor="n")
 
     def _on_click_event(self, event: tk.Event) -> None:
@@ -827,6 +846,7 @@ class PlotCanvas(ttk.Frame):
 
 
 Y_TICK_MIN_PX = 28  # the least height (px) one y tick label may take
+PLOT_MIN_PX = 10  # the least height of the plot area
 Y_TICK_GAP_PX = 6  # between a y tick label and the axis
 X_TICK_GAP_PX = 6  # the least gap between the axis and an x tick label
 
@@ -850,6 +870,38 @@ def distinct_labels(values: Sequence[float], fmt: Callable[[float], str] | None 
     for digits in range(2, 10):
         labels = [f"{v:.{digits}g}" for v in values]
         if len(set(labels)) == len(set(values)):
+            break
+    return labels
+
+
+def tick_labels(values: Sequence[float], fmt: Callable[[float], str] | None = None) -> list[str]:
+    """Texts of the equally spaced ticks ``values``: none is off by more than 5 % of the tick distance, and
+    all have the same number of decimals. ``fmt`` is kept when it does that; else its notation (fixed or
+    exponent) gets as many decimals as needed."""
+    labels = distinct_labels(values, fmt)
+    if len(values) < 2 or not all(math.isfinite(v) for v in values):
+        return labels
+    step = abs(values[-1] - values[0]) / (len(values) - 1)
+    if not step:
+        return labels
+    values = [0.0 if abs(v) < step * 1e-6 else v for v in values]  # no "-0.0" from rounding errors
+
+    def exact(texts: list[str]) -> bool:
+        try:
+            return all(abs(float(t) - v) <= step * 0.05 for t, v in zip(texts, values))
+        except ValueError:
+            return False
+
+    def decimals(text: str) -> int:
+        return len(text.lower().partition("e")[0].partition(".")[2])
+
+    if exact(labels) and len({decimals(t) for t in labels}) == 1:
+        return labels
+    top = max(abs(v) for v in values)
+    exponent = any("e" in t.lower() for t in labels) or top >= 1e7 or top < 1e-4
+    for digits in range(18):
+        labels = [f"{v:.{digits}{'E' if exponent else 'f'}}" for v in values]
+        if exact(labels):
             break
     return labels
 

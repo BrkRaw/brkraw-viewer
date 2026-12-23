@@ -57,7 +57,7 @@ def test_entry_point_and_version(env):
     api = env.viewer_api
     assert isinstance(api, ViewerAPI)
     assert env.viewer_api is api
-    assert api.api_version == "1.1" and isinstance(api.api_version, str)
+    assert api.api_version == "1.2" and isinstance(api.api_version, str)
     assert getattr(env, "viewer_api", None) is api
 
 

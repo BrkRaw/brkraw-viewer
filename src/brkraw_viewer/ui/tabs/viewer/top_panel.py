@@ -346,8 +346,23 @@ class ViewerTopPanel(ttk.Frame):
         self._zoom_scale.set(1.0)
         self._zoom_scale.grid(row=0, column=0, sticky="ew")
 
+        # One toggle for the 2D views and the 3D view.
+        background_row = ttk.Frame(self.control_frame)
+        background_row.grid(row=3, column=0, columnspan=2, sticky="w", pady=(row_gap, 0))
+        ttk.Label(background_row, text="Background:").pack(side=tk.LEFT, padx=(0, COL_GAP))
+        getter = getattr(callbacks, "viewer_background", None)
+        self._background_var = tk.StringVar(master=self, value=str(getter()) if callable(getter) else "black")
+        self.background_radios: dict = {}
+        for label, value in (("Black", "black"), ("White", "white")):
+            radio = ttk.Radiobutton(
+                background_row, text=label, value=value, variable=self._background_var,
+                command=lambda: self._on_background(callbacks),
+            )
+            radio.pack(side=tk.LEFT, padx=(0, 4))
+            self.background_radios[value] = radio
+
         self.layer_style_frame = ttk.LabelFrame(self.control_frame, text="Layer", padding=frame_pad)
-        self.layer_style_frame.grid(row=3, column=0, columnspan=2, pady=(row_gap, 0), sticky="ew")
+        self.layer_style_frame.grid(row=4, column=0, columnspan=2, pady=(row_gap, 0), sticky="ew")
         self.layer_style_frame.columnconfigure(0, weight=1)
 
         # Layers is not foldable: its own always-expanded frame, pinned to the bottom of the side panel
@@ -398,9 +413,12 @@ class ViewerTopPanel(ttk.Frame):
 
     def _all_open_width(self) -> int:
         """Width that fits every section expanded: handle, sash, vertical scrollbar and the widest section
-        (or the Layers box) with the crosshair line unwrapped. Measured with the bodies shown for a moment."""
+        (or the Layers box) with the crosshair line unwrapped. Measured with the bodies and the Colormap card
+        of an image layer shown for a moment."""
         hidden = [sec for sec in self._sections.values() if not sec.expanded]
+        card: list = []
         try:
+            card = self.layers_box.open_card_for_measure()
             for sec in hidden:
                 sec.body.grid()
             self._inner.update_idletasks()
@@ -413,6 +431,11 @@ class ViewerTopPanel(ttk.Frame):
         except tk.TclError:
             return MIN_PANEL_WIDTH
         finally:
+            for widget in card:
+                try:
+                    widget.grid_remove()
+                except tk.TclError:
+                    pass
             for sec in hidden:
                 try:
                     sec.body.grid_remove()
@@ -481,6 +504,32 @@ class ViewerTopPanel(ttk.Frame):
 
     def default_width(self) -> int:
         return int(self._default_width)
+
+    @property
+    def chosen_width(self) -> int | None:
+        """The width the user chose (None = default)."""
+        return self._width
+
+    @property
+    def chosen_layers_height(self) -> int | None:
+        """The Layers box height the user chose (None = what the box needs)."""
+        return self._layers_height
+
+    def set_crosshair(self, show: bool | None = None, style: dict | None = None) -> None:
+        """The crosshair controls follow a restored look (no callback)."""
+        if show is not None:
+            self._crosshair_var.set(bool(show))
+        if style is None:
+            return
+        from brkraw_viewer.core.crosshair import normalize_crosshair_style
+
+        norm = normalize_crosshair_style(style)
+        self._ch_color = tuple(norm["color"])
+        self._ch_width_var.set(str(norm["width"]))
+        self._ch_style_var.set(str(norm["style"]))
+        self._ch_gap_var.set(bool(norm["gap"]))
+        hexc = "#%02x%02x%02x" % self._ch_color
+        self._ch_swatch.configure(bg=hexc, activebackground=hexc)
 
     def set_panel_width(self, width: int, *, save: bool = True) -> int:
         """Set the panel width (what a sash drag does); limited to ``MIN_PANEL_WIDTH`` and what leaves the
@@ -789,6 +838,16 @@ class ViewerTopPanel(ttk.Frame):
         self._ch_swatch.configure(bg=hexc, activebackground=hexc)
         self._on_crosshair_style(callbacks)
 
+    def set_background(self, name: str) -> None:
+        """The toggle follows the controller (no callback)."""
+        if self._background_var.get() != name:
+            self._background_var.set(name)
+
+    def _on_background(self, callbacks) -> None:
+        handler = getattr(callbacks, "on_viewer_background_change", None)
+        if callable(handler):
+            handler(self._background_var.get())
+
     def _on_rgb(self, callbacks) -> None:
         handler = getattr(callbacks, "on_viewer_rgb_toggle", None)
         if callable(handler):
@@ -965,6 +1024,8 @@ class ViewerTopPanel(ttk.Frame):
             self._sync_crosshair_state()  # the settings still follow the Crosshair check
             try:
                 self.layers_box._refresh_opacity()  # the Opacity field follows the layer, not this switch
+                if enabled:
+                    self.layers_box.colormap_card.sync_states()  # the negative row follows its switch
             except Exception:
                 pass
 
