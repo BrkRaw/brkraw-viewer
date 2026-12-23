@@ -1,4 +1,4 @@
-# Viewer API for extensions (`viewer_api`, version 1.1)
+# Viewer API for extensions (`viewer_api`, version 1.2)
 
 `viewer_api` is the supported way for an extension or hook to read and drive the core Viewer tab.
 It replaces the private-field route of [howto.md](howto.md) section 3-2 and implements the draft of
@@ -13,9 +13,10 @@ if api is None:
 ```
 
 - `app.viewer_api` (also `ViewerController.viewer_api`) returns one `ViewerAPI`; it is created on first use.
-- `api.api_version` is the string `"1.1"`. Additive changes keep the major number; a breaking change bumps it.
+- `api.api_version` is the string `"1.2"`. Additive changes keep the major number; a breaking change bumps it.
   Test the version before using calls newer than 1.0. Version 1.1 first shipped with brkraw-viewer 0.6.0b3;
-  an extension that needs it checks `api.api_version` (the viewer 0.6.0b2 has 1.0).
+  an extension that needs it checks `api.api_version` (the viewer 0.6.0b2 has 1.0). Version 1.2 adds signed colour
+  maps to the layer style and first ships with brkraw-viewer 0.6.0b4.
 - `api.layers`, `api.rois`, `api.view`, `api.timecourse`, `api.loading`, `api.movie`, `api.events` and
   `api.overlays` are the sub-APIs below (`api.timecourse`, `api.loading` and `api.movie` are new in 1.1).
 
@@ -28,7 +29,27 @@ if api is None:
 
 ## `api.layers`
 
-The existing `LayersAPI` (LayerHandle surface), unchanged. `ViewerController.layers_api` still returns the same object.
+The existing `LayersAPI` (LayerHandle surface). `ViewerController.layers_api` still returns the same object.
+
+Added in 1.2:
+
+| Call | Result |
+|---|---|
+| `list_colormaps()` | tuple of the colour map names a layer takes: the built-in ones, then the maps saved in the colour map editor |
+| `get_style(layer_id)` | `{cmap, window, alpha, interpolation, negative, neg_cmap, neg_window}` of a layer; `"base"` is the shown scan |
+| `set_style(layer_id, **fields)` | changes any of these fields; a bad field raises `ValueError` and changes nothing |
+
+The `LayerInfo` entries of `list_layers()` also carry `window`, `negative`, `neg_cmap` and `neg_window`; for the shown
+scan read `get_style("base")`.
+
+Signed styles: `negative` (bool) switches the negative map `neg_cmap` on. Then values at or above the low end of
+`window` (at least 0) take `cmap`, values at or below `-low` of `neg_window` take `neg_cmap`, and what lies between is
+transparent. `neg_window` holds magnitudes `(low, high)` with `0 <= low < high`; `None` mirrors the positive range.
+
+```python
+api.layers.set_style(layer_id, cmap="reds-w", window=(2.0, 10.0),
+                     negative=True, neg_cmap="blues-w", neg_window=(2.0, 8.0))
+```
 
 ## `api.rois`
 
@@ -77,7 +98,7 @@ The Timecourse panel under the viewports.
 | Property | Notes |
 |---|---|
 | `is_open` | `True` while the panel is unfolded; set `True` to unfold, `False` to fold (any other value raises `ValueError`). Without a window it reads `False`, and setting it raises `ValueError` |
-| `selected` | the shown tab, `"voxel"` or a ROI id; set it like clicking that tab (`ValueError` for any other key). Works without a window: it reads and sets the selected ROI |
+| `selected` | the shown tab, `"voxel"`, `"labels"` (1.2: while there is a label layer, with a window) or a ROI id; set it like clicking that tab (`ValueError` for any other key). Without a window it reads and sets the selected ROI |
 
 ## `api.loading` (1.1)
 
@@ -163,7 +184,7 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
 
 ## `api.plots`
 
-`viewer_api.plots.show(title, x, entries, *, x_label="time (s)", y_label="signal", window="extension") -> str` draws curves in the label plot window (one window per `window` key) and returns the key.
+`viewer_api.plots.show(title, x, entries, *, x_label="time (s)", y_label="signal", window="extension") -> str` draws curves in a plot window (one window per `window` key) and returns the key.
 
 - `x`: sequence of numbers. `entries`: sequence of dicts with `value` (integer label value) and `mean` (numbers, same length as `x`) required, and `name` (str), `colour` ((r, g, b), 0-255; default from the label palette) and `sem` (same length as `x`; the band is mean -/+ sem) optional.
 - Showing an existing `window` key replaces its data. The window offers a CSV export of the visible curves.
@@ -268,10 +289,13 @@ One style model, `brkraw_viewer.core.layers.DisplayStyle`, holds the style field
 | `window` | `None` (Auto) or a finite `(lo, hi)` pair with `hi > lo`, as floats |
 | `alpha` | opacity, 0.0 to 1.0 |
 | `interpolation` | `"linear"` or `"nearest"` (`DisplayStyle.smooth` is `interpolation == "linear"`) |
+| `negative` | `True` or `False`: the negative map is on (default `False`) |
+| `neg_cmap` | colormap name of the negative side, a non-empty str (default `"blues-w"`) |
+| `neg_window` | `None` (mirrors the positive range) or magnitudes `(low, high)` with `0 <= low < high` |
 
 `DisplayStyle.update(**fields)` checks every field with the shared `check_cmap`, `check_window`, `check_alpha` and `check_interpolation` rules before it changes any, and raises `LayerError` (named by the field, form `name: got X, expected Y`) for an unknown field or a bad value. `Layer` and `LayerStack` use the same rules.
 
-`ViewerController.set_display_style(target, **fields)` is the one path of every style change (the Layer frame of the Layers box and `api.view.window` go through it). `target` is `"base"` (the shown scan), `"underlay"` (the shown scan drawn over the underlay: `cmap`, `alpha`, `interpolation`; `window` is the underlay's own) or the id of an image, label or rgb layer. All fields are checked before any applies; a bad value raises `ValueError` (`LayerError` for a layer) naming the field, and an unknown field, or the base layer id given as a layer, raises `ValueError`. It re-renders the views. It is a controller method, not part of `viewer_api`; extensions use `api.view.window` and the layers API for the base window and layer styles.
+`ViewerController.set_display_style(target, **fields)` is the one path of every style change (the Layer frame of the Layers box and `api.view.window` go through it). `target` is `"base"` (the shown scan), `"underlay"` (the shown scan drawn over the underlay: `cmap`, `alpha`, `interpolation`; `window` is the underlay's own) or the id of an image, label or rgb layer. All fields are checked before any applies; a bad value raises `ValueError` (`LayerError` for a layer) naming the field, and an unknown field, or the base layer id given as a layer, raises `ValueError`. It re-renders the views. It is a controller method, not part of `viewer_api`; extensions use `api.view.window` and the layers API (`get_style`, `set_style`) for the base window and layer styles.
 
 ## Settings schema (Config tab)
 
@@ -302,7 +326,7 @@ Code: `src/brkraw_viewer/ui/tabs/config/settings_form.py` (`fields_from_schema`,
 
 ## Plugin manager window
 
-`brkraw_viewer.ui.windows.plugin_manager.open_plugin_manager(parent, on_changed=None, kinds=None, runner=...)` opens the one Plugin manager window and returns the `tk.Toplevel`. `kinds` filters the plugins by kind (**Install extensions...** in the Extensions menu passes `["viewer-extension"]`, **Install hooks...** in the Hook gear menu passes `["hook"]`, and the Config tab's **Manage packages...** passes `["cli"]`); `on_changed(action, message)` is called after an install, update or remove. The main window has no Plugins tab: open the window from one of these entries. See [Plugin manager](../user/plugins.md).
+`brkraw_viewer.ui.windows.plugin_manager.open_plugin_manager(parent, on_changed=None, kinds=None, runner=...)` opens the one Plugin manager window and returns the `tk.Toplevel`. `kinds` filters the plugins by kind (**Install extensions...** in the Extensions menu passes `["viewer-extension"]`, **Install hooks...** in the Hook gear menu passes `["hook"]`, and the Config tab's **Manage packages...** passes `["cli"]`); `on_changed(action, message)` is called after an install, update or remove. The main window has no tab of its own for it: open the window from one of these entries. See [Plugin manager](../user/plugins.md).
 
 ## Underlay
 

@@ -24,16 +24,16 @@ def _font(tree: ttk.Treeview, style: str, default: str) -> tkfont.Font:
         return tkfont.Font(root=tree, font=name)
 
 
-def content_widths(tree: ttk.Treeview) -> Dict[str, int]:
+def content_widths(tree: ttk.Treeview, pad: int = PAD) -> Dict[str, int]:
     """Width each column needs: the longest cell or the heading, plus padding (no maximum)."""
     body = _font(tree, "Treeview", "TkDefaultFont")
     head = _font(tree, "Treeview.Heading", "TkHeadingFont")
     out: Dict[str, int] = {}
     for col in ("#0", *tree.cget("columns")):
-        widest = head.measure(str(tree.heading(col, "text"))) + PAD
+        widest = head.measure(str(tree.heading(col, "text"))) + pad
         for item in tree.get_children():
             value = tree.item(item, "text") if col == "#0" else tree.set(item, col)
-            widest = max(widest, body.measure(str(value)) + (TREE_PAD if col == "#0" else PAD))
+            widest = max(widest, body.measure(str(value)) + (TREE_PAD if col == "#0" else pad))
         out[str(col)] = max(widest, MIN_WIDTH)
     return out
 

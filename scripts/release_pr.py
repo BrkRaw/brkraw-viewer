@@ -337,19 +337,21 @@ def get_changed_files(base_ref: str) -> list[str]:
     return changed_files
 
 
-def run_release_prep(version: str, remote: str) -> None:
+def run_release_prep(version: str, *, dry_run: bool) -> None:
     logger.debug("> Running release_prep.py")
-    run_cmd(
-        [
-            str(Path(__file__).resolve().parent / ".." / ".venv" / "bin" / "python"),
-            str(RELEASE_PREP_SCRIPT),
-            "--version",
-            version,
-            "--fetch-tags",
-            "--remote",
-            remote,
-        ]
-    )
+    args = [
+        str(Path(__file__).resolve().parent / ".." / ".venv" / "bin" / "python"),
+        str(RELEASE_PREP_SCRIPT),
+        "--version",
+        version,
+        # The contributors page is refreshed (from GitHub) and committed before this step.
+        "--skip-contributors",
+    ]
+    if dry_run:
+        args.append("--dry-run")
+    result = run_cmd(args)
+    if result.stdout.strip():
+        logger.info("%s", result.stdout.rstrip())
 
 
 def run_update_contributors(repo: str) -> None:
@@ -472,8 +474,16 @@ def main() -> int:
     )
 
     # 2) release prep changes
-    run_release_prep(args.version, args.remote_upstream)
-    release_prep_group = [README_PATH, PYPROJECT_PATH]
+    run_release_prep(args.version, dry_run=args.dry_run)
+    release_prep_group = [
+        README_PATH,
+        PYPROJECT_PATH,
+        REPO_ROOT / "src" / "accel" / "pyproject.toml",
+        REPO_ROOT / "src" / "accel" / "Cargo.toml",
+        REPO_ROOT / "src" / "brkraw_viewer" / "__init__.py",
+        REPO_ROOT / "CITATION.cff",
+        REPO_ROOT / "docs" / "index.md",
+    ]
     commit_if_changed(
         args.prep_message.format(version=args.version),
         release_prep_group,

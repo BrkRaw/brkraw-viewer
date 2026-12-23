@@ -10,6 +10,8 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, Dict, Optional, Tuple
 
+from brkraw_viewer.utils import debug_log
+
 LAYOUT_1X3 = "1x3"
 LAYOUT_2X2 = "2x2"
 LAYOUT_SINGLE = "single"
@@ -136,6 +138,7 @@ class ViewportLayout:
         self._layout, self._single = self._read()
         self.toggles: Optional[LayoutToggles] = None
         self._mosaic: Optional[tk.Misc] = None
+        debug_log.event("layout", "start layout=%s picked=%s", self._layout, self._single)
         self.apply()
 
     @property
@@ -178,6 +181,7 @@ class ViewportLayout:
         return True
 
     def _finish(self) -> None:
+        debug_log.event("layout", "change layout=%s picked=%s", self._layout, self._single)
         if self.toggles is not None and self.toggles.value != self._layout:
             self.toggles.select(self._layout, notify=False)
         self.apply()

@@ -39,6 +39,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Resolve versions
         id: ver
         shell: python
@@ -144,6 +147,26 @@ jobs:
           fetch("brkraw", os.environ["BRKRAW"])
           if os.environ["EVENT"] != "push":
               fetch("brkraw_viewer", os.environ["VIEWER"])
+      - name: Build accelerator wheel from source
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: src/accel
+          target: x64
+          args: --release --out ../../tools/windows-installer/wheels
+      - name: Check accelerator wheel
+        shell: python
+        env:
+          EVENT: ${{ github.event_name }}
+          VIEWER: ${{ steps.ver.outputs.viewer }}
+        run: |
+          import os
+          from pathlib import Path
+          wheels = sorted(p.name for p in Path("tools/windows-installer/wheels").glob("brkraw_viewer_accel-*.whl"))
+          assert len(wheels) == 1, "expected one accelerator wheel, found %s" % wheels
+          # A push builds both from the branch, where the versions meet only at release preparation.
+          if os.environ["EVENT"] != "push":
+              want = "brkraw_viewer_accel-%s-" % os.environ["VIEWER"]
+              assert wheels[0].startswith(want), "%s does not match viewer %s" % (wheels[0], os.environ["VIEWER"])
       - name: Build installer
         shell: pwsh
         working-directory: tools/windows-installer
@@ -163,6 +186,7 @@ jobs:
     needs: build
     runs-on: windows-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: BrkRaw-Setup
@@ -221,6 +245,12 @@ jobs:
           } catch {
             Fail $_.Exception.Message
           }
+      - name: Check the 3D engine is the accelerator
+        shell: pwsh
+        run: |
+          $py = Join-Path $env:LOCALAPPDATA "BrkRaw\tools\brkraw\Scripts\python.exe"
+          & $py tools/check_accel_engine.py
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::3D engine of the installed viewer is not the accelerator"; exit 1 }
       - name: Uninstall and check removal
         shell: pwsh
         run: |

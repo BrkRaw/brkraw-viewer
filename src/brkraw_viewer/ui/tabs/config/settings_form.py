@@ -5,7 +5,7 @@ extension schemas, comment-preserving save) that need no display, and ``Settings
 
 Field format (also used by ``settings_schema`` of extensions, hooks and CLI plugins)::
 
-    {"key": "viewer.cache.max_items",   # dotted path in config.yaml
+    {"key": "viewer.myext.max_items",   # dotted path in config.yaml
      "type": "int",                      # bool | int | float | str | choice | table
      "description": "...", "default": 10,
      "range": [0, 100],                  # int / float only
@@ -37,6 +37,8 @@ from brkraw_viewer.ui.components.tooltip import Tooltip
 
 logger = logging.getLogger("brkraw.viewer")
 
+# Keys the viewer never read: not listed, and ignored (kept as they are) in a config.yaml that still has them.
+REMOVED_KEYS = frozenset({"viewer.cache.enabled", "viewer.cache.max_items"})
 UNDOCUMENTED = "Not documented"
 OTHER_SECTION = "Other"
 SECTIONS: List[str] = [
@@ -91,9 +93,7 @@ def builtin_fields() -> List[Field]:
         _f("viewer.view.flatten_frame_groups", "bool", "Viewer > Display", "Scans with several frame axes (5 or more dimensions): one frame slider over all frames in the order of brkraw convert -F (off: one slider per frame group)."),
         _f("viewer.view3d.step", "float", "Viewer > 3D view", "Ray step of the 3D view in voxels (smaller is finer and slower).", range=(0.25, 8), default=1.0),
         _f("viewer.view3d.ambient", "float", "Viewer > 3D view", "Ambient light share of the shaded 3D surfaces (0 to 1).", range=(0, 1), default=0.35),
-        _f("viewer.view3d.background", "choice", "Viewer > 3D view", "Background colour of the 3D view.", choices=["black", "gray", "white"], default="black"),
-        _f("viewer.cache.enabled", "bool", "Viewer > Cache", "Cache loaded scan data in memory to speed up space/pose changes."),
-        _f("viewer.cache.max_items", "int", "Viewer > Cache", "Maximum scan/reco entries kept (LRU; 0 disables caching).", range=(0, 1000)),
+        _f("viewer.view3d.background", "choice", "Viewer > 3D view", "Background colour of the 3D view while the Control box is on Black (White there wins).", choices=["black", "gray", "white"], default="black"),
         _f("viewer.cache.memory_limit_mb", "str", "Viewer > Cache", "Ask before a load larger than this (MB; \"auto\" = 16 % of memory; 0 = never ask)."),
         _f("viewer.cache.hook_memory_percent", "int", "Viewer > Cache", "Ask when a hook's peak passes this percent of memory (0 = off).", range=(0, 100)),
         _f("viewer.registry.path", "str", "Registry", "Registry file (relative to the config folder)."),
@@ -115,6 +115,8 @@ def default_values() -> Dict[str, Any]:
             viewer[k] = merged
         else:
             viewer.setdefault(k, copy.deepcopy(v))
+    for key in REMOVED_KEYS:  # brkraw's own defaults may still carry them
+        _remove(data, key)
     return data
 
 
@@ -231,7 +233,7 @@ def undocumented_fields(values: Dict[str, Any], known: Iterable[str]) -> List[Fi
     def walk(prefix: str, node: Dict[str, Any]) -> None:
         for k, v in node.items():
             key = f"{prefix}.{k}" if prefix else str(k)
-            if key in known_set:
+            if key in known_set or key in REMOVED_KEYS:
                 continue
             kind = infer_type(v)
             if kind == "group":

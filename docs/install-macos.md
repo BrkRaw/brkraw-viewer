@@ -29,9 +29,9 @@ You only need to do this once.
 
 ## First start
 
-The first start installs Python and BrkRaw. A notification says "Installing BrkRaw, this takes a few
+The first start installs Python and BrkRaw, with the Rust engine for the 3D view. A notification says "Installing BrkRaw, this takes a few
 minutes". The app needs an internet connection at this point, because `uv` downloads Python 3.12. The
-`brkraw` and `brkraw-viewer` packages themselves are bundled in the app. When the install ends, the viewer
+`brkraw`, `brkraw-viewer` and accelerator (`brkraw-viewer-accel`) packages themselves are bundled in the app. When the install ends, the viewer
 opens. Later starts open the viewer directly.
 
 If the install fails, an alert names the log file to check (see below).
@@ -68,7 +68,7 @@ export PATH="$HOME/Library/Application Support/BrkRaw/bin:$PATH"
 
 ## Adding plugins
 
-The simplest way is the **Plugins** tab of the viewer, which uses the uv bundled in the app (see [Plugin manager](user/plugins.md)). The manual steps below do the same from a terminal.
+The simplest way is the Plugin manager of the viewer (**Extensions** menu, **Install extensions...**), which can use the uv bundled in the app (see [Plugin manager](user/plugins.md)). The manual steps below do the same from a terminal.
 
 The viewer and `brkraw` live in one `uv` tool environment, so a plugin must be installed into that same
 environment. The environment is in the folder `tools` under the support folder; `uv` is bundled in the app
@@ -80,10 +80,11 @@ SUPPORT="$HOME/Library/Application Support/BrkRaw"
 export UV_TOOL_DIR="$SUPPORT/tools" UV_TOOL_BIN_DIR="$SUPPORT/bin"
 export UV_PYTHON_INSTALL_DIR="$SUPPORT/python" UV_CACHE_DIR="$SUPPORT/cache"
 UV=/Applications/BrkRaw.app/Contents/Resources/uv-arm64   # uv-x86_64 on Intel
-"$UV" tool install brkraw --with brkraw-viewer --with <plugin> --python 3.12 --force
+"$UV" tool install brkraw --with "brkraw-viewer[accel]" --with <plugin> --python 3.12 --force
 ```
 
-Replace `<plugin>` with the plugin package name. If you also have your own `uv`, you can use it with the
+Replace `<plugin>` with the plugin package name. Keep `[accel]`: it is the Rust engine of the 3D view, which the app
+installs; outside the app the matching command is `pip install "brkraw-viewer[accel]"`. If you also have your own `uv`, you can use it with the
 same environment variables. A reinstall of the app version (see Updating) resets the environment to the
 bundled packages, so repeat this step afterwards.
 

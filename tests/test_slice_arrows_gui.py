@@ -73,7 +73,9 @@ def test_both_arrows_show_in_every_window(gui, layout):
         sw = {a: _check_axis(right, a) for a in axes}
         box = right._axis_boxes["x"]
         icons = right.viewport_layout().toggles
-        assert _right(box) <= icons.winfo_rootx(), (size, _right(box), icons.winfo_rootx())
+        # left of the layout icons, or (a narrow bar) on the line below them
+        below = box.winfo_rooty() >= icons.winfo_rooty() + icons.winfo_height()
+        assert below or _right(box) <= icons.winfo_rootx(), (size, _right(box), icons.winfo_rootx())
         if size != "1180x800":
             assert all(w >= 40 for w in sw.values()), (size, sw)
         widths[size] = min(sw.values())

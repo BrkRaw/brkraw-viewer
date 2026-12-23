@@ -1,4 +1,4 @@
-"""The ROI and label plot windows carry the PlotCanvas capture button (same path as the timecourse window).
+"""The ROI tab and the Labels tab plots carry the PlotCanvas capture button (same path as the timecourse window).
 
 Runs only with a display and ``BRKRAW_VIEWER_SMOKE=1`` (use ``xvfb-run``).
 """
@@ -52,7 +52,7 @@ def test_roi_capture_declined_saves_nothing_and_failure_sets_status(gui, monkeyp
     assert saved and status and "failed" in status[-1]
 
 
-def test_label_window_capture_overlay_and_stack_names(gui, monkeypatch, tmp_path):
+def test_labels_tab_capture_overlay_and_stack_names(gui, monkeypatch, tmp_path):
     asked, saved = _spy(gui, monkeypatch, tmp_path)
     lid, data, win = _open(gui)
     plots = win.plots()

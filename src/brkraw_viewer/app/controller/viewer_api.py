@@ -1,4 +1,6 @@
-"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.1).
+"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.2).
+
+1.2 adds signed colour maps to the layer style (``layers.get_style`` / ``set_style``, ``LayerInfo``).
 
 One facade with ``layers``, ``rois``, ``view``, ``timecourse``, ``loading``, ``movie`` and ``events``. Every call is main-thread
 only (RuntimeError elsewhere); bad input raises ValueError and is never clamped silently.
@@ -21,7 +23,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("brkraw_viewer.viewer_api")
 
-API_VERSION = "1.1"
+API_VERSION = "1.2"
 EVENT_NAMES = (
     "crosshair_changed",
     "frame_changed",
@@ -396,7 +398,8 @@ class TimecourseAPI:
 
     @property
     def selected(self) -> str:
-        """The shown tab: ``"voxel"`` or a ROI id; set it like clicking that tab."""
+        """The shown tab: ``"voxel"``, ``"labels"`` (while there is a label layer) or a ROI id; set it
+        like clicking that tab."""
         _main_thread()
         panel = self._ctl._timecourse_panel()
         if panel is not None:
@@ -408,6 +411,10 @@ class TimecourseAPI:
     def selected(self, key: str) -> None:
         _main_thread()
         ctl = self._ctl
+        panel = ctl._timecourse_panel()
+        if key == "labels" and panel is not None and "labels" in panel.pages:
+            panel.select(key)
+            return
         if key != "voxel" and key not in ctl._rois:
             raise ValueError(f"selected: got {key!r}, expected 'voxel' or one of {sorted(ctl._rois)}")
         ctl.on_viewer_timecourse_select(key)
@@ -498,7 +505,7 @@ class MovieAPI:
 
 
 class PlotsAPI:
-    """Curves of extensions in the label plot window (one window per key)."""
+    """Curves of extensions in a plot window (one window per key)."""
 
     def __init__(self, ctl: "ViewerController") -> None:
         self._ctl = ctl

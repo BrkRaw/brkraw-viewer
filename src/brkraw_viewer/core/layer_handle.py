@@ -35,6 +35,10 @@ class LayerInfo:
     visible: bool
     alpha: float
     cmap: str
+    window: Optional[Tuple[float, float]] = None
+    negative: bool = False
+    neg_cmap: str = "blues-w"
+    neg_window: Optional[Tuple[float, float]] = None
 
 
 def _check_copy(copy: Any) -> None:
@@ -61,6 +65,7 @@ class LayerHandle:
                 id=l.id, name=l.name, kind=l.kind, source=l.source, space=l.space,
                 shape=tuple(l.shape), affine=np.array(l.affine, copy=True), dtype=str(l.dtype),
                 frames=l.frames, visible=l.visible, alpha=l.alpha, cmap=l.cmap,
+                window=l.window, negative=l.negative, neg_cmap=l.neg_cmap, neg_window=l.neg_window,
             )
             for l in self._stack
         ]

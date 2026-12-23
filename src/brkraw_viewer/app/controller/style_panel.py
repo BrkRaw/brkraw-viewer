@@ -15,7 +15,10 @@ from typing import Any, Optional
 
 import numpy as np
 
-from brkraw_viewer.core.colormaps import ALL_CMAPS, LABELS_CMAP
+from brkraw_viewer.app.services import colormap_store
+from brkraw_viewer.core import colormaps
+from brkraw_viewer.core.colormaps import LABELS_CMAP
+from brkraw_viewer.core.composite import effective_ranges
 from brkraw_viewer.core.histogram import ScanHistogram, log_histogram
 from brkraw_viewer.core.layers import DisplayStyle
 from brkraw_viewer.core.lutfiles import read_lut_file
@@ -59,7 +62,8 @@ class StylePanelMixin:
             used = self._ul_window or ul["window"]
             return {"target": target, "kind": "image", "cmap": self._ul_cmap, "alpha": float(self._ul_alpha),
                     "interpolation": self._ul_style.interpolation, "window": self._ul_window,
-                    "used": tuple(used) if used is not None else None, "data": vol3}
+                    "used": tuple(used) if used is not None else None, "data": vol3,
+                    **self._signed_fields(None)}
         if target == "base":
             st = self.state.viewer.style
             if ul_on:
@@ -69,7 +73,7 @@ class StylePanelMixin:
             base = self._layers.base
             return {"target": target, "kind": base.kind if base is not None else "image", "cmap": cmap,
                     "alpha": alpha, "interpolation": interp, "window": st.window, "used": self._window_used,
-                    "data": self._window_frame}
+                    "data": self._window_frame, **self._signed_fields(self._ul_style if ul_on else st)}
         layer = self._layers.get(row_id)
         data = self._layer_data.get(row_id)
         vol3 = None
@@ -82,7 +86,13 @@ class StylePanelMixin:
             if layer.kind == "image":
                 used = self._layer_window(layer, frame, vol3)
         return {"target": target, "kind": layer.kind, "cmap": layer.cmap, "alpha": float(layer.alpha),
-                "interpolation": layer.interpolation, "window": layer.window, "used": used, "data": vol3}
+                "interpolation": layer.interpolation, "window": layer.window, "used": used, "data": vol3,
+                **self._signed_fields(layer)}
+
+    @staticmethod
+    def _signed_fields(style: Any) -> dict:
+        style = style if style is not None else DisplayStyle()
+        return {"negative": style.negative, "neg_cmap": style.neg_cmap, "neg_window": style.neg_window}
 
     def viewer_style_info(self, row_id: str) -> dict:
         """What the Layer box shows for a row: cmap, opacity, range (user, in use, data) and label source."""
@@ -124,7 +134,7 @@ class StylePanelMixin:
             "id": row_id, "target": s["target"], "kind": s["kind"], "cmap": s["cmap"], "alpha": s["alpha"],
             "interpolation": "nearest" if s["kind"] == "label" else s["interpolation"],
             "window": s["window"], "used": used, "range": span, "source": source, "discrete": discrete,
-            "cmaps": tuple(ALL_CMAPS), "presets": tuple(WINDOW_PRESETS),
+            "cmaps": colormaps.all_names(), "presets": tuple(WINDOW_PRESETS),
             "scope": scope, "scope_available": available, "scope_note": note, "computing": computing,
         }
 
@@ -273,6 +283,138 @@ class StylePanelMixin:
                 self.on_viewer_style_change(row_id, window=(done["lo"], done["hi"]))
                 return
         self.on_viewer_style_change(row_id, window=preset_window(s["data"], name))
+
+    # ----- Colormap card: positive and negative maps, colour bar -----
+
+    def viewer_colormap_info(self, row_id: str) -> Optional[dict]:
+        """What the Colormap card shows for a row, None for a row without maps (label, rgb, underlay)."""
+        s = self._style_state(row_id)
+        if s["target"] == "underlay" or s["kind"] != "image" or s["cmap"] == LABELS_CMAP or s["used"] is None:
+            return None
+        window = (float(s["used"][0]), float(s["used"][1]))
+        pos, neg = effective_ranges(window, s["negative"], s["neg_window"])
+        if neg is None:  # the row is off or has no range yet: what switching it on would take
+            neg = s["neg_window"] or self._signed_default(window)
+        return {
+            "id": row_id, "cmap": s["cmap"], "pos": pos if pos is not None else window,
+            "window": window, "negative": s["negative"], "neg_cmap": s["neg_cmap"], "neg": neg,
+            "neg_window": s["neg_window"], "cmaps": colormaps.image_names(),
+        }
+
+    @staticmethod
+    def _signed_default(window: tuple) -> tuple:
+        """(Low, High) for both sides when the negative map is switched on."""
+        lo, hi = float(window[0]), float(window[1])
+        if 0.0 < lo < hi:
+            return lo, hi
+        top = max(abs(lo), abs(hi)) or 1.0
+        return 0.2 * top, top
+
+    def on_viewer_negative(self, row_id: str, on: bool) -> None:
+        """Switch the negative map of a row; the first time, both ranges start equal with Low above 0."""
+        s = self._style_state(row_id)
+        fields: dict = {"negative": bool(on)}
+        if on and s["used"] is not None:
+            window = (float(s["used"][0]), float(s["used"][1]))
+            if window[0] < 0.0 or window[1] <= 0.0:
+                window = self._signed_default(window)
+                fields["window"] = window
+            if s["neg_window"] is None:
+                fields["neg_window"] = self._signed_default(window)
+        self.on_viewer_style_change(row_id, **fields)
+
+    def on_viewer_signed_range(self, row_id: str, side: str, low: float, high: float) -> None:
+        """Set Low and High of the positive (``"+"``) or negative (``"-"``, magnitudes) side."""
+        if side not in ("+", "-"):
+            raise ValueError(f"side: got {side!r}, expected '+' or '-'")
+        low, high = float(low), float(high)
+        negative = self._style_state(row_id)["negative"]
+        if (side == "-" or negative) and low < 0:
+            raise ValueError(f"Low: got {low!r}, expected 0 or more (0 is the centre of a signed map)")
+        if not low < high:
+            raise ValueError(f"Low and High: got {low!r} and {high!r}, expected Low < High")
+        self.on_viewer_style_change(row_id, **{"window" if side == "+" else "neg_window": (low, high)})
+
+    def on_viewer_copy_range(self, row_id: str, direction: str) -> None:
+        """Copy one side's range to the other: ``"+-"`` (positive to negative) or ``"-+"``."""
+        if direction not in ("+-", "-+"):
+            raise ValueError(f"direction: got {direction!r}, expected '+-' or '-+'")
+        info = self.viewer_colormap_info(row_id)
+        if info is None:
+            raise ValueError(f"row_id: got {row_id!r}, expected a row with colour maps")
+        if direction == "+-":
+            lo, hi = max(info["pos"][0], 0.0), info["pos"][1]
+            self.on_viewer_signed_range(row_id, "-", lo, hi)
+        else:
+            self.on_viewer_signed_range(row_id, "+", *info["neg"])
+
+    def viewer_colorbar_enabled(self) -> bool:
+        """The Colour bar on the main window switch (part of the saved look; off by default)."""
+        return bool(self.__dict__.get("_colorbar_on", False))
+
+    def on_viewer_colorbar_change(self, enabled: bool) -> None:
+        self.__dict__["_colorbar_on"] = bool(enabled)
+        self._render_viewer_views()
+
+    def viewer_colorbar_data(self, row_id: str) -> Optional[dict]:
+        """The ``core.colorbar`` spec of a row's maps, or None (bar off, or a row without maps)."""
+        if not self.viewer_colorbar_enabled():
+            return None
+        info = self.viewer_colormap_info(row_id)
+        if info is None:
+            return None
+        return {k: info[k] for k in ("cmap", "window", "negative", "neg_cmap", "neg_window")}
+
+    # ----- colour map editor and saved maps -----
+
+    def viewer_colormap_names(self) -> tuple:
+        """The maps the editor can start from: built-in, then saved."""
+        return colormaps.image_names()
+
+    def viewer_colormap_definition(self, name: str) -> dict:
+        """``{"stops", "low", "steps"}`` of a map (see ``core.colormaps``)."""
+        return colormaps.definition(name)
+
+    def viewer_colormap_saved_name(self, name: str) -> Optional[str]:
+        """The saved map with this name, ignoring case (one file on some systems), or None."""
+        key = str(name).strip().casefold()
+        return next((n for n in colormaps.saved_names() if n.casefold() == key), None)
+
+    def viewer_colormap_path(self, name: str) -> str:
+        """The file a map of this name is saved in, for display (``~`` for the home folder)."""
+        path = colormap_store.colormaps_dir() / f"{str(name).strip()}.json"
+        try:
+            return "~/" + path.relative_to(Path.home()).as_posix()
+        except ValueError:
+            return str(path)
+
+    def _checked_map_name(self, name: str) -> str:
+        text = colormaps.check_name(name)
+        earlier = self.viewer_colormap_saved_name(text)
+        if earlier is not None and earlier != text:
+            raise ValueError(f"name: got {text!r}, a saved map is named {earlier!r}; use that name or another one")
+        return text
+
+    def on_viewer_save_colormap(self, name: str, definition: dict) -> str:
+        """Save a map as its own file and list it at once; an existing saved map of the name is replaced."""
+        text = self._checked_map_name(name)
+        colormap_store.write_map(text, definition)
+        colormaps.register(text, definition)
+        self._render_viewer_views()
+        return text
+
+    def on_viewer_save_colormap_pair(self, name: str, positive: dict, negative: dict) -> tuple:
+        """Save ``<name>-pos``, ``<name>-neg`` and the pair file ``<name>.pair.json``; returns the map names."""
+        base = colormaps.check_name(name)
+        names = tuple(self._checked_map_name(f"{base}-{side}") for side in ("pos", "neg"))
+        for definition in (positive, negative):
+            colormaps.check_definition(definition)  # both, before anything is written
+        for text, definition in zip(names, (positive, negative)):
+            colormap_store.write_map(text, definition)
+            colormaps.register(text, definition)
+        colormap_store.write_pair(base, *names)
+        self._render_viewer_views()
+        return names
 
     def on_viewer_layer_lut_import(self, layer_id: str, path: Any) -> int:
         """Colours and names of a LUT file (ITK-SNAP, FreeSurfer, BIDS dseg.tsv, Slicer .ctbl) onto a label layer.

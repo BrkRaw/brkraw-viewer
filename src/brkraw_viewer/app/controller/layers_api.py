@@ -15,6 +15,7 @@ import numpy as np
 
 from ...core.labelio import load_label_nifti, save_label_nifti
 from ...core.labeltable import read_label_table
+from ...core import colormaps
 from ...core.layer_handle import LayerHandle, LayerInfo, _check_copy
 
 if TYPE_CHECKING:
@@ -39,6 +40,11 @@ class LayersAPI:
         grid = self._ctl._display_grid()
         if grid is not None:
             self._ctl._sync_base_layer(grid)
+
+    def list_colormaps(self) -> Tuple[str, ...]:
+        """The colour map names a layer takes: the built-in ones, then the maps saved in the editor."""
+        _main_thread()
+        return colormaps.all_names()
 
     def list_layers(self) -> List[LayerInfo]:
         _main_thread()
@@ -81,6 +87,20 @@ class LayersAPI:
         # one call: the stack checks every field (style, name, visibility, frames...) before it applies any,
         # so a refused field leaves the layer unchanged
         self._handle.set_overlay(layer_id, **fields)
+
+    def get_style(self, layer_id: str) -> dict:
+        """The style of a layer (the base layer too): cmap, window (None = Auto), alpha, interpolation,
+        negative (the negative map is on), neg_cmap and neg_window (magnitudes, None = mirrors window)."""
+        _main_thread()
+        self._sync()
+        s = self._ctl._style_state(layer_id)
+        return {k: s[k] for k in ("cmap", "window", "alpha", "interpolation", "negative", "neg_cmap", "neg_window")}
+
+    def set_style(self, layer_id: str, **fields: Any) -> None:
+        """Change style fields of a layer (the base layer too); a bad field changes nothing."""
+        _main_thread()
+        self._sync()
+        self._ctl.on_viewer_style_change(layer_id, **fields)
 
     def get_overlay_array(self, layer_id: str, copy: bool = True) -> np.ndarray:
         _main_thread()

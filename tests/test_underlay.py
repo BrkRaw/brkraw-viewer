@@ -319,3 +319,16 @@ def test_3d_layers_use_the_underlay_grid_like_the_slice_views(uenv):
     _rgb, alpha = uenv._view.kw["layers"]["xy"][0]
     assert np.array_equal(np.isfinite(vol[:, :, cz]).T, alpha > 0)
     assert np.isfinite(vol).any()
+
+
+def test_scan_over_the_underlay_keeps_negative_values_without_a_negative_map(uenv):
+    _show(uenv)
+    st = uenv.state.viewer
+    frame = np.abs(_ras_frame0()) + 1.0
+
+    def alpha(data):
+        got = uenv._underlay_render(data=data, rgb_on=False, window=(0.0, 100.0),
+                                    indices=(st.x_index, st.y_index, st.z_index))
+        return got["overlay"]["xy"][1]
+
+    assert np.array_equal(alpha(-frame), alpha(frame)) and alpha(-frame).max() > 0

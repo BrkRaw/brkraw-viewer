@@ -17,8 +17,10 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image
 
+from brkraw_viewer.core.background import WHITE_HEX
 from brkraw_viewer.ui.assets import load_icon
 from brkraw_viewer.ui.components.icon_button import IconButton
+from brkraw_viewer.ui.components.refit import Refit
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
 
 MOSAIC_BACKGROUND = "#000000"
@@ -186,8 +188,10 @@ class MosaicView(tk.Frame):
         self._plane = "xy"
         self._grid = (1, 1)
         self._tile_binder: Optional[Callable[[ViewportCanvas], None]] = None
-        self._refit_job = None
-        self.bind("<Configure>", lambda _e: self._schedule_refit(), add="+")
+        self._white = False
+        self._crosshair_style: Optional[dict] = None
+        self.refit = Refit(self, self._refit)  # the panel puts its own here
+        self.bind("<Configure>", lambda _e: self.refit.mark(), add="+")
         icon = load_icon("viewport-capture.png", size=(12, 12), invert=True, master=self)
         self._icon = icon
         if icon is not None:
@@ -213,8 +217,11 @@ class MosaicView(tk.Frame):
         while len(self.tiles) <= i:
             tile = ViewportCanvas(self, background=MOSAIC_BACKGROUND)
             tile.set_capture_button_visible(False)
+            tile.set_white_background(self._white)
+            if self._crosshair_style is not None:
+                tile.set_crosshair_style(self._crosshair_style)
             tile.set_fit_size_provider(self._common_fit_size)
-            tile.set_resize_hook(self._schedule_refit)
+            tile.refit = self.refit
             k = len(self.tiles)
             tile.set_click_callback(lambda r, c, k=k: self._tile_clicked(k, r, c))
             self.tiles.append(tile)
@@ -230,17 +237,8 @@ class MosaicView(tk.Frame):
             return None
         return (min(s[0] for s in sizes), min(s[1] for s in sizes))
 
-    def _schedule_refit(self) -> None:
-        if self._refit_job is not None:
-            return
-        try:
-            self._refit_job = self.after(16, self._refit)
-        except Exception:
-            self._refit_job = None
-
     def _refit(self) -> None:
-        """Re-render every shown tile whose fit differs from the common size (the mosaic owns the re-render)."""
-        self._refit_job = None
+        """Re-render every shown tile whose fit differs from the common size."""
         for _i, tile in self.shown:
             try:
                 if tile._last_base is None:
@@ -281,16 +279,18 @@ class MosaicView(tk.Frame):
         """
         self._plane = plane
         rows, cols = grid_shape(len(tiles), columns)
+        if (rows, cols) != self._grid or len(tiles) != len(self.shown):
+            self.refit.mark()  # the tiles get new sizes: they are drawn once, after that
         self._grid = (rows, cols)
         for i in range(max(rows, 1) + 1):
             self.rowconfigure(i, weight=1 if i < rows else 0, uniform="mrow" if i < rows else "")
         for j in range(MAX_COLUMNS):
             self.columnconfigure(j, weight=1 if j < cols else 0, uniform="mcol" if j < cols else "")
-        self.shown = []
+        # all tiles are known before the first is drawn: they share one fit size
+        self.shown = [(int(info["index"]), self._tile(i)) for i, info in enumerate(tiles)]
         for i, info in enumerate(tiles):
-            tile = self._tile(i)
+            index, tile = self.shown[i]
             tile.grid(row=i // cols, column=i % cols, sticky="nsew", padx=0, pady=0)
-            index = int(info["index"])
             draws = bool(show_crosshair) and (selected_index is _ALL or (selected_index is not None
                                                                          and index == int(selected_index)))
             tile.set_view(
@@ -305,11 +305,9 @@ class MosaicView(tk.Frame):
                 window=info.get("window"),
                 layers=info.get("layers"),
             )
-            self.shown.append((index, tile))
         for tile in self.tiles[len(tiles):]:
             tile.grid_remove()
         self.capture_button.lift()
-        self._schedule_refit()
 
     def clear(self) -> None:
         self.shown = []
@@ -317,7 +315,14 @@ class MosaicView(tk.Frame):
             tile.grid_remove()
             tile.clear()
 
+    def set_white_background(self, white: bool) -> None:
+        self._white = bool(white)
+        self.configure(background=WHITE_HEX if self._white else MOSAIC_BACKGROUND)
+        for tile in self.tiles:
+            tile.set_white_background(self._white)
+
     def set_crosshair_style(self, style: Optional[dict]) -> None:
+        self._crosshair_style = style
         for tile in self.tiles:
             tile.set_crosshair_style(style)
 
@@ -333,7 +338,7 @@ class MosaicView(tk.Frame):
         rows, cols = self._grid
         tw = min(int(t.winfo_width()) for _i, t in self.shown)
         th = min(int(t.winfo_height()) for _i, t in self.shown)
-        out = Image.new("RGB", (cols * tw, rows * th), (0, 0, 0))
+        out = Image.new("RGB", (cols * tw, rows * th), (255, 255, 255) if self._white else (0, 0, 0))
         for k, (_i, tile) in enumerate(self.shown):
             pic = tile.snapshot_image()
             if pic is None:

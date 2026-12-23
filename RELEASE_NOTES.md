@@ -1,3 +1,43 @@
+# Release v0.6.0b4
+
+Date: 2026-12-23
+
+This is the fourth beta of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b3
+
+Summary
+
+- The viewer comes back as you left it, and you can keep named presets.
+- White background, one-click 3D with a cut-away, and positive and negative colour maps with a colour map editor.
+- Label plots moved into the Timecourse panel, a debug log for problem reports, and the faster 3D engine comes with the installers.
+
+What you see
+
+- The next start looks like the last session: window size, panels, layout, orientation, colour maps and ranges, 3D choice, speed and background. No dataset is reopened.
+- A new Presets menu in the top bar: Save current as..., apply a saved preset, Delete, Reset to defaults.
+- While a NIfTI image is shown, the session and presets leave Space and Flip alone.
+- Background: Black | White in the Control box switches the slice views, the mosaic, the 3D view and the saved pictures and movies.
+- 3D movies on a white or grey background are no longer darkened.
+- A Turn on 3D button in the empty 3D view.
+- A Cut icon in the 3D view: cut away along X, Y and Z, and hide what lies outside a rough brain mask.
+- A Colormap card in the Layer box: a positive and a negative map, each with its own range, and a colour bar right of the views.
+- A colour map editor: your own colour stops, White or Transparent at Low, Steps, Save and Save as pair.
+- New colour maps: white-based maps (reds-w, blues-w, greens-w, grays-w, purples-w, hot-w) and cool, spring, summer, autumn, winter, copper, bone.
+- In an added image layer, values below zero are no longer drawn while the range Low is 0 or above.
+- The label plots are in a new Labels tab of the Timecourse panel; the separate label plot window is gone.
+- A debug log: brkraw viewer --debug or BRKRAW_VIEWER_DEBUG=1; file paths in it are written as <path>.
+- pip install brkraw-viewer[accel] installs the Rust engine for the 3D view; the Windows and macOS installers include it.
+- After each added ROI is drawn, the status line says how many voxels it has.
+- With many ROIs the Voxel tab stays visible, and the button for hidden tabs no longer covers the statistics.
+- In a narrow window the slice sliders take two lines, so every slider stays usable.
+- The title of a narrow view, the text of the colour map editor and the row of a label layer are no longer cut or covered, and plot axis numbers are exact enough to read their position.
+- After a change of layout or window size the views are drawn once, and the Preview / Full load box settles at once.
+- The Config tab no longer lists two cache settings that had no effect (viewer.cache.enabled, viewer.cache.max_items).
+- Extensions: viewer API 1.2 with layers.list_colormaps, get_style and set_style for signed colour maps, and "labels" in timecourse.selected.
+
 # Release v0.6.0b3
 
 Date: unreleased

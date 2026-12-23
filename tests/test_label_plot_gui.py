@@ -1,23 +1,29 @@
-"""GUI test of Section F of notes/specs/viewer-roi-ux.md (drawing-mode label plot) in a real Tk window.
+"""GUI test of the label plot (notes/specs/viewer-roi-ux.md Section F) as the "Labels" tab of the Timecourse panel.
 
 Same set-up as tests/test_paint_tool_gui.py; runs only with a display and ``BRKRAW_VIEWER_SMOKE=1``.
 
-- F1 Plot in Drawing mode opens the label plot; the value read-out stays the crosshair value
-- F2 entering Drawing closes Selection plot windows but keeps the ROIs
-- F3 one window, one trace per label > 0, colour from the layer's colour table
-- F4 Overlay / Stack toggle, kept while the window is open
+- the tab appears when a label layer exists and goes with the last one; there is no separate window
+- F1 Plot in Drawing mode selects the Labels tab; the value read-out stays the crosshair value
+- F2 entering Drawing keeps the ROIs and their tabs
+- F3 one trace per label > 0, colour from the layer's colour table
+- F4 Overlay / Stack toggle, kept across refreshes
 - F5 per-label on/off list; labels on the image stay
-- F6 statistics table and CSV of the visible labels
+- F6 statistics table (label, n, mean, SD, tSNR) and CSV of the checked labels
 - F7 refresh after a stroke ends (debounced); new labels appear, emptied labels disappear
 - F8 3D data: statistics table only
-- F9 closing the window never erases labels
 """
 
 from __future__ import annotations
 
+from itertools import combinations
+from tkinter import font as tkfont
+
 import numpy as np
+import pytest
 
 from brkraw_viewer.app.controller.viewer import _LABEL_PALETTE
+from brkraw_viewer.ui.tabs.viewer.labels_view import LabelsView
+from test_plot_labels_fit import _boxes
 from test_paint_tool_gui import PHANTOM, _new_layer, gui  # noqa: F401  (fixture)
 
 
@@ -34,8 +40,9 @@ def _open(gui, labels=((1, (slice(0, 4), slice(0, 4), slice(0, 2))), (2, (slice(
     assert str(gui.box.segment.plot_button.cget("state")) == "normal"  # the label Plot is in the Segment tool
     gui.box.segment.plot_button.invoke()
     gui.root.update()
+    gui.pump(lambda: False, limit=0.4)  # the panel unfolded: let the viewports settle
     win = gui.ctrl.label_window()
-    assert win is not None
+    assert win is not None and win.shown
     return lid, data, win
 
 
@@ -45,19 +52,56 @@ def _drag_roi(gui):
     assert gui.pump(lambda: gui.ctrl.roi_timecourse() is not None)
 
 
-def test_plot_in_drawing_opens_one_transient_window_with_a_trace_per_label(gui):
+def _tab_titles(panel):
+    return [panel.tabs.tab(t, "text") for t in panel.tabs.tabs()]
+
+
+def test_tab_appears_with_a_label_layer_and_goes_with_it(gui):
+    panel = gui.right.timecourse
+    assert "Labels" not in _tab_titles(panel) and gui.ctrl.label_window() is None
+    lid, _data = _new_layer(gui)
+    gui.root.update()
+    assert _tab_titles(panel) == ["Voxel", "Labels", "+"]
+    assert panel.folded and panel.current == "voxel"  # the tab alone neither unfolds nor selects
+    assert panel.roi_keys() == []
+    assert gui.ctrl._remove_layer(lid)
+    gui.root.update()
+    assert _tab_titles(panel) == ["Voxel", "+"] and gui.ctrl.label_window() is None
+
+
+def test_plot_in_drawing_selects_the_labels_tab_with_a_trace_per_label(gui):
     crosshair = gui.idx()
+    panel = gui.right.timecourse
     lid, data, win = _open(gui)
     assert gui.idx() == crosshair  # F1
-    assert str(win.top.transient()) == str(gui.win.winfo_toplevel())  # F3: transient to the main window
+    assert not panel.folded and panel.current == "labels"
+    assert win.winfo_toplevel() is gui.win.winfo_toplevel()  # in the main window, no window of its own
     assert [r["value"] for r in win.list_rows()] == [1, 2]
     assert [r["n"] for r in win.list_rows()] == [int((data == 1).sum()), int((data == 2).sum())]
     assert [r["colour"] for r in win.list_rows()] == [_hex(_LABEL_PALETTE[0]), _hex(_LABEL_PALETTE[1])]  # F3
     assert len(win.plots()) == 1 and len(win.plots()[0]._ys) == 2
     assert [tuple(r)[0] for r in win.table_rows()] == ["1", "2"]
-    gui.box.segment.plot_button.invoke()  # Plot again: the same window
+    assert [win.table.heading(c, "text") for c in win.table["columns"]] == ["Label", "n voxels", "Mean", "SD", "tSNR"]
+    gui.box.segment.plot_button.invoke()  # Plot again: the same tab
     gui.root.update()
     assert gui.ctrl.label_window() is win
+    panel.select("voxel")
+    gui.root.update()
+    assert not win.shown and panel.body.winfo_manager() == "place"
+    panel.select("labels")
+    gui.root.update()
+    assert win.shown and panel.body.winfo_manager() == ""  # the shared plot makes way for the tab
+
+
+def test_selecting_the_tab_draws_it(gui):
+    lid, data = _new_layer(gui)
+    data[0:4, 0:4, 0:2] = 1
+    panel = gui.right.timecourse
+    gui.root.update()
+    panel.unfold()
+    panel.select("labels")
+    gui.root.update()
+    assert [r["value"] for r in gui.ctrl.label_window().list_rows()] == [1]
 
 
 def test_custom_colour_of_a_label_is_used(gui):
@@ -127,8 +171,7 @@ def test_statistics_and_csv_cover_the_visible_labels(gui, tmp_path):
     series = sel.mean(axis=0)
     assert row[1] == str(int(sel.shape[0]))
     assert abs(float(row[2]) - series.mean()) < 1e-3 * series.mean()
-    assert abs(float(row[5]) - series.max()) < 1e-3 * series.max()
-    assert row[6] != "-"  # tSNR
+    assert row[4] != "-"  # tSNR
     path = tmp_path / "labels.csv"
     assert ctrl.export_labels_csv(str(path))
     lines = path.read_text().splitlines()
@@ -143,7 +186,7 @@ def test_statistics_and_csv_cover_the_visible_labels(gui, tmp_path):
     assert not ctrl.export_labels_csv(str(path))  # nothing visible
 
 
-def test_window_refreshes_after_a_stroke_ends_with_new_and_vanished_labels(gui):
+def test_tab_refreshes_after_a_stroke_ends_with_new_and_vanished_labels(gui):
     lid, data, win = _open(gui, labels=((2, (slice(10, 14), slice(10, 14), slice(2, 4))),))
     assert [r["value"] for r in win.list_rows()] == [2]
     gui.mode("paint")  # paints label 1
@@ -164,23 +207,23 @@ def test_single_frame_data_show_the_table_only(gui):
     ctrl._viewer_frames = 1
     lid, data, win = _open(gui)
     assert win.plots() == [] and len(win.table_rows()) == 2  # F8
-    assert win.table_rows()[0][6] == "-"
+    assert win.table_rows()[0][4] == "-"
     win.set_visible(1, False)
     assert [r[0] for r in win.table_rows()] == ["2"]
 
 
-def test_closing_the_window_never_erases_labels(gui):
+def test_leaving_the_tab_never_erases_labels_and_a_stale_tab_exports_current_data(gui, tmp_path):
     ctrl = gui.ctrl
     lid, data, win = _open(gui)
     before = data.copy()
-    win.close_by_user()
+    gui.right.timecourse.fold()
     gui.root.update()
-    assert ctrl.label_window() is None and not win.exists()
+    assert not win.shown
     np.testing.assert_array_equal(ctrl._layer_data[lid], before)  # F9
-    assert gui.box.mode == "drawing"
-    gui.box.segment.plot_button.invoke()  # can be reopened
-    gui.root.update()
-    assert ctrl.label_window() is not None
+    data[20:22, 20:22, 0:2] = 3
+    ctrl._schedule_label_plot()
+    assert ctrl.export_labels_csv(str(tmp_path / "l.csv"))
+    assert "mean_3" in (tmp_path / "l.csv").read_text()
 
 
 def test_plot_without_an_editable_label_layer_does_nothing(gui):
@@ -207,3 +250,62 @@ def test_sem_band_and_y_range_in_overlay_and_stack(gui):
     assert win.plots()[0]._ylim == (0.0, 7.0)
     win.yrange.set_auto()
     assert win.plots()[0]._ylim is None
+
+
+# ----- axis labels of the tab's plots: never cut, never over each other -----
+
+
+def _texts_fit(canvas_plot):
+    c = canvas_plot._canvas
+    w, h = c.winfo_width(), c.winfo_height()
+    boxes = _boxes(canvas_plot)
+    texts = {c.itemcget(i, "text") for i in c.find_all() if c.type(i) == "text"}
+    for name, (x0, y0, x1, y1) in boxes:
+        if name not in texts:  # the screenshot button is no axis label (a row lower than it clips it)
+            continue
+        assert x0 >= 0 and y0 >= 0 and x1 <= w and y1 <= h, (name, (x0, y0, x1, y1), (w, h))
+    for (na, a), (nb, b) in combinations(boxes, 2):
+        apart = a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+        assert apart, (na, a, nb, b, (w, h))
+
+
+def _entries(n):
+    out = []
+    for value in range(1, n + 1):
+        mean = [168000.0 + 900.0 * value + 9.0 * i for i in range(90)]
+        out.append({"value": value, "colour": "#ff0000", "n_voxels": 10, "mean": mean, "sem": [5.0] * 90, "stats": {}})
+    return out
+
+
+@pytest.mark.parametrize("size", [None, 14], ids=["default-font", "size-14"])
+@pytest.mark.parametrize("height", [110, 135, 170, 260, 460])
+@pytest.mark.parametrize("mode,labels", [("overlay", 2), ("stack", 2), ("stack", 6)])
+def test_labels_plot_axis_texts_are_whole_and_apart(tk_roots, size, height, mode, labels):
+    root = tk_roots()
+    if size is not None:
+        tkfont.nametofont("TkDefaultFont", root=root).configure(size=size)
+    root.deiconify()
+    root.geometry(f"900x{height}")
+    view = LabelsView(root, is_shown=lambda: True, on_capture=lambda plot, tag: None)
+    view.pack(fill="both", expand=True)
+    view.set_axes("Label means", "Frame", "Signal")
+    view.set_data(_entries(labels), list(range(90)), single_frame=False)
+    view.set_mode(mode)
+    root.update()
+    root.update()
+    plots = view.plots()
+    assert len(plots) == (1 if mode == "overlay" else labels)
+    for plot in plots:
+        _texts_fit(plot)
+    if height == 460 and mode == "overlay":
+        assert {"Label means", "Frame", "Signal"} <= {text for text, _box in _boxes(plots[0])}
+
+
+def test_labels_plot_in_the_window_keeps_its_axis_texts_apart(gui):
+    lid, data, win = _open(gui)
+    for mode in ("overlay", "stack"):
+        win.set_mode(mode)
+        gui.root.update()
+        gui.root.update()
+        for plot in win.plots():
+            _texts_fit(plot)

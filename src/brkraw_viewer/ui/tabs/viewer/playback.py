@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable, Optional
 
 from brkraw_viewer.core.movie import DEFAULT_FPS, MAX_FPS, MIN_FPS, clamp_fps  # noqa: F401
+from brkraw_viewer.utils import debug_log
 
 
 MIN_GAP_MS = 5  # the event loop's turn between a step that overran its interval and the next one
@@ -127,13 +128,17 @@ class FramePlayer:
             return
         run, began = self._run, time.monotonic()
         if self._busy is None or not self._busy():  # the last frame is still loading: do not pile up
-            self._set_frame((int(self._get_frame()) + 1) % count)
+            index = (int(self._get_frame()) + 1) % count
+            debug_log.event("playback", "tick index=%d count=%d", index, count)
+            self._set_frame(index)
             flush = getattr(self._sched, "update_idletasks", None)
             if flush is not None:
                 flush()  # the redraw belongs to this step
             sync = getattr(self._sched, "winfo_pointerxy", None)
             if sync is not None:
                 sync()  # a round trip: the server's drawing time belongs to this step too
+        else:
+            debug_log.event("playback", "tick skipped: the frame is still loading")
         if not self.playing or run != self._run:  # the step may have paused it (or paused and played again)
             return
         spent_ms = int((time.monotonic() - began) * 1000.0)

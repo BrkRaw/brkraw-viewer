@@ -171,8 +171,8 @@ def _destroy_root(root):
             tk._default_root = None
 
 
-@pytest.fixture
-def gui(monkeypatch, tmp_path, gui_gate):
+def _setup_window(monkeypatch, tmp_path):
+    """The stubs of the 4D phantom; returns the stores to clear."""
     cfg = viewer_config.default_viewer_config()
     cfg.setdefault("ui", {}).setdefault("viewport", {})["layout"] = "2x2"  # these tests assume the 2x2 grid
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
@@ -188,6 +188,11 @@ def gui(monkeypatch, tmp_path, gui_gate):
     monkeypatch.setattr(convert_worker, "_ensure_hook_state", lambda loader, sid, enable_hook: scan)
     monkeypatch.setattr(convert_worker, "_frame_axis_number", lambda s, r: 3)
     monkeypatch.setattr(convert_worker, "_resolve_affine_for_space", lambda s, **kw: np.eye(4))
+    return stores
+
+
+def _open_window(tmp_path, before_load=None):
+    """A new window on the phantom (needs ``_setup_window``); ``before_load(ctrl)`` runs as at program start."""
     from brkraw_viewer.ui import assets as _assets
 
     _assets._load_icon_cached.cache_clear()
@@ -211,14 +216,27 @@ def gui(monkeypatch, tmp_path, gui_gate):
         ctrl.state.dataset.selected_reco_id = 1
         ctrl._resolve_cycle_frames = lambda: N
         win = MainWindow(root, ctrl)
+        if before_load is not None:
+            before_load(ctrl)
         win.tabs.select_tab("Viewer")
         root.update()
         ctrl._request_viewer_volume()
         g = Gui(root, win, ctrl)
         assert g.pump(lambda: all(v._render_state is not None for v in g.views.values()), 5.0)
+    except BaseException:
+        _destroy_root(root)
+        raise
+    return g
+
+
+@pytest.fixture
+def gui(monkeypatch, tmp_path, gui_gate):
+    stores = _setup_window(monkeypatch, tmp_path)
+    g = _open_window(tmp_path)
+    try:
         yield g
     finally:
-        _destroy_root(root)
+        _destroy_root(g.root)
     for store in stores:
         store.clear()
 

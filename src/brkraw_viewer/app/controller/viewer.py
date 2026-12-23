@@ -27,8 +27,10 @@ from .style_panel import StylePanelMixin
 from .nifti_mode import NiftiModeMixin
 from .view3d import View3DMixin
 from .movie import MovieMixin
+from .background import BackgroundMixin
 from ..protocols import ViewerView, TaskPopup
 from ..state import AppState
+from ..services import colormap_store
 from ..services import memory_limit as _memory
 from ..services import cache_check
 from ..services import scan_cache as _scan_cache
@@ -56,10 +58,11 @@ from ..workers.protocol import (
 from brkraw import api as brkapi
 from brkraw.api.types import SubjectType, SubjectPose, AffineSpace
 from brkraw_viewer.utils.orientation import reorient_to_ras, ras_display_affine
-from brkraw_viewer.core.composite import label_rgba, layer_rgba, rgb_rgba, transparency_mask
+from brkraw_viewer.core.composite import label_rgba, layer_rgba, rgb_rgba, signed_rgba, transparency_mask
 from brkraw_viewer.core.layers import DisplayStyle, Layer, LayerError, LayerStack, STYLE_FIELDS
 from brkraw_viewer.core.labelio import save_label_nifti
 from brkraw_viewer.core import colormaps as _colormaps
+from .look import LookMixin
 from brkraw_viewer.core import labeltable
 from brkraw_viewer.core import framegroups as _fgroups
 from brkraw_viewer.core.direction_labels import plane_direction_labels
@@ -80,6 +83,8 @@ from brkraw.api.types import (
 )
 import numpy as np
 import logging
+from brkraw_viewer.utils import debug_log
+
 logger = logging.getLogger(__name__)
 
 
@@ -96,7 +101,16 @@ ROI_PALETTE = (
 )
 
 
-class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin):
+class _LayerCmaps:
+    """The map names a layer takes: the built-in ones, then the saved ones."""
+
+    def __get__(self, obj: Any, owner: Any = None) -> tuple:
+        return _colormaps.all_names()
+
+
+class ViewerController(
+    UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin, BackgroundMixin, LookMixin
+):
     # class-level defaults so code paths work on instances built without __init__
     _derived_name: Optional[str] = None
     _derived_tr: Optional[float] = None
@@ -121,6 +135,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self._main_calls: queue.SimpleQueue = queue.SimpleQueue()
         self._main_closed = False
         self._main_lock = threading.Lock()
+        colormap_store.load_saved_maps()  # before any look, window or API call names one
         cfg = load_viewer_config()
         self.state.settings.worker_popup = bool(cfg.get("worker", {}).get("popup", True))
         view_cfg = cfg.get("view", {}) if isinstance(cfg, dict) else {}
@@ -208,10 +223,12 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self._three_slices: Optional[bool] = None  # the "±1 slice" checkbox; None until read from viewer.ui.roi
         self._roi_autoload = False  # True while a ROI drawn by hand is registered: it may start the Full load
         self._roi_jobs: dict[str, str] = {}  # worker job id -> ROI id
-        # Segment-tool label plot: one window for the active label layer (Section F).
+        # Segment-tool label plot: the Labels tab of the Timecourse panel, for the active label layer.
         self._label_win = None
         self._label_after_id = None
         self._label_full_requested = False
+        self._labels_key: Optional[tuple] = None  # (layer, label array, volume) the Labels tab was drawn for
+        self._labels_last_id: Optional[str] = None
         self._label_series: dict[int, dict] = {}
         self._viewer_space_listeners: list[Callable[[str], None]] = []
         self._frame_cache: "OrderedDict[int, dict]" = OrderedDict()
@@ -773,7 +790,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             self._view.set_status(self._incomplete_text() or "Volume loaded.")
         if full_load:
             self._label_full_requested = False
-            self._update_label_plot()  # the label plot was waiting for the full volume
+            self._refresh_labels_tab()  # the Labels tab was waiting for the full volume
         if prev_empty or (prev_shape != data.shape and not same_grid):
             self._emit_viewer_event("viewer_ready", scan_id=self.state.dataset.selected_scan_id,
                                     reco_id=self.state.dataset.selected_reco_id, shape=tuple(data.shape))
@@ -1139,6 +1156,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             self._window_ident = ident
             if self.state.viewer.window is not None:
                 self.state.viewer.window = None  # another image: back to Auto
+        self._take_pending_base_window(frame3d)
         if self._window_frame is not frame3d:
             self._window_span = data_range(frame3d)
         self._window_frame = frame3d
@@ -1358,6 +1376,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             frames = 1
         else:
             frames = int(arr.shape[3]) if arr.ndim >= 4 else 1
+        fields = self._look_layer_fields(kind, arr, fields)
         layer = Layer(
             id=lid,
             name=name,
@@ -1601,7 +1620,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             raise ValueError(f"layer_id: got {layer_id!r}, expected a non-base layer")
         return self._remove_layer(layer_id)
 
-    LAYER_CMAPS = _colormaps.ALL_CMAPS
+    LAYER_CMAPS = _LayerCmaps()
 
     def on_viewer_layer_style(self, layer_id: str, cmap: str, window: Optional[tuple[float, float]]) -> None:
         """Set the colormap and display range of a non-base image layer; window None is automatic."""
@@ -1884,7 +1903,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         except Exception as exc:
             logger.warning("Could not save the crosshair style: %s", exc)
         if self._view is not None and hasattr(self._view, "set_viewer_crosshair_style"):
-            self._view.set_viewer_crosshair_style(norm)
+            self._view.set_viewer_crosshair_style(self.drawn_crosshair_style())
 
     def viewer_paint_state(self) -> dict:
         """What the paint box shows: enabled only for an editable label layer."""
@@ -2477,11 +2496,14 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
                     rgb, a = _colormaps.labels_rgba(values, alpha=layer.alpha, rules=layer.transparency)
                 else:
                     vmin, vmax = self._layer_window(layer, frame, vol3d)
-                    rgb, a = layer_rgba(
+                    rgb, a = signed_rgba(
                         values,
                         lut=_lut(layer.cmap),
                         vmin=vmin,
                         vmax=vmax,
+                        negative=layer.negative,
+                        neg_lut=_lut(layer.neg_cmap),
+                        neg_window=layer.neg_window,
                         alpha=layer.alpha,
                         rules=layer.transparency,
                     )
@@ -2492,18 +2514,32 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         """The base planes drawn with the base style: gray and opaque stays the raw values (the viewport maps
         them through the window); another colormap or an opacity below 1 gives (h, w, 3) uint8 colour over black."""
         st = self.state.viewer.style
-        if rgb_on or window is None or (st.cmap == "gray" and st.alpha >= 1.0):
+        if rgb_on or window is None:
             return views
+        white = self.viewer_background() == "white"
+        if st.cmap == "gray" and st.alpha >= 1.0 and not st.negative:
+            outside = white and any(np.issubdtype(p.dtype, np.floating) and np.isnan(p).any() for p in views.values())
+            if not outside:
+                return views
         lo, hi = window
         lut = _lut(st.cmap)
         out = {}
         for name, plane in views.items():
             if st.cmap == _colormaps.LABELS_CMAP:
                 rgb, a = _colormaps.labels_rgba(plane, alpha=st.alpha)
-            else:
+            elif st.negative:  # the band between the two ranges and NaN are transparent: the background shows
+                rgb, a = signed_rgba(plane, lut=lut, vmin=lo, vmax=hi, negative=True, neg_lut=_lut(st.neg_cmap),
+                                     neg_window=st.neg_window, alpha=st.alpha)
+            else:  # a single map keeps every value; NaN takes the first colour
                 rgb, a = layer_rgba(plane, lut=lut, vmin=lo, vmax=hi, alpha=st.alpha)
-                a = np.where(np.isnan(np.asarray(plane, dtype=np.float64)), np.float32(st.alpha), a).astype(np.float32)
-            out[name] = np.clip(np.floor(rgb * a[:, :, np.newaxis] + 0.5), 0, 255).astype(np.uint8)
+                first = np.float32(st.alpha if lut.shape[1] == 3 else st.alpha * lut[0, 3] / 255.0)
+                a = np.where(np.isnan(np.asarray(plane, dtype=np.float64)), first, a).astype(np.float32)
+            rgb = rgb * a[:, :, np.newaxis]
+            if white:  # over white, and the area outside the data is white
+                rgb = rgb + 255.0 * (1.0 - a[:, :, np.newaxis])
+                if np.issubdtype(plane.dtype, np.floating):
+                    rgb[np.isnan(plane)] = 255.0
+            out[name] = np.clip(np.floor(rgb + 0.5), 0, 255).astype(np.uint8)
         return out
 
     def _declares_rgb(self) -> bool:
@@ -2519,6 +2555,8 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             return
         import numpy as np
 
+        self._push_background()
+        self._sync_labels_tab()
         vol = self._viewer_volume
         if vol is None:
             self._view.set_viewer_views({})
@@ -2707,7 +2745,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         except Exception as exc:
             logger.warning("Overlay drawing failed: %s", exc, exc_info=True)
         if hasattr(self._view, "set_viewer_crosshair_style"):
-            self._view.set_viewer_crosshair_style(self.viewer_crosshair_style())
+            self._view.set_viewer_crosshair_style(self.drawn_crosshair_style())
         if hasattr(self._view, "set_viewer_smooth"):  # the base scan's interpolation (underlay: sampled in the grid)
             self._view.set_viewer_smooth(bool(ulc is None and self.state.viewer.style.smooth))
         if capture is not None:  # a mosaic tile pass: hand the planes over, draw nothing
@@ -3688,8 +3726,10 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             self._sync_panel_selection()
 
     def on_viewer_timecourse_select(self, key: str) -> None:
-        """The user picked a tab of the Timecourse panel: "voxel" or a ROI id."""
-        if key in self._rois:
+        """The user picked a tab of the Timecourse panel: "voxel", "labels" or a ROI id."""
+        if key == "labels":
+            self._refresh_labels_tab()
+        elif key in self._rois:
             if self._active_roi_id != key:
                 self.on_viewer_roi_select(key)
         elif self._active_roi_id is not None:
@@ -3889,56 +3929,86 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         return  # the ROIs and their tabs in the Timecourse panel stay while painting
 
     def label_window(self):
-        """The open label plot window, or None (provisional API)."""
+        """The content of the Timecourse panel's Labels tab, or None while there is no tab (provisional API)."""
         win = self._label_win
         return win if win is not None and win.exists() else None
 
     def plot_labels(self) -> bool:
-        """Open (or raise) the label plot window of the active label layer (provisional API).
+        """Show the Labels tab of the Timecourse panel for the active label layer (provisional API).
 
-        One window, transient to the main window, lifted and focused. Returns False when there is no
-        editable label layer or no window can be made (no display).
+        The panel is unfolded and the tab selected. Returns False when there is no editable label layer or
+        no panel (no display).
         """
         if self._paint_target() is None:
             if self._view is not None:
                 self._view.set_status("No editable label layer to plot.")
             return False
-        win = self._ensure_label_window()
-        if win is None:
+        self._sync_labels_tab()
+        panel = self._timecourse_panel()
+        if panel is None or self.label_window() is None:
             return False
-        self._update_label_plot()
+        self._unfold_draw_off = True  # the tab is drawn below; unfolding must not draw the old tab
         try:
-            win.raise_and_focus()
-        except Exception:
-            logger.debug("label window focus failed", exc_info=True)
+            panel.select("labels", notify=False)
+            panel.unfold()
+        finally:
+            self._unfold_draw_off = False
+        self._update_label_plot()
         return True
 
     def on_viewer_label_plot(self) -> None:
         self.plot_labels()
 
-    def _ensure_label_window(self):
-        win = self.label_window()
-        if win is not None:
-            return win
-        try:
-            from brkraw_viewer.ui.windows.label_plot import LabelPlotWindow
-        except Exception:
-            return None
-        parent = self._view.winfo_toplevel() if self._view is not None else None
-        if parent is None:
-            return None
+    def _labels_layer(self) -> Optional[tuple[Layer, np.ndarray]]:
+        """The label layer the Labels tab shows: the paint target, else the last one shown, else the top one."""
         target = self._paint_target()
-        name = target[0].name if target is not None else "labels"
-        win = LabelPlotWindow(
-            cast(Any, parent),
-            title=f"Labels - {name}",
-            on_close=self._close_label_window,  # closing only closes: labels are never erased (F9)
-            on_export=self.export_labels_csv,
-            on_capture=lambda plot, tag: self._capture_plot(plot, tag, "Label Capture"),
-        )
-        self._label_win = win
-        _center_window(win.top, parent)
-        return win
+        if target is not None:
+            self._labels_last_id = target[0].id
+            return target
+        found: dict[str, tuple[Layer, np.ndarray]] = {}
+        for layer in list(self._layers)[1:]:
+            data = self._layer_data.get(layer.id)
+            if layer.kind == "label" and data is not None and data.ndim == 3 and data.dtype.kind in "iu":
+                found[layer.id] = (layer, data)
+        if not found:
+            return None
+        return found.get(self._labels_last_id or "") or list(found.values())[-1]
+
+    def _sync_labels_tab(self) -> None:
+        """The Labels tab exists while there is a label layer; a shown tab follows layer and data changes."""
+        panel = self._timecourse_panel()
+        if panel is None:
+            return
+        target = self._labels_layer()
+        if target is None:
+            if self._label_win is not None:
+                self._remove_labels_tab(redraw=True)
+            return
+        win = self.label_window()
+        if win is None:
+            from brkraw_viewer.ui.tabs.viewer.labels_view import LabelsView
+
+            win = self._label_win = panel.add_labels(
+                lambda parent, is_shown: LabelsView(
+                    parent,
+                    is_shown=is_shown,
+                    on_export=self.export_labels_csv,
+                    on_capture=lambda plot, tag: self._capture_plot(plot, tag, "Label Capture"),
+                )
+            )
+        key = self._labels_state_key(target)
+        if win.shown and key != self._labels_key:
+            self._labels_key = key
+            self._schedule_label_plot()
+
+    def _labels_state_key(self, target: tuple) -> tuple:
+        return (target[0].id, id(target[1]), id(self._viewer_volume))
+
+    def _refresh_labels_tab(self) -> None:
+        """Redraw the Labels tab now when it is the one on screen (otherwise it is drawn when selected)."""
+        win = self.label_window()
+        if win is not None and getattr(win, "shown", True):
+            self._update_label_plot()
 
     def _make_extension_plot_window(self, title, on_export, on_close):
         """A LabelPlotWindow for ``viewer_api.plots`` (None without a display or main window)."""
@@ -3956,14 +4026,19 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         _center_window(win.top, parent)
         return win
 
-    def _close_label_window(self) -> None:
+    def _remove_labels_tab(self, *, redraw: bool = False) -> None:
+        """Drop the Labels tab; ``redraw`` draws the Voxel tab that takes its place."""
         win, self._label_win = self._label_win, None
+        self._labels_key = None
+        self._label_series = {}
         self._cancel_label_refresh()
-        if win is not None:
-            try:
-                win.destroy()
-            except Exception:
-                logger.debug("label window close failed", exc_info=True)
+        panel = self._timecourse_panel()
+        if win is None or panel is None:
+            return
+        was_selected = panel.current == "labels"
+        panel.remove_labels()
+        if redraw and was_selected and not panel.folded:
+            self._update_timecourse_plot()
 
     def _cancel_label_refresh(self) -> None:
         after_id, self._label_after_id = self._label_after_id, None
@@ -3974,8 +4049,10 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
                 pass
 
     def _schedule_label_plot(self) -> None:
-        """Refresh the open label window shortly after a stroke ended (debounced)."""
-        if self.label_window() is None:
+        """Refresh the shown Labels tab shortly after a stroke ended (debounced)."""
+        win = self.label_window()
+        if win is None or not getattr(win, "shown", True):
+            self._labels_key = None  # drawn anew when the tab is selected
             return
         self._cancel_label_refresh()
         after = getattr(self._view, "after", None)
@@ -3986,13 +4063,13 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
 
     def _flush_label_plot(self) -> None:
         self._label_after_id = None
-        self._update_label_plot()
+        self._refresh_labels_tab()
 
     def _label_source(self) -> tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[str]]:
-        """(data 3-D or 4-D, labels, message): the shown data and the active label layer's array."""
-        target = self._paint_target()
+        """(data 3-D or 4-D, labels, message): the shown data and the Labels tab's layer array."""
+        target = self._labels_layer()
         if target is None:
-            return None, None, "No editable label layer selected."
+            return None, None, "No label layer."
         full_view = self._full_scaled_series()
         if full_view is not None and int(full_view.shape[3]) > 1:
             # fully loaded: the series is the memmap itself (read in chunks by the plot), not a copy in main
@@ -4025,6 +4102,9 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         from brkraw_viewer.core.labelstats import label_series_chunked
         from brkraw_viewer.core.roi import frame_stats, series_statistics
 
+        shown_for = self._labels_layer()
+        if shown_for is not None:
+            self._labels_key = self._labels_state_key(shown_for)  # drawn for this: no second refresh from a render
         data, labels, msg = self._label_source()
         if data is None or labels is None:
             self._label_series = {}
@@ -4040,7 +4120,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         single = data.ndim == 3
         series = label_series_chunked(data, labels)  # a fully loaded scan is read a few frames at a time
         self._label_series = series
-        target = self._paint_target()
+        target = self._labels_layer()
         colours = self._label_colors(target[0], labels) if target is not None else {}
         names = self._layer_label_names.get(target[0].id, {}) if target is not None else {}
         entries = []
@@ -4068,16 +4148,18 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         win.set_data(entries, x, single_frame=single)
 
     def labels_csv(self) -> Optional[str]:
-        """CSV text of the visible labels of the open window (frame, then mean/sd/n per label), or None."""
+        """CSV text of the checked labels of the Labels tab (frame, then mean/sd/n per label), or None."""
         from brkraw_viewer.core.labelstats import labels_csv_text
 
         win = self.label_window()
+        if win is not None and not getattr(win, "shown", True):
+            self._update_label_plot()  # a tab that is not on screen is not kept current
         if win is None or not self._label_series:
             return None
         values = [v for v in win.visible_values() if v in self._label_series]
         if not values:
             return None
-        target = self._paint_target()
+        target = self._labels_layer()
         return labels_csv_text(
             layer=target[0].name if target is not None else "",
             scan=self.state.dataset.selected_scan_id,
@@ -4266,8 +4348,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         if not self._serve_full_frame(st.frame_index):
             self._render_viewer_views()
         self._sync_roi()
-        if self.label_window() is not None:
-            self._update_label_plot()
+        self._refresh_labels_tab()
         self._emit_viewer_event("flatten_changed", flatten=bool(now))
 
     def _fg_tuple_of(self, frame: int, extras: list, *, flat: bool) -> tuple:
@@ -4676,8 +4757,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             self._sync_roi()
         except Exception:
             logger.debug("ROI refresh failed", exc_info=True)
-        if self.label_window() is not None:
-            self._update_label_plot()
+        self._refresh_labels_tab()
         self._render_viewer_views()
 
     def _request_full_viewer_volume(self) -> None:
@@ -4761,7 +4841,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         """Forget the last timecourse answer and any pending request (nothing on disk); drop the ROIs."""
         self._reset_voxel_timecourse()
         self._drop_roi()
-        self._close_label_window()
+        self._remove_labels_tab()
 
     def _reset_voxel_timecourse(self) -> None:
         self._timecourse_job_id = None
@@ -4790,15 +4870,18 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
                 _after_cancel = getattr(self._view, "after_cancel", None)
                 if _after_cancel:
                     _after_cancel(self._frame_request_after_id)
+                    debug_log.event("frame-request", "cancelled")
             except Exception:
                 pass
         _after = getattr(self._view, "after", None)
         if _after is None:
             return
         self._frame_request_after_id = _after(120, self._flush_frame_request)
+        debug_log.event("frame-request", "armed delay_ms=120")
 
     def _flush_frame_request(self) -> None:
         self._frame_request_after_id = None
+        debug_log.event("frame-request", "fired")
         self._request_viewer_volume()
 
     def _apply_cached_frame(self, frame_index: int) -> bool:
@@ -5082,6 +5165,8 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
     def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
         """Show ``data`` (3D or 4D) like a scan, read-only; see ``viewer_api.open_external``."""
         name, arr, aff, tr = self._check_array_input(data, affine, name, tr)
+        began = time.perf_counter()
+        debug_log.event("load", "external image start shape=%s", arr.shape)
         self._end_derived(restore=False)
         if self._external_name is not None:
             self.close_external()
@@ -5116,6 +5201,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             except Exception:
                 logger.debug("Viewer tab selection failed", exc_info=True)
         self._emit_viewer_event("viewer_ready", scan_id=None, reco_id=None, shape=tuple(shown.shape))
+        debug_log.event("load", "external image end ms=%.1f", (time.perf_counter() - began) * 1000.0)
         self._emit_viewer_event("external_opened", name=self._external_name)
 
     def close_external(self) -> None:
@@ -5242,7 +5328,14 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
         self._end_derived(restore=True)
 
     def action_open_dataset(self, path: Path) -> None:
-        logger.debug("Open dataset: %s", path)
+        began = time.perf_counter()
+        try:
+            self._action_open_dataset_now(path)
+        finally:
+            debug_log.event("dataset", "open end ms=%.1f", (time.perf_counter() - began) * 1000.0)
+
+    def _action_open_dataset_now(self, path: Path) -> None:
+        debug_log.event("dataset", "open start")
         self._leave_nifti_mode()
         old_path = self.state.dataset.path
         if old_path and str(old_path) != str(path):
@@ -5518,6 +5611,7 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             delay = max(int(delay_ms), 0)
         except Exception:
             delay = 0
+        debug_log.event("views", "render armed delay_ms=%d", delay)
         self._view.schedule_poll(self._render_viewer_views, delay)
 
     def on_open_registry(self) -> None:
@@ -6016,6 +6110,9 @@ class ViewerController(UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMix
             return
         panel = self._ensure_timecourse_window()
         if panel is None:
+            return
+        if panel.current == "labels":
+            self._refresh_labels_tab()
             return
         roi = self._rois.get(panel.current)
         if roi is not None:
@@ -6707,8 +6804,9 @@ HOOK_NO_PREVIEW_TEXT = "This hook has no preview: the whole series is reconstruc
 
 
 def _lut(name: str) -> np.ndarray:
-    """(256, 3) uint8 colour table for a layer's ``cmap`` (core.colormaps); unknown names give grey."""
-    return _colormaps.lut(name)
+    """uint8 colour table for a layer's ``cmap`` (core.colormaps.table): (256, 3), or (256, 4) for a saved
+    map with transparent parts; unknown names give grey."""
+    return _colormaps.table(name)
 
 
 def _affine_to_resolution(affine: np.ndarray) -> tuple[float, float, float]:

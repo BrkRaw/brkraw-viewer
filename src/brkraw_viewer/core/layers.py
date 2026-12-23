@@ -6,18 +6,20 @@ import numpy as np
 
 KINDS = ("image", "label", "rgb")
 RGB_CHANNELS = (3, 4)
-RGB_IGNORED_FIELDS = ("cmap", "window", "transparency")
+RGB_IGNORED_FIELDS = ("cmap", "window", "transparency", "negative", "neg_cmap", "neg_window")
 SOURCES = ("scan", "array", "file")
 FRAME_POLICIES = ("linked", "fixed")
 INTERPOLATIONS = ("linear", "nearest")
 TRANSPARENCY_KEYS = ("zero", "below", "abs_below", "range", "values")
 EVENTS = ("layer_added", "layer_removed", "layer_changed", "order_changed", "cursor_moved", "frame_changed")
-EDITABLE_FIELDS = ("name", "visible", "alpha", "cmap", "window", "transparency", "interpolation", "frame_policy", "fixed_frame")
+EDITABLE_FIELDS = ("name", "visible", "alpha", "cmap", "window", "transparency", "interpolation", "frame_policy", "fixed_frame", "negative", "neg_cmap", "neg_window")
 
 class LayerError(ValueError):
     pass
 
-STYLE_FIELDS = ("cmap", "window", "alpha", "interpolation")
+STYLE_FIELDS = ("cmap", "window", "alpha", "interpolation", "negative", "neg_cmap", "neg_window")
+#: The negative map a layer starts with.
+DEFAULT_NEG_CMAP = "blues-w"
 
 
 def check_cmap(cmap):
@@ -49,13 +51,39 @@ def check_window(window):
     return (lo, hi)
 
 
+def check_negative(negative):
+    if not isinstance(negative, (bool, np.bool_)):
+        raise LayerError(f"negative: got {negative!r}, expected True or False")
+    return bool(negative)
+
+
+def check_neg_cmap(cmap):
+    if not isinstance(cmap, str) or not cmap:
+        raise LayerError(f"neg_cmap: got {cmap!r}, expected a colormap name (a non-empty str)")
+    return cmap
+
+
+def check_neg_window(window):
+    """None (mirrors the positive range) or magnitudes (low, high) with 0 <= low < high."""
+    if window is None:
+        return None
+    try:
+        lo, hi = float(window[0]), float(window[1])
+    except Exception:
+        raise LayerError(f"neg_window: got {window!r}, expected None or (low, high) numbers") from None
+    if not (np.isfinite(lo) and np.isfinite(hi)) or lo < 0 or hi <= lo:
+        raise LayerError(f"neg_window: got {window!r}, expected finite (low, high) with 0 <= low < high")
+    return (lo, hi)
+
+
 def check_interpolation(interpolation):
     if interpolation not in INTERPOLATIONS:
         raise LayerError(f"interpolation: got {interpolation!r}, expected one of {sorted(INTERPOLATIONS)}")
     return interpolation
 
 
-STYLE_CHECKS = {"cmap": check_cmap, "window": check_window, "alpha": check_alpha, "interpolation": check_interpolation}
+STYLE_CHECKS = {"cmap": check_cmap, "window": check_window, "alpha": check_alpha, "interpolation": check_interpolation,
+                "negative": check_negative, "neg_cmap": check_neg_cmap, "neg_window": check_neg_window}
 
 
 @dataclass(eq=False)  # identity equality: a generated __eq__ would compare the affine arrays
@@ -80,6 +108,9 @@ class Layer:
     editable: bool = False
     nbytes: int = 0
     channels: int = 1
+    negative: bool = False
+    neg_cmap: str = DEFAULT_NEG_CMAP
+    neg_window: Optional[Tuple[float, float]] = None
 
     def __post_init__(self):
         if not isinstance(self.id, str) or not self.id:
@@ -143,6 +174,9 @@ class Layer:
         # Field rules: the shared style rules (check_*)
         self.alpha = check_alpha(self.alpha)
         self.window = check_window(self.window)
+        self.negative = check_negative(self.negative)
+        check_neg_cmap(self.neg_cmap)
+        self.neg_window = check_neg_window(self.neg_window)
 
         if not isinstance(self.transparency, dict):
             raise LayerError(f"transparency: got {self.transparency!r}, expected a dict")
@@ -174,6 +208,9 @@ class DisplayStyle:
     window: Optional[Tuple[float, float]] = None
     alpha: float = 1.0
     interpolation: str = "linear"
+    negative: bool = False
+    neg_cmap: str = DEFAULT_NEG_CMAP
+    neg_window: Optional[Tuple[float, float]] = None
 
     @property
     def smooth(self) -> bool:
@@ -194,7 +231,8 @@ class DisplayStyle:
 
     @classmethod
     def of(cls, layer: "Layer") -> "DisplayStyle":
-        return cls(cmap=layer.cmap, window=layer.window, alpha=layer.alpha, interpolation=layer.interpolation)
+        return cls(cmap=layer.cmap, window=layer.window, alpha=layer.alpha, interpolation=layer.interpolation,
+                   negative=layer.negative, neg_cmap=layer.neg_cmap, neg_window=layer.neg_window)
 
 
 class LayerStack:

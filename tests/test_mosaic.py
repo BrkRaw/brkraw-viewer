@@ -50,7 +50,7 @@ def wait_views_settled(gui, planes=("xy", "xz", "zy"), timeout=3.0):
         gui.root.update_idletasks()
         time.sleep(0.02)
         views = [gui.views[n] for n in planes]
-        ok = all(v._render_state is not None and v._resize_job is None for v in views)
+        ok = all(v._render_state is not None and not v.refit.due for v in views)
         size = tuple((v.winfo_width(), v.winfo_height()) for v in views)
         if ok and size == last:
             stable += 1
@@ -71,8 +71,8 @@ def wait_tiles_settled(gui, right, timeout=3.0):
         gui.root.update_idletasks()
         time.sleep(0.02)
         tiles = [t for _i, t in right._mosaic.shown]
-        ok = bool(tiles) and right._mosaic._refit_job is None and all(
-            t._render_state is not None and getattr(t, "_resize_job", None) is None for t in tiles
+        ok = bool(tiles) and not right._mosaic.refit.due and all(
+            t._render_state is not None for t in tiles
         )
         size = tuple((t._canvas.winfo_width(), t._canvas.winfo_height()) for t in tiles)
         if ok and size == last:

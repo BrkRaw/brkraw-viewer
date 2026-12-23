@@ -48,22 +48,84 @@ def layer_rgba(
     alpha: float = 1.0, visible: bool = True, rules: Optional[Dict[str, Any]] = None
 ) -> Tuple[np.ndarray, np.ndarray]:
     lut_arr = np.asarray(lut, dtype=np.uint8)
-    if lut_arr.shape != (256, 3):
-        raise ValueError(f"lut: got shape {lut_arr.shape}, expected shape (256, 3)")
+    if lut_arr.shape not in ((256, 3), (256, 4)):  # a fourth column is the alpha of the map
+        raise ValueError(f"lut: got shape {lut_arr.shape}, expected shape (256, 3) or (256, 4)")
     
     if not (0.0 <= alpha <= 1.0):
         raise ValueError(f"alpha: got {alpha!r}, expected a value between 0.0 and 1.0")
     
     idx = window_to_index(values, vmin, vmax)
-    rgb = lut_arr[idx].astype(np.float32)
+    rgb = lut_arr[idx, :3].astype(np.float32)
     
     hidden = transparency_mask(values, rules)
     
     # a = alpha * (1.0 if visible else 0.0) where not hidden, else 0.0
     vis_val = alpha * (1.0 if visible else 0.0)
     a = np.where(hidden, 0.0, vis_val).astype(np.float32)
-    
+    if lut_arr.shape[1] == 4:
+        a = a * (lut_arr[idx, 3].astype(np.float32) / 255.0)
+
     return rgb, a
+
+
+def effective_ranges(
+    window: Tuple[float, float], negative: bool = False, neg_window: Optional[Tuple[float, float]] = None
+) -> Tuple[Optional[Tuple[float, float]], Optional[Tuple[float, float]]]:
+    """``(positive, negative)`` ranges in use; None for a side that draws nothing.
+
+    Negative off: the positive window as given. Negative on: the positive Low is at least 0 and
+    ``neg_window`` holds magnitudes ``(Low, High)`` (None mirrors the positive range): values
+    ``v <= -Low`` take the negative map over ``[-High, -Low]``.
+    """
+    lo, hi = float(window[0]), float(window[1])
+    if not negative:
+        return (lo, hi), None
+    low = max(lo, 0.0)
+    pos = (low, hi) if hi > low else None
+    neg = neg_window if neg_window is not None else pos
+    return pos, None if neg is None else (float(neg[0]), float(neg[1]))
+
+
+def signed_rgba(
+    values: Any, *, lut: Any, vmin: float, vmax: float, negative: bool = False, neg_lut: Any = None,
+    neg_window: Optional[Tuple[float, float]] = None, alpha: float = 1.0, visible: bool = True,
+    rules: Optional[Dict[str, Any]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Colour and alpha with a positive map and an optional negative map (both one-direction).
+
+    Negative off is :func:`layer_rgba`, except that with Low >= 0 negative values are transparent.
+    Negative on: ``v >= +Low`` uses ``lut`` over ``[Low, High]``, ``v <= -Low(neg)`` uses ``neg_lut`` over
+    the magnitudes ``[Low(neg), High(neg)]``, everything between is transparent.
+    """
+    pos_table = np.asarray(lut, dtype=np.uint8)
+    # with the negative map on, each side takes its own alpha below
+    base = pos_table[:, :3] if negative and pos_table.ndim == 2 else pos_table
+    rgb, a = layer_rgba(values, lut=base, vmin=vmin, vmax=vmax, alpha=alpha, visible=visible, rules=rules)
+    v = np.asarray(values, dtype=np.float64)
+    if not negative:
+        if float(vmin) >= 0.0:
+            a = np.where(v < 0.0, np.float32(0.0), a).astype(np.float32)
+        return rgb, a
+    pos, neg = effective_ranges((vmin, vmax), True, neg_window)
+    pos_mask = np.zeros(v.shape, dtype=bool)
+    if pos is not None:
+        idx = window_to_index(v, *pos)
+        rgb = pos_table[idx, :3].astype(np.float32)
+        pos_mask = v >= pos[0]
+        if pos_table.shape[1] == 4:
+            a = np.where(pos_mask, a * (pos_table[idx, 3] / np.float32(255.0)), a)
+    neg_mask = np.zeros(v.shape, dtype=bool)
+    if neg is not None:
+        table = np.asarray(neg_lut, dtype=np.uint8)
+        if table.shape not in ((256, 3), (256, 4)):
+            raise ValueError(f"neg_lut: got shape {table.shape}, expected shape (256, 3) or (256, 4)")
+        neg_mask = (v <= -neg[0]) & ~pos_mask
+        idx = window_to_index(-v, *neg)
+        rgb = np.where(neg_mask[..., np.newaxis], table[idx, :3].astype(np.float32), rgb)
+        if table.shape[1] == 4:
+            a = np.where(neg_mask, a * (table[idx, 3] / np.float32(255.0)), a)
+    a = np.where(pos_mask | neg_mask, a, np.float32(0.0)).astype(np.float32)
+    return rgb.astype(np.float32), a
 
 
 def label_rgba(

@@ -31,8 +31,13 @@ class ViewerTab:
 
         self.right = ViewerRightPanel(self.frame, callbacks=self._cb, tool_box=self.top.tool_box)
         self.right.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=(8, 0))
+        self.top.layers_box.colorbar_sink = self.right.set_colorbar
 
         self.last_status = ""  # the status line moved to the Status panel under the scan tree
+
+    def set_background(self, name: str) -> None:
+        self.top.set_background(name)
+        self.right.set_background(name)
 
     def set_crosshair_style(self, style: dict | None) -> None:
         self.right.set_crosshair_style(style)

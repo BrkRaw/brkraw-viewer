@@ -352,15 +352,15 @@ def plane_rgb(
     return out
 
 
-def mosaic_rgb(tiles: Iterable[np.ndarray], columns: int) -> np.ndarray:
-    """Tiles (same size) placed in a grid of ``columns``, row by row, on black."""
+def mosaic_rgb(tiles: Iterable[np.ndarray], columns: int, *, fill: int = 0) -> np.ndarray:
+    """Tiles (same size) placed in a grid of ``columns``, row by row; empty places hold the gray ``fill``."""
     tl = [np.asarray(t, dtype=np.uint8) for t in tiles]
     if not tl:
         raise ValueError("mosaic: no tiles")
     cols = max(min(int(columns), len(tl)), 1)
     rows = -(-len(tl) // cols)
     th, tw = tl[0].shape[:2]
-    out = np.zeros((rows * th, cols * tw, 3), dtype=np.uint8)
+    out = np.full((rows * th, cols * tw, 3), fill, dtype=np.uint8)
     for i, t in enumerate(tl):
         if t.shape[:2] != (th, tw):
             raise ValueError("mosaic: tiles differ in size")

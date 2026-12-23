@@ -34,6 +34,8 @@ from . import colormaps
 
 MODES = ("mip", "composite", "surface", "atlas")
 QUALITIES = ("fast", "full")
+#: Cut-away that removes nothing: ``(lo, hi)`` of each volume axis as fractions of its length.
+FULL_CLIP = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0))
 
 
 @dataclass
@@ -100,6 +102,10 @@ class Scene:
     layers: List[Layer3D]
     spacing: Tuple[float, float, float] = (1.0, 1.0, 1.0)
     settings: Settings3D = field(default_factory=Settings3D)
+    #: Cut-away: ``(lo, hi)`` per volume axis (fractions, see :data:`FULL_CLIP`); voxels outside are not drawn.
+    clip: Optional[Tuple[Tuple[float, float], ...]] = None
+    #: Boolean volume in the common grid; only voxels inside it are drawn.
+    mask: Any = None
 
     @property
     def shape(self) -> Tuple[int, int, int]:
@@ -110,6 +116,34 @@ class Scene:
             if tuple(lay.volume.shape) != shape:
                 raise ValueError(f"volume: got shape {lay.volume.shape}, expected {shape} (common grid)")
         return shape  # type: ignore[return-value]
+
+
+def clip_slices(shape: Sequence[int], clip: Sequence[Tuple[float, float]]) -> Tuple[slice, ...]:
+    """The voxel index range each axis keeps for the fractions ``clip``."""
+    out = []
+    for n, (lo, hi) in zip(shape, clip):
+        a = int(round(min(max(float(lo), 0.0), 1.0) * n))
+        b = int(round(min(max(float(hi), 0.0), 1.0) * n))
+        out.append(slice(a, max(a, b)))
+    return tuple(out)
+
+
+def keep_voxels(scene: "Scene") -> Optional[np.ndarray]:
+    """The voxels the cut-away (``scene.clip`` and ``scene.mask``) leaves; None when nothing is cut.
+
+    Both engines apply it to the arrays they march, so the accelerator needs no knowledge of the cut.
+    """
+    shape = scene.shape
+    keep = None
+    if scene.clip is not None and tuple(tuple(p) for p in scene.clip) != FULL_CLIP:
+        keep = np.zeros(shape, dtype=bool)
+        keep[clip_slices(shape, scene.clip)] = True
+    if scene.mask is not None:
+        mask = np.asarray(scene.mask, dtype=bool)
+        if mask.shape != shape:
+            raise ValueError(f"mask: got shape {mask.shape}, expected {shape} (common grid)")
+        keep = mask if keep is None else keep & mask
+    return keep
 
 
 def rotation_matrix(axis: str, degrees: float) -> np.ndarray:
@@ -213,7 +247,7 @@ def _sample_linear(flat: np.ndarray, shape, pos: np.ndarray) -> np.ndarray:
 class _Prepared:
     """A layer reduced to what the march needs."""
 
-    def __init__(self, lay: Layer3D, shape) -> None:
+    def __init__(self, lay: Layer3D, shape, keep: Optional[np.ndarray] = None) -> None:
         self.lay = lay
         self.mode = lay.mode
         self.shape = shape
@@ -221,6 +255,8 @@ class _Prepared:
         if lay.mode in ("mip", "composite"):
             vol = np.nan_to_num(np.asarray(lay.volume, dtype=np.float32), nan=float(lay.vmin) - 1.0,
                                 posinf=float(lay.vmax), neginf=float(lay.vmin) - 1.0)
+            if keep is not None:
+                vol[~keep] = float(lay.vmin) - 1.0
             self.flat = np.ascontiguousarray(vol).reshape(-1)
             self.vmin = float(lay.vmin)
             span = float(lay.vmax) - self.vmin
@@ -255,6 +291,8 @@ class _Prepared:
                     table = table[(np.arange(n)) % len(table)]
                 self.colors = table[:n]
                 lab = lab.astype(np.int32)
+            if keep is not None:
+                lab = np.where(keep, lab, 0).astype(np.int32)
             self.flat = np.ascontiguousarray(lab).reshape(-1)
             self.state: Optional[np.ndarray] = None
         self.lut_f = np.asarray(lay.lut, dtype=np.float32)
@@ -365,7 +403,8 @@ class NumpyRenderer(Renderer):
         npx = width * height
         acc_c = np.zeros((npx, 3), dtype=np.float32)
         acc_a = np.zeros(npx, dtype=np.float32)
-        prepared = [_Prepared(l, shape) for l in scene.layers]
+        keep = keep_voxels(scene)
+        prepared = [_Prepared(l, shape, keep) for l in scene.layers]
         light = np.asarray(st.light, dtype=np.float64)
         light = light / max(np.linalg.norm(light), 1e-9)
         ambient = float(st.ambient)
@@ -531,8 +570,9 @@ class AccelRenderer(NumpyRenderer):
         empty_d = np.zeros(0, dtype=np.float64)
         empty_c = np.zeros((0, 3), dtype=np.float32)
         layers = []
+        keep = keep_voxels(scene)
         for lay in scene.layers:
-            p = _Prepared(lay, shape)
+            p = _Prepared(lay, shape, keep)
             if p.mode in ("mip", "composite"):
                 layers.append((0 if p.mode == "mip" else 1, p.opacity, p.flat, empty_i, p.vmin, p.span,
                                p.tf_x, p.tf_a, np.ascontiguousarray(p.lut_f), np.zeros(0, dtype=bool),

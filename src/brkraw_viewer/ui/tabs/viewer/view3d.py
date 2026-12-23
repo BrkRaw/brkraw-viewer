@@ -1,8 +1,9 @@
 """The 3D pane of the Viewer tab (G-0010 C3): a canvas that shows ``core.render3d`` output.
 
 Mouse (in this pane only): left-drag rotates, right-drag or Shift + left-drag pans, the wheel zooms,
-a double click resets the view. Corner icons: reset view, quality (fast / full), snapshot (PNG) and a
-menu with the "Glass brain" preset. Rendering runs in ``core.render3d.RenderWorker`` (a newer request
+a double click resets the view. Corner icons: reset view, quality (fast / full), snapshot (PNG), "Cut"
+(cut-away panel: a range per axis and a rough brain mask) and a menu with the "Glass brain" preset. The
+empty pane has a "Turn on 3D" button. Rendering runs in ``core.render3d.RenderWorker`` (a newer request
 cancels an older one); the pane polls the worker with ``after()``, so the Tk thread never waits.
 While dragging the reduced ("fast") path is drawn, the full path follows on release.
 """
@@ -10,13 +11,18 @@ While dragging the reduced ("fast") path is drawn, the full path follows on rele
 from __future__ import annotations
 
 import base64
+import time
 import tkinter as tk
-from tkinter import filedialog
+from tkinter import filedialog, ttk
 from typing import Any, Callable, Optional
 
 from brkraw_viewer.core import render3d as r3d
+from brkraw_viewer.ui.components.range_slider import HistogramRange
+from brkraw_viewer.core.background import WHITE_HEX
+from brkraw_viewer.utils import debug_log
 
 HINT = "3D view"
+TURN_ON = "Turn on 3D"
 POLL_MS = 25
 DRAG_DEGREES = 0.5
 WHEEL_STEP = 1.1
@@ -37,7 +43,7 @@ class View3DPane(tk.Frame):
         self._callbacks = callbacks
         # The hint is the first child (the layout contract of the empty pane).
         self._hint = tk.Label(self, text=HINT, foreground="#777777", background="#111111")
-        self._hint.place(relx=0.5, rely=0.5, anchor="center")
+        self.turn_on_button: Optional[ttk.Button] = None
         self._canvas = tk.Canvas(self, background="#111111", highlightthickness=0, bd=0)
         self._canvas_id: Optional[int] = None
         self._photo: Optional[tk.PhotoImage] = None
@@ -53,9 +59,15 @@ class View3DPane(tk.Frame):
         self._poll_job: Optional[str] = None
         self._full_job: Optional[str] = None
         self._resize_job: Optional[str] = None
+        self._asked_at: Optional[float] = None  # debug log: when the awaited image was asked for
         self.rendered = 0  # images drawn so far (tests)
         self.last_quality: Optional[str] = None
+        self._cut_drag = False
+        if callable(getattr(callbacks, "on_viewer_3d_turn_on", None)):
+            self.turn_on_button = ttk.Button(self, text=TURN_ON, command=self.turn_on)
+        self._place_empty()
         self._build_corner()
+        self._build_cut_panel()
         self._canvas.bind("<ButtonPress-1>", lambda e: self._press(e, 1))
         self._canvas.bind("<ButtonPress-2>", lambda e: self._press(e, 2))
         self._canvas.bind("<ButtonPress-3>", lambda e: self._press(e, 3))
@@ -87,7 +99,95 @@ class View3DPane(tk.Frame):
         add("reset", "Reset", self.reset_view)
         add("quality", "Full", self.toggle_quality)
         add("snapshot", "PNG", self.snapshot)
+        add("cut", "Cut", self.toggle_cut_panel)
         add("menu", "...", self._post_menu)
+
+    def _place_empty(self) -> None:
+        """The hint, and under it the "Turn on 3D" button, in the middle of the empty pane."""
+        if self.turn_on_button is None:
+            self._hint.place(relx=0.5, rely=0.5, anchor="center")
+            return
+        self._hint.place(relx=0.5, rely=0.5, y=-4, anchor="s")
+        self.turn_on_button.place(relx=0.5, rely=0.5, anchor="n")
+
+    def turn_on(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_3d_turn_on", None)
+        if callable(handler):
+            handler()
+
+    # ----- cut-away -----
+
+    def _build_cut_panel(self) -> None:
+        bg, fg = "#2a2a2a", "#cccccc"
+        self.cut_panel = tk.Frame(self, background=bg)
+        self.cut_panel.columnconfigure(1, weight=1)
+        self.cut_sliders: dict = {}
+        for row, axis in enumerate("xyz"):
+            tk.Label(self.cut_panel, text=axis.upper(), foreground=fg, background=bg).grid(row=row, column=0, padx=4)
+            slider = HistogramRange(self.cut_panel, height=14, width=80,
+                                    on_change=lambda lo, hi, a=axis: self.set_clip(a, lo, hi))
+            slider.set_data(None, 0.0, 1.0)
+            slider.grid(row=row, column=1, sticky="ew", padx=(0, 6), pady=1)
+            slider.bind("<ButtonPress-1>", lambda _e: self._set_cut_drag(True), add="+")
+            slider.bind("<ButtonRelease-1>", lambda _e: self._set_cut_drag(False), add="+")
+            self.cut_sliders[axis] = slider
+        bottom = tk.Frame(self.cut_panel, background=bg)
+        bottom.grid(row=3, column=0, columnspan=2, sticky="ew")
+        self.mask_var = tk.BooleanVar(master=self, value=False)
+        self.mask_check = tk.Checkbutton(bottom, text="Brain mask", variable=self.mask_var, command=self._on_mask,
+                                         foreground=fg, background=bg, activebackground=bg, activeforeground=fg,
+                                         selectcolor="#111111", highlightthickness=0)
+        self.mask_check.pack(side=tk.LEFT, padx=2)
+        self.cut_reset = tk.Label(bottom, text="Reset cut", foreground=fg, background="#3a3a3a", padx=4,
+                                  cursor="hand2")
+        self.cut_reset.pack(side=tk.RIGHT, padx=4, pady=2)
+        self.cut_reset.bind("<Button-1>", lambda _e: self.reset_cut())
+
+    def toggle_cut_panel(self) -> None:
+        if self.cut_panel.winfo_manager():
+            self.cut_panel.place_forget()
+            return
+        self._sync_cut_panel()
+        self.cut_panel.place(relx=0.0, rely=1.0, relwidth=1.0, anchor="sw")
+        self.cut_panel.lift()
+
+    def _sync_cut_panel(self) -> None:
+        getter = getattr(self._callbacks, "viewer_3d_cut", None)
+        if not callable(getter):
+            return
+        cut = getter()
+        for axis, (lo, hi) in zip("xyz", cut["clip"]):
+            self.cut_sliders[axis].set_window(lo, hi)
+        self.mask_var.set(bool(cut["mask"]))
+
+    def set_clip(self, axis: str, lo: float, hi: float) -> None:
+        handler = getattr(self._callbacks, "on_viewer_3d_clip", None)
+        if callable(handler):
+            lo, hi = min(max(float(lo), 0.0), 1.0), min(max(float(hi), 0.0), 1.0)
+            handler(axis, min(lo, hi), hi)
+
+    def _on_mask(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_3d_mask", None)
+        if callable(handler):
+            handler(bool(self.mask_var.get()))
+
+    def reset_cut(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_3d_cut_reset", None)
+        if callable(handler):
+            handler()
+            self._sync_cut_panel()
+
+    def _set_cut_drag(self, dragging: bool) -> None:
+        """Reduced renders while a cut slider is dragged, the full one on release."""
+        self._cut_drag = dragging
+        if not dragging:
+            self._schedule_full()
+
+    def set_white_background(self, white: bool) -> None:
+        """The empty pane and the canvas around the picture; the picture's own background comes from the scene."""
+        colour = WHITE_HEX if white else "#111111"
+        for widget in (self, self._hint, self._canvas, self._corner):
+            widget.configure(background=colour)
 
     def _post_menu(self) -> None:
         menu = tk.Menu(self, tearoff=False)
@@ -157,7 +257,7 @@ class View3DPane(tk.Frame):
     def _ensure(self) -> None:
         if not self.winfo_ismapped():
             return
-        self.request(self.quality if self._drag is None else "fast")
+        self.request(self.quality if self._drag is None and not self._cut_drag else "fast")
 
     def request(self, quality: str) -> None:
         """Ask the worker for an image of the current scene and camera (drawn when it is ready)."""
@@ -167,17 +267,24 @@ class View3DPane(tk.Frame):
             self._show_empty(scene is None)
             return
         self._hint.place_forget()
+        if self.turn_on_button is not None:
+            self.turn_on_button.place_forget()
         if not self._canvas.winfo_ismapped():
             self._canvas.place(x=0, y=0, relwidth=1.0, relheight=1.0)
             self._corner.lift()
+            self.cut_panel.lift()
         self._last_size = (w, h)
+        if debug_log.on():
+            self._asked_at = time.perf_counter()
+            debug_log.event("3d", "render asked canvas=%dx%d quality=%s", w, h, quality)
         self._worker.submit(scene, self.camera, (w, h), quality, token=quality)
         self._schedule_poll()
 
     def _show_empty(self, empty: bool) -> None:
         if empty:
             self._canvas.place_forget()
-            self._hint.place(relx=0.5, rely=0.5, anchor="center")
+            self.cut_panel.place_forget()
+            self._place_empty()
             self._corner.lift()
 
     def _schedule_poll(self) -> None:
@@ -207,6 +314,9 @@ class View3DPane(tk.Frame):
             self._canvas.coords(self._canvas_id, w // 2, h // 2)
         self.rendered += 1
         self.last_quality = quality
+        if debug_log.on():
+            ms = -1.0 if self._asked_at is None else (time.perf_counter() - self._asked_at) * 1000.0
+            debug_log.event("3d", "render drawn canvas=%dx%d quality=%s ms=%.1f", w, h, quality, ms)
 
     def wait_idle(self, timeout: float = 30.0) -> bool:
         """Block until the worker finished and its image is drawn (tests)."""
@@ -266,16 +376,20 @@ class View3DPane(tk.Frame):
                 pass
             self._full_job = None
 
-    def _on_configure(self, _event: Optional[tk.Event] = None) -> None:
+    def _on_configure(self, event: Optional[tk.Event] = None) -> None:
+        debug_log.event("3d", "configure %sx%s", getattr(event, "width", "?"), getattr(event, "height", "?"))
         if self._resize_job is not None:
             try:
                 self.after_cancel(self._resize_job)
+                debug_log.event("3d", "refit cancelled")
             except Exception:
                 pass
         self._resize_job = self.after(80, self._resized)
+        debug_log.event("3d", "refit armed delay_ms=80")
 
     def _resized(self) -> None:
         self._resize_job = None
+        debug_log.event("3d", "refit fired")
         if self._scene is not None or self._provider is not None:
             self._ensure()
 

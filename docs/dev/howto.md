@@ -5,19 +5,40 @@ visualization controls such as overlays and colormaps to a viewport.
 
 Given the current structure, the two most important points are:
 
-1. The official interface has no API that controls the existing viewport of the `Viewer` tab directly.
-2. For stable development, create and control your own viewport (`ViewportCanvas`) inside your extension window.
+1. To read and drive the core Viewer tab (crosshair, ROIs, layers, plane overlays, events), use the supported
+   `app.viewer_api` (version 1.2): see section 6 and [viewer-api.md](viewer-api.md).
+2. To draw a view of your own, create a `ViewportCanvas` inside your extension window.
 
-Sections 1 to 5 describe the current code. Section 6 is a design proposal (draft) that is not implemented yet:
-the current version has neither `app.viewer_api` nor the `on_viewer_ready` / `on_viewer_invalidated` calls.
+## 1) What a hook can do
 
-## 1) What a hook can do today
+### Loading
 
-A hook loaded through the `brkraw.viewer.hook` entry point shows its UI, through `build_tab(parent, app)`, in its own window
-opened from the Extensions menu.
+The viewer finds hooks in the `brkraw.viewer.hook` entry point group. For each entry point it loads the object
+and, when that object is callable (for example a class), calls it without arguments. An entry point that fails to
+load or to create is logged as a warning and skipped. A hook without a callable `build_tab` is not listed. The
+listed name is `name`, else `tab_title`, else `"Extension"`; give each hook its own name, because hooks with the
+same name replace each other.
 
-`app` is the `ViewerController` instance at runtime. The main callbacks and state to integrate with are:
+The list is read when the main window is built, and again by **Extensions > Reload** and after the plugin manager
+installs, updates or removes a package. The Config tab loads the hooks separately to read their `settings_schema`,
+so keep the constructor cheap.
 
+### The Extensions menu and windows
+
+Installed extensions are listed, sorted by name, in the **Extensions** menu of the header. Picking one opens it in
+its own window and calls `build_tab(parent, app)`, where `parent` is that window. `build_tab` returns a Tk widget,
+which the viewer places in the window, or `None`; any other value, or an exception, is logged and no window stays
+open. Picking an open extension raises its window without calling `build_tab` again; after the window was closed,
+the next pick calls `build_tab` again on the same hook object (a reload creates new hook objects).
+
+An extension needs an open dataset (or external image) unless the hook sets `needs_data = False`: without one, its
+menu entry is disabled and an open window is closed. A reload closes the windows of extensions that are gone.
+
+### The `app` object
+
+`app` is the `ViewerController` instance at runtime. The main members to integrate with are:
+
+- `app.viewer_api`: the supported, versioned API (section 6)
 - `app.on_viewer_jump(x, y, z)`: move the core Viewer position
 - `app.on_viewer_space_change(value)`: change the space
 - `app.register_viewer_space_listener(cb)`: subscribe to space changes
@@ -26,9 +47,10 @@ opened from the Extensions menu.
 
 Related files:
 
+- `brkraw-viewer/src/brkraw_viewer/app/services/hooks.py`
 - `brkraw-viewer/src/brkraw_viewer/ui/tabs/extensions/window.py`
-- `brkraw-viewer/src/brkraw_viewer/app/protocols.py`
 - `brkraw-viewer/src/brkraw_viewer/app/controller/viewer.py`
+- `brkraw-viewer/src/brkraw_viewer/app/controller/viewer_api.py`
 
 ## 2) Recommended pattern: own viewport in the extension window
 
@@ -102,13 +124,13 @@ Related files:
 Leave the core Viewer alone and apply a hook at the data level, then show the result in the Viewer.
 
 - Change what `scan.get_dataobj(...)` returns through the options of the converter hook that fits the scan
-  (`hook_args`, the `Hook Options` button of the Viewer tab's Hook box), so the volume values are transformed
-  (the `Hook` of the Viewer tab applies a converter hook, not a viewer hook)
+  (`hook_args`, the `Hook Options` button of the Hook controls in the header), so the volume values are transformed
+  (the header's Hook controls apply a converter hook, not a viewer hook)
 - If needed, return RGB data (3 channels on the last axis) and show it in the Viewer's RGB mode
 
 Note:
 
-- This is not a way to add a separate overlay layer; it transforms or replaces the image.
+- This transforms or replaces the image. To add a separate overlay on top of it, use `viewer_api` (section 6).
 
 ### 3-2. Internal API access (deprecated, fragile)
 
@@ -174,149 +196,60 @@ my-extension = "my_pkg.viewer_hook:MyViewerHook"
 
 ## 5) Summary of the guidance
 
-1. There is no official API yet that controls the core Viewer tab directly.
-2. The default strategy for overlays and colormaps is to implement them in a `ViewportCanvas` of the extension window.
-3. To stay in sync with the core Viewer, connect through `app` callbacks (`on_viewer_jump`, the space listener, ...).
+1. Use `app.viewer_api` to control the core Viewer tab (overlays, ROIs, layers, events).
+2. For a view of your own, use a `ViewportCanvas` in the extension window.
+3. To stay in sync with the core Viewer, subscribe to `app.viewer_api.events`.
 4. If you must touch internal fields, state in the code and the docs that it depends on a private API.
 
-## 6) Proposal: an official API (draft)
+## 6) The official API: `viewer_api`
 
-This section proposed an official API that lets an extension or hook control the `Viewer` tab viewport safely.
-**The API is implemented as `viewer_api` (version 1.0); see [viewer-api.md](viewer-api.md) for the supported surface.**
-The draft below is kept as design background; where it differs (for example `on_viewer_ready` and
-`on_viewer_invalidated` became the `viewer_ready` and `viewer_invalidated` events), viewer-api.md is authoritative.
+`app.viewer_api` (version 1.2) lets an extension read and drive the core Viewer tab without private fields.
+[viewer-api.md](viewer-api.md) is the full reference; this section shows the plane overlays and the lifecycle.
+The viewer calls no `on_viewer_ready` or `on_viewer_invalidated` method on a hook: subscribe to the
+`viewer_ready` and `viewer_invalidated` events instead.
 
-### 6-1. Goals
+- `api.api_version` is a string. Version 1.0 has no `api.timecourse`, `api.loading` or `api.movie`.
+- Calls must run on the Tk main thread (`api.log` is safe from any thread).
+- `api.overlays.set_param(owner, plane, array2d, cmap="viridis", alpha=1.0, vmin=None, vmax=None, zindex=0)`,
+  `api.overlays.set_rgba(owner, plane, rgba2d, zindex=0)` and `api.overlays.clear(owner, plane=None)`.
+- `plane` is `"xy"`, `"xz"` or `"zy"`. For a shown grid of shape `(x, y, z)` the arrays are `(y, x)`, `(z, x)`
+  and `(y, z)`; another shape raises `ValueError`.
+- Overlays are dropped when the scan or grid changes, and they are not shown while an underlay is set.
 
-1. Extensions no longer depend on private fields (`_view`, `_xy`, `_xz`, `_zy`).
-2. Overlays, colormaps and annotations can be controlled per plane (`xy`, `xz`, `zy`).
-3. The lifecycle is explicit, so it works across detached tabs, refresh and reload.
-4. It is introduced in a backward compatible way, so existing extensions keep working.
-
-### 6-2. Non-goals
-
-1. The first version does not let a plugin replace the whole viewport implementation.
-2. The first version does not let outside code change the render pipeline (zoom, fit, aspect) itself.
-
-### 6-3. Proposed API surface
-
-`ViewerController` exposes a "Viewer overlay service".
-
-- `app.viewer_api` (new): the official entry point for extensions
-- `app.viewer_api` starts with the minimum below
+The panel below marks the crosshair voxel on the `xy` view. A hook gets no call when its window closes, so the
+panel unsubscribes and clears its overlay when it is destroyed. Return it from `build_tab` as in section 4.
 
 ```python
-class ViewerOverlayAPI(Protocol):
-    def set_param_overlay(
-        self,
-        plane: str,                  # "xy" | "xz" | "zy"
-        data: np.ndarray,            # (H, W)
-        *,
-        lut: np.ndarray,             # (256, 3) uint8
-        alpha: float = 0.6,
-        alpha_map: np.ndarray | None = None,
-        vmin: float | None = None,
-        vmax: float | None = None,
-        mask: np.ndarray | None = None,
-        show_colorbar: bool = False,
-        colorbar_ticks: list[tuple[float, str]] | None = None,
-        colorbar_label: str = "",
-        owner: str = "default",      # extension namespace
-    ) -> None: ...
+from tkinter import ttk
 
-    def set_rgba_overlay(
-        self,
-        plane: str,
-        rgba: np.ndarray | None,     # (H, W, 4) uint8; None removes it
-        *,
-        owner: str = "default",
-    ) -> None: ...
+import numpy as np
 
-    def clear_overlay(
-        self,
-        plane: str | None = None,    # None means every plane
-        *,
-        owner: str | None = None,    # None means every owner
-    ) -> None: ...
 
-    def get_view_shape(self, plane: str) -> tuple[int, int] | None: ...
-    def request_redraw(self) -> None: ...
+class CrosshairMarkPanel(ttk.Frame):
+    OWNER = "my-extension"
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self._api = app.viewer_api
+        ttk.Button(self, text="Mark crosshair", command=self.mark).pack(padx=12, pady=12)
+        self._token = self._api.events.subscribe("crosshair_changed", self._on_crosshair)
+        self.bind("<Destroy>", self._on_destroy)
+
+    def mark(self):
+        try:
+            image, _affine = self._api.layers.get_image(copy=False)
+            x, y, _z = self._api.view.crosshair
+            plane = np.full((image.shape[1], image.shape[0]), np.nan)  # (y, x); NaN is transparent
+            plane[y, x] = 1.0
+            self._api.overlays.set_param(self.OWNER, "xy", plane, cmap="viridis", alpha=0.8, vmin=0.0, vmax=1.0)
+        except ValueError as exc:
+            self._api.log(f"overlay skipped: {exc}", level="WARNING")
+
+    def _on_crosshair(self, **kwargs):
+        self.mark()
+
+    def _on_destroy(self, event):
+        if event.widget is self:
+            self._api.events.unsubscribe(self._token)
+            self._api.overlays.clear(self.OWNER)
 ```
-
-Key design points:
-
-- The `owner` concept keeps the overlays of different extensions from colliding
-- The controller keeps state per owner; the final compositing happens in the UI layer
-- The same owner calling again replaces its overlay; different owners are merged by a stacking policy
-
-### 6-4. State model
-
-The controller gets the following internal state.
-
-- `_viewer_plane_overlays: dict[str, dict[str, OverlayState]]`
-  - first key: plane (`xy`, `xz`, `zy`)
-  - second key: owner (`mrs`, `seg`, ...)
-  - value: `param_overlay`, `rgba_overlay`, `zindex`, `updated_at`
-
-Initial merge policy:
-
-1. One `param_overlay` per owner (the last call wins)
-2. One `rgba_overlay` per owner (the last call wins)
-3. Between owners, composite in registration order (or by `zindex`), later on top
-
-### 6-5. Lifecycle hooks (recommended addition)
-
-Proposed extension of the `brkraw.viewer.hook` protocol:
-
-```python
-class ViewerHook(Protocol):
-    ...
-    def on_viewer_ready(self, app: Any) -> None: ...
-    def on_viewer_invalidated(self, app: Any, reason: str) -> None: ...
-```
-
-Intent:
-
-- `on_viewer_ready`: tells the extension when to register its overlays again after the Viewer tab is attached, detached or rebuilt
-- `on_viewer_invalidated`: lets the extension clean up its state when the dataset closes, the scan or reco changes, or the tab is rebuilt
-
-### 6-6. Error and validation policy
-
-1. A shape mismatch can be a warning plus a no-op instead of a `ValueError`, selectable by mode
-2. The plane string and array dtype are validated strictly at the API entry point
-3. A failure does not block the rendering of the whole app; only that owner's overlay is dropped
-
-Recommended defaults:
-
-- Development mode: strict (`raise`)
-- Distribution mode: tolerant (`warn + skip`)
-
-### 6-7. Phased introduction
-
-1. Phase 1 (minimal API)
-   - `viewer_api.set_param_overlay`, `set_rgba_overlay`, `clear_overlay`
-   - Internal owner/plane state storage and compositing
-   - Documentation and a sample extension
-
-2. Phase 2 (lifecycle)
-   - Introduce `on_viewer_ready` and `on_viewer_invalidated`
-   - Provide an example of registering again after detach, attach and refresh
-
-3. Phase 3 (advanced)
-   - Extend `zindex` and blending modes
-   - Provide performance options (throttle, partial update)
-
-### 6-8. Compatibility strategy
-
-1. Existing extensions are not affected (`viewer_api` is an optional capability)
-2. For older versions without the official API:
-   - the extension checks `getattr(app, "viewer_api", None)` and falls back
-3. The private access route only gets a deprecation warning and is not removed at once
-
-### 6-9. Acceptance criteria
-
-1. An extension can show a core Viewer overlay without touching private fields
-2. Overlays recover automatically after a tab is detached and attached
-3. No stale overlay remains after the dataset changes
-4. Two different extensions can register overlays at the same time and both show without conflict
-5. A failure of the overlay API does not stop the core Viewer from rendering or responding
