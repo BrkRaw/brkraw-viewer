@@ -62,6 +62,10 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       BRKRAW_VIEWER_SMOKE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
@@ -81,7 +85,7 @@ jobs:
           python -m pip install . pytest
       - name: Run GUI tests
         run: |
-          xvfb-run -a pytest -q
+          xvfb-run -a python scripts/gui_test_parts.py --part ${{ matrix.part }} --parts 4
 
   ecosystem-contract:
     if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}

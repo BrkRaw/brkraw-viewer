@@ -66,6 +66,31 @@ def _settle(right) -> None:
     pytest.fail("the layout never came to rest")
 
 
+def _watch_size(right) -> list:
+    """Collect the new sizes the view host is told about (<Configure>), from now on."""
+    host = right._xy.master
+    before = (host.winfo_width(), host.winfo_height())
+    sizes: list = []
+
+    def configured(event):
+        if (event.width, event.height) != before:
+            sizes.append((event.width, event.height))
+
+    host.bind("<Configure>", configured, add="+")
+    return sizes
+
+
+def _wait_new_size(right, width: int, sizes: list) -> None:
+    """Run until the new window size has reached the views; on a slow computer it arrives late."""
+    top = right.winfo_toplevel()
+    end = time.monotonic() + LIMIT_S
+    while not (top.winfo_width() == width and sizes):
+        if time.monotonic() >= end:
+            pytest.fail(f"the new size never arrived: window width {top.winfo_width()} (wanted {width}), "
+                        f"new view host sizes {sizes}")
+        _run(right, 0.1)
+
+
 def _late(monkeypatch, delay_ms: int) -> None:
     call = tkinter.CallWrapper.__call__
 
@@ -97,8 +122,10 @@ def test_one_size_change_draws_each_shown_view_once_and_then_nothing_runs(gui, m
     _settle(right)
     assert all(vp._render_state is not None for vp in right._shown_views())
     counts = _count(right)
+    sizes = _watch_size(right)
     _late(monkeypatch, delay_ms)
     gui.root.geometry("1210x820+0+0")
+    _wait_new_size(right, 1210, sizes)
     _settle(right)
     _check_one_draw(right, counts)
 
