@@ -174,6 +174,7 @@ def _destroy_root(root):
 @pytest.fixture
 def gui(monkeypatch, tmp_path, gui_gate):
     cfg = viewer_config.default_viewer_config()
+    cfg.setdefault("ui", {}).setdefault("viewport", {})["layout"] = "2x2"  # these tests assume the 2x2 grid
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     monkeypatch.setattr(memory_limit, "installed_memory", lambda: (64 * GB, False))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -192,7 +193,7 @@ def gui(monkeypatch, tmp_path, gui_gate):
     _assets._load_icon_cached.cache_clear()
     root = tk.Tk()
     try:
-        root.geometry("1280x900+0+0")
+        root.geometry("1310x900+0+0")  # 1280 plus the fold strip of the left panel
         ctrl = ViewerController()
 
         def submit(req):

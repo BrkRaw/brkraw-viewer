@@ -229,7 +229,7 @@ def test_fps_is_saved_in_the_viewer_config(store, gui):
 
 def test_play_button_steps_frames_wraps_and_pauses(store, gui):
     right = gui.right
-    assert right.play_button.is_enabled() and N == 3
+    assert right.play_button.instate(["!disabled"]) and N == 3
     right._fps_var.set(60)
     right.play_button.invoke()
     assert right._player.playing
@@ -276,12 +276,12 @@ def test_controls_are_disabled_for_one_frame(store, gui):
     right.play_button.invoke()
     right.set_ranges(x=5, y=5, z=5, frames=1, slicepacks=1)
     assert not right._player.playing
-    assert not right.play_button.is_enabled() and not right.save_movie_button.is_enabled()
+    assert not right.play_button.instate(["!disabled"]) and not right.save_movie_button.instate(["!disabled"])
     assert "disabled" in right.fps_spin.state()
     right.play_button.invoke()
     assert not right._player.playing
     right.set_ranges(x=5, y=5, z=5, frames=N, slicepacks=1)
-    assert right.play_button.is_enabled() and right.save_movie_button.is_enabled()
+    assert right.play_button.instate(["!disabled"]) and right.save_movie_button.instate(["!disabled"])
 
 
 def _expected(gui, view, scale):
@@ -370,7 +370,7 @@ def test_play_steps_the_chosen_slice_axis(store, gui):
     right, state = gui.right, gui.ctrl.state.viewer
     assert right.play_axis() == "frame" and "Z" in str(right.axis_combo.cget("values"))
     right.set_play_axis("z")
-    assert right.play_axis() == "z" and right.play_button.is_enabled()
+    assert right.play_axis() == "z" and right.play_button.instate(["!disabled"])
     assert right.axis_count("z") == SHAPE[2]
     right._fps_var.set(60)
     frame_before = right._frame_var.get()
@@ -412,9 +412,9 @@ def test_changing_the_axis_pauses_and_checks_its_range(store, gui):
     right.set_play_axis("y")
     assert not right._player.playing
     right.set_ranges(x=5, y=1, z=5, frames=N, slicepacks=1)
-    assert not right.play_button.is_enabled()  # Y has one value
+    assert not right.play_button.instate(["!disabled"])  # Y has one value
     right.set_play_axis("x")
-    assert right.play_button.is_enabled()
+    assert right.play_button.instate(["!disabled"])
     right.set_ranges(x=SHAPE[0], y=SHAPE[1], z=SHAPE[2], frames=N, slicepacks=1)
 
 
@@ -522,7 +522,6 @@ def test_arrow_hold_repeats_until_release_and_stops_at_the_end(store, gui):
     hi = int(float(right._z_scale.cget("to")))
     assert hi >= 2
     right._z_var.set(0)
-    gui.root.update()
     right._arrow_press(rt)
     assert right._z_var.get() == 1  # press steps once
     assert right._hold[rt]["job"] is not None

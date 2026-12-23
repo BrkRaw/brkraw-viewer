@@ -19,8 +19,10 @@ _R = 4
 
 class OpacityCurve(tk.Canvas):
     def __init__(self, parent: tk.Misc, *, on_change: Optional[Callable[[Tuple], None]] = None,
-                 on_preview: Optional[Callable[[Tuple], None]] = None, height: int = 56) -> None:
-        super().__init__(parent, height=height, highlightthickness=1, highlightbackground="#999999",
+                 on_preview: Optional[Callable[[Tuple], None]] = None, height: int = 56,
+                 width: int = 1) -> None:
+        # A small requested width keeps the side panel narrow; the grid cell stretches the canvas.
+        super().__init__(parent, width=width, height=height, highlightthickness=1, highlightbackground="#999999",
                          background="#f4f4f4", cursor="crosshair")
         self._on_change = on_change
         self._on_preview = on_preview

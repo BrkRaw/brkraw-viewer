@@ -36,7 +36,8 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
 - `brkraw_viewer/ui/main/` and `ui/tabs/` contain the Tk window and tab UI: `main/sidebar.py` (scan tree),
   `main/status_panel.py`, `main/nifti_navigator.py` (file navigator of the NIfTI mode), `main/subject_bar.py` (top bar with the hook
   controls), and in `tabs/viewer/` the side panel (`top_panel.py`, `roi_tool_box.py`, `segment_tool_box.py`, `paint_tool.py`,
-  `layers_box.py`). `tabs/config/settings_form.py` is the Config tab form; `tabs/extensions/` is the Extensions tab.
+  `layers_box.py`). `tabs/config/settings_form.py` is the Config tab form; `tabs/extensions/` holds `ExtensionWindows`, which
+  opens each extension from the Extensions menu (`main/subject_bar.py`) in its own window.
   `ui/windows/` has the registry, study info, hook options, worker log windows and the plugin manager
   (`plugin_manager.py`, opened with `open_plugin_manager`).
 - `brkraw_viewer/ui/components/` has the reusable viewport and plot widgets, the histogram range and popup helper.
@@ -52,7 +53,7 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
   hooks and CLI plugins (format in [Viewer API](viewer-api.md#settings-schema-config-tab)); keys with no definition
   are shown under "Not documented". Save keeps the comments and unknown keys of `config.yaml`; **Edit as YAML...** is under the "..." menu.
 - **Plugin manager.** `open_plugin_manager(parent, on_changed, kinds)` opens the one Plugin manager window; there is no Plugins tab.
-  The Extensions tab opens it with `kinds=["viewer-extension"]` and the Config tab's Packages section with `["cli"]`.
+  The Extensions menu opens it with `kinds=["viewer-extension"]` and the Config tab's Packages section with `["cli"]`.
 - **NIfTI mode.** `NiftiModeMixin` (`app/controller/nifti_mode.py`): `open_nifti_folder`, `open_nifti_file`, `nifti_show`,
   `add_nifti_layer` and `add_nifti_label_layer`; `nifti_mode` is true while a folder is open. World space is RAS mm: a NIfTI
   maps to world by its sform (when `sform_code > 0`, else the qform) and a scan by its `subject_ras` affine; nothing is resampled.
@@ -81,8 +82,7 @@ The Tk tests are skipped unless `BRKRAW_VIEWER_SMOKE=1` is set and a display exi
 - `tests/test_checklist_gui.py` drives the real Tk windows (checklist sections,
   including the ROI tool box and zoom).
 - `tests/test_roi_tool_box_gui.py` drives the ROI tool box (placement, modes, mouse buttons,
-  colour). To write the screenshot of the user guide, run it under Xvfb with
-  `BRKRAW_VIEWER_SHOT=docs/user/img/roi-tool-box.png`.
+  colour).
 - `tests/test_layers_box_gui.py` drives the Layers box (placement, list order, selection and
   Drawing, New label layer, Up/Down, Delete, colormap and range, the Python layers API).
 - With the Tk 9 wheel, send `<MouseWheel>` events (not Button-4/5) when simulating scrolling.

@@ -350,7 +350,6 @@ def test_s5_timecourse_panel_shows_roi_mean_and_the_voxel_timecourse(gui):
     gui.drag("xy", (5, 4), (12, 14))
     assert gui.pump(gui.answered)
     box = gui.right._tool_box
-    assert box.plot_enabled()
     roi = ctrl._roi
     win = roi["win"]  # the ROI's tab in the Timecourse panel, no popup window
     assert win is not None and win.exists() and not panel.folded and panel.current == "R1"
@@ -361,10 +360,9 @@ def test_s5_timecourse_panel_shows_roi_mean_and_the_voxel_timecourse(gui):
     assert list(plot._ys[0]) == pytest.approx(exp)
     assert np.diff(list(plot._ys[0])) == pytest.approx([1000.0] * (N - 1))
 
-    gui.choose("Off")  # Crosshair, ROI deselected: Plot is the voxel timecourse again, in the Voxel tab
+    gui.choose("Off")  # Crosshair, ROI deselected: the Voxel tab is shown again, in the Voxel tab
     box.clear_selection()
     gui.root.update()
-    box.plot_button.invoke()
     gui.root.update()
     vplot = ctrl._timecourse_plot
     assert vplot is not None and ctrl._timecourse_window.winfo_exists() and panel.current == "voxel"

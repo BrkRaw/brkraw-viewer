@@ -59,7 +59,7 @@ def test_every_drag_adds_a_roi_with_id_and_distinct_colour(env):
     assert [r["id"] for r in rois] == ids
     assert len({r["colour"] for r in rois}) == len(ROI_PALETTE)  # fixed palette, all distinct
     assert [r["active"] for r in rois] == [False] * (len(ROI_PALETTE) - 1) + [True]
-    assert {"id", "shape", "geometry", "axis", "index", "n_mask", "colour", "active"} == set(rois[0])
+    assert {"id", "shape", "geometry", "axis", "index", "thickness", "n_mask", "colour", "active"} == set(rois[0])
 
 
 def test_set_roi_keeps_the_crosshair_and_the_older_rois(env):
@@ -163,7 +163,6 @@ def test_plot_without_a_roi_is_refused_with_a_status(env, monkeypatch):
     _windows(env, monkeypatch)
     view = env._view = _Rec()
     assert env.plot_roi() is False and view.status[-1] == "No ROI to plot."
-    env.on_viewer_roi_plot()  # the Plot button without a ROI
 
 
 def test_deleting_a_roi_closes_its_window(env, monkeypatch):

@@ -697,3 +697,28 @@ def test_label_layer_shows_its_source_and_loads_a_table(gui, tmp_path, monkeypat
     box.cmap_combo.event_generate("<<ComboboxSelected>>")
     gui.root.update()
     assert ctrl._layers.get(img).cmap == "labels" and not box.range_frame.grid_info()
+
+
+def test_range_scope_choice_shows_computing_then_the_scan_span(gui):
+    grid = gui.ctrl._display_grid()
+    data = np.arange(int(np.prod(grid.shape)), dtype=np.float32).reshape(grid.shape)
+    lid = gui.ctrl._add_array_layer(np.stack([data, data + 5000.0], axis=-1), grid.affine, name="4d")
+    gui.root.update()
+    _select(gui, lid)
+    box = gui.layers
+    assert box.scope_var.get() == "volume" and str(box.scope_scan.cget("state")) != "disabled"
+    held = []
+    real, gui.ctrl._view.schedule_poll = gui.ctrl._view.schedule_poll, lambda cb, ms: held.append(cb)
+    try:
+        box.scope_scan.invoke()
+        assert box.histogram.message == "computing..."
+        while held:
+            held.pop(0)()
+    finally:
+        gui.ctrl._view.schedule_poll = real
+    gui.root.update()
+    assert box.histogram.message == "" and box.scope_var.get() == "scan"
+    assert box.histogram.span == (0.0, float(data.max()) + 5000.0)
+    box._sync_scope({"scope": "volume", "scope_available": False, "scope_note": "needs Full load"})
+    assert str(box.scope_scan.cget("state")) == "disabled" and str(box.scope_volume.cget("state")) != "disabled"
+    assert box.scope_tip.text.endswith("(needs Full load)")

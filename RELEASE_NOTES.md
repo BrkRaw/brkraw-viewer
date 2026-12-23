@@ -1,3 +1,59 @@
+# Release v0.6.0b3
+
+Date: unreleased
+
+This is the third beta of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b2
+
+Summary
+
+- The Timecourse panel is much taller and has its statistics and Export CSV beside the plot.
+- The ROI button and the ROI list read better, and drawing an ROI on a preview loads the frames by itself.
+- In a preview, the controls that need every frame are off; the hook is no longer applied until you ask; and the Windows and macOS installers are built correctly again.
+
+What you see
+
+- The timecourse plot is much higher: the statistics and Export CSV sit beside it.
+- Plot labels: the y labels no longer overlap and are distinct; the frame axis shows whole frames.
+- The ROI button carries the word ROI and shows when it is on; the ROI list shows whole mean values.
+- Drawing an ROI on a preview loads all frames by itself and then shows the timecourse.
+- In a preview the controls that need all frames are off (tooltip "needs Full load"): the Frame slider, its entry and arrows, the frame-group sliders, Play, Stop, fps and Save movie on the Frame axis, and the Frame choice in the Save movie dialog. 0.6.0b2 saved a movie that repeated the first frame.
+- Playback and Save movie along X, Y and Z work in a preview, and Save movie never starts a Full load. A single-volume scan has nothing turned off.
+- Play and Pause react to every click.
+- The converter hook's Apply starts off for every scan you open; the new setting viewer.hook.auto_apply (Config tab, Viewer > Display, default off) restores the old behaviour.
+- A click on a scan, reco or NIfTI file highlights it at once with a busy cursor and then opens it; quick clicks open only the last one.
+- The plugin manager columns fit their content, and a cut description shows in full on hover.
+- New "Installer: Auto / pip / uv" choice in the plugin manager (setting viewer.plugins.installer, default auto), with a line saying which installer and Python are used.
+- The Layer box has a Range choice "Volume | Scan": the histogram and span come from the shown volume or from all frames of the scan; Scan needs a Full load.
+- The window also fits on Linux systems with a tall default font: no cut boxes and no hidden slider arrows.
+- The Windows and macOS installers are built with the brkraw version that the release needs; there were no installers for 0.6.0b2.
+- The Timecourse panel folds with a strip over its whole width at its top edge, like the right side panel; folded, only the strip stays. The "Timecourse" button is gone.
+- Voxel, ROI1, ROI2, ... are real tabs with the ROI colour and the close mark inside the tab; the last tab "+" adds an ROI. With many ROIs the mouse wheel over the tabs steps through them.
+- After an ROI is drawn the status line says how many voxels it has.
+- The user guide has new screenshots of the 0.6.0b3 window.
+- The mosaic layout: tiles edge to edge without gaps, the crosshair only on the selected slice, drawing tools on a tile, one screenshot button that saves the whole mosaic as one PNG, Shift + wheel zooms all tiles. 0.6.0b1 and 0.6.0b2 were missing these.
+- The left panel (scan list or NIfTI file navigator) folds with a strip at its inner edge, like the right panel; 0.6.0b1 and 0.6.0b2 were missing this. Open or folded and the width are remembered.
+- The Control box is at the top of the right panel and open at the start; Orientation starts folded.
+- The 1x3 layout is back and is the default; the layout icons are 1x3, 2x2, single, mosaic. A layout saved earlier is kept; 3D on in 1x3 switches to 2x2.
+- The Timecourse panel has its statistics, Y axis choice and Export CSV in one column at the right of the plot; with many ROIs a button at the end of the tab strip lists the hidden tabs.
+- The Control box is tighter (Crosshair, Direction labels, Zoom), and the Opacity value in the Layer frame is a field you can type in.
+- At start the right side panel is as wide as its contents need, so no horizontal scroll bar shows when the window has room; a double-click on the sash gives that width again.
+- The slice sliders shrink with the window, so both arrow buttons always show.
+- A drag redraws the selected ROI; with no ROI selected (Voxel tab) a drag adds a new ROI and never overwrites one.
+- New "±1 slice" checkbox right of + Add ROI in the ROI tool box (three slices are covered when on): the ROI also covers the slice before and after (fewer at the edge); the voxel count, statistics, timecourse and CSV cover all its slices, and the CSV names them in a "# slices:" line. The choice is remembered.
+- The Plot button of the ROI box is gone: selecting an ROI row or its tab shows its timecourse.
+- The Preview badge and Full load button stand on the Frame line, left of the Frame label; the Frame slider gets shorter to make room, and the box moves to its own line below only when the window is too narrow.
+- New view picker Y Z X 3D beside the layout icons in the single layout (the layout icons themselves were only redrawn).
+- Every change of view fits the image to the width or height of its pane.
+- After switching the layout, the picked view or the window size, the image always fills its pane, also on a slow computer.
+- New "Direction labels" checkbox in the Control box (x+ x- y+ y- z+ z- in the scanner space, L R, A P, S I in subject RAS), with a small background so the crosshair does not run through a label; the choice is remembered.
+- Play and Save movie buttons beside the Frame slider, and a new Stop button right of Play: it ends the playback and goes back to the index where it began; Pause stays where it is. Another axis, a manual move of the slider or another scan end the playback where it is.
+- The columns of the scan list and the ROI table fill their width: no empty space before the colour mark or after Mean.
+- Viewer API 1.1 for extensions: rois.selected, rois.update and ROI thickness, api.timecourse, api.loading, api.movie.export, view.layout, view.single_view, view.fit() and view.direction_labels, and the events roi_selected, load_changed and layout_changed. Test api.api_version. The Space buttons in Orientation follow a change made with api.view.space.
+
 # Release v0.6.0b2
 
 Date: unreleased

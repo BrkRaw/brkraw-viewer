@@ -54,6 +54,7 @@ class ViewerTab:
         zoom_scale: float | None = None,
         window: tuple[float, float] | None = None,
         layers: dict | None = None,
+        direction_labels: dict | None = None,
     ) -> None:
         self.right.set_views(
             views,
@@ -67,6 +68,7 @@ class ViewerTab:
             zoom_scale=zoom_scale,
             window=window,
             layers=layers,
+            direction_labels=direction_labels,
         )
         self.top.layers_box.refresh()  # layers may have been added, removed, reordered or restyled
 
@@ -78,6 +80,9 @@ class ViewerTab:
 
     def set_subject_enabled(self, enabled: bool) -> None:
         self.top.set_subject_enabled(enabled)
+
+    def set_space(self, space: str) -> None:
+        self.top.set_space(space)
 
     def set_space_locked(self, locked: bool, tooltip: str = "") -> None:
         self.top.set_space_locked(locked, tooltip)

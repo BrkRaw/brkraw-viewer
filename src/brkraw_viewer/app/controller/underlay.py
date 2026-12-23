@@ -405,7 +405,10 @@ class UnderlayMixin:
         except Exception:
             data, disp = vol, np.eye(4)
         try:
-            self._add_array_layer(np.asarray(data), np.asarray(disp, dtype=float), name=name, kind="image")
+            lid = self._add_array_layer(np.asarray(data), np.asarray(disp, dtype=float), name=name, kind="image")
+            if raw.size > vol.size or self._underlay_frames(info[0], info[1]) > 1:
+                self.__dict__.setdefault("_layer_partial", set()).add(lid)
+                self._render_viewer_views()
         except ValueError as exc:
             if self._view is not None:
                 self._view.set_status(f"Image layer failed: {exc}")
@@ -473,6 +476,7 @@ class UnderlayMixin:
     def _install_underlay(self, raw: Any, affine: Any) -> None:
         """Keep the first 3D frame of ``raw``, reoriented like the shown scan, as the underlay."""
         vol = np.asarray(raw)
+        loaded = vol.size
         if vol.ndim < 3:
             self._reset_underlay(render=True)
             if self._view is not None:
@@ -492,6 +496,9 @@ class UnderlayMixin:
             "raw_affine": raw_aff,
             "space_key": self._underlay_space_key(),
             "window": default_window(np.asarray(data)),
+            "partial": bool(loaded > np.asarray(data).size or (
+                self._ul_file is None and self._ul_choice is not None and self._underlay_frames(*self._ul_choice) > 1
+            )),
         }
         self._ul_cursor = None
         self._ul_job_key = None
@@ -642,7 +649,7 @@ class UnderlayMixin:
 
     # ----- ROIs drawn on the underlay -----
 
-    def _set_roi_from_view(self, shape: str, geometry: Any, axis: int) -> str:
+    def _set_roi_from_view(self, shape: str, geometry: Any, axis: int, thickness: int = 1) -> str:
         """A ROI drawn in render pixels: it measures the shown scan's voxels whose centres fall inside."""
         render, shown = self._ul_grid, self._display_grid()
         if render is None or shown is None or self._ul_cursor is None:
@@ -653,7 +660,7 @@ class UnderlayMixin:
             shape, geometry, axis, vi, render.affine, shown.affine, shown.shape, render.shape
         )
         view = (str(shape), tuple(float(g) for g in geometry), axis, vi, render.shape, render.affine.tobytes())
-        return self._add_roi(shape, geom_s, axis_s, index_s, mask, view=view)
+        return self._add_roi(shape, geom_s, axis_s, index_s, mask, view=view, thickness=thickness)
 
     def _underlay_outline(self, roi: dict) -> Optional[tuple]:
         """``(shape, geometry, axis)`` of a ROI in render pixels, or None when it cannot be placed."""

@@ -195,7 +195,8 @@ archives using `Load` (folder or archive file).
   NIfTI) in the Viewer tab (see `docs/dev/viewer-api.md`).
 - Registry window: add the current session, a folder or an archive; remove
   entries; open an entry.
-- Extensions tab: pick a viewer hook found through `brkraw.viewer.hook`.
+- Extensions menu (right of the Hook controls): open a viewer hook found through
+  `brkraw.viewer.hook` in its own window.
 - Config tab: edit, back up and reset the BrkRaw `config.yaml` in the app.
 - Memory notice: before the Viewer tab loads a scan, the viewer estimates the
   size of its `2dseq` from `visu_pars` and asks first when it is larger than
@@ -211,8 +212,8 @@ archives using `Load` (folder or archive file).
 - When a whole scan has been read, the worker process keeps that one copy so frames
   and timecourses are fast, and frees it when another scan is selected. It keeps the
   loader of every dataset opened earlier until the viewer is closed.
-- Extensions add a panel in the Extensions tab and use `viewer_api` to work
-  with the Viewer tab; `viewer_api` is version 1.0 and may still change (see
+- Extensions open from the Extensions menu, each in its own window, and use
+  `viewer_api` to work with the Viewer tab; `viewer_api` is version 1.1 and may still change (see
   `docs/dev/viewer-api.md`).
 
 ---

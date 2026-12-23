@@ -115,6 +115,7 @@ class PlotCanvas(ttk.Frame):
         self._on_click: Optional[Callable[[float], None]] = None
         self._last_plot_bounds: Optional[Tuple[int, int, int, int]] = None
         self._last_x_bounds: Optional[Tuple[float, float]] = None
+        self._x_gap: int = X_TICK_GAP_PX
         self._capture_btn: Optional[tk.Widget] = None
         self._capture_icon: Optional[tk.PhotoImage] = None
 
@@ -187,6 +188,7 @@ class PlotCanvas(ttk.Frame):
                 command=command,
             )
         self._capture_btn.place(relx=1.0, rely=1.0, x=-4, y=-4, anchor="se")
+        self._schedule_redraw()
 
     def capture_to_file(self, path: str) -> bool:
         try:
@@ -373,12 +375,71 @@ class PlotCanvas(ttk.Frame):
         if w <= 4 or h <= 4:
             return
 
-        # Layout
-        pad_l = 64
-        pad_r = 16
-        pad_t = 28 if self._meta.title else 16
-        pad_b = 36
+        # Layout: the margins follow the measured text, never below the margins of a small font.
+        line_h = self._text_size("0g")[1]
+        # ticks under the plot start below the lowest y label (centred on the bottom edge)
+        self._x_gap = max(X_TICK_GAP_PX, line_h // 2 + 2)
+        pad_t = max(28, 6 + line_h + 2) if self._meta.title else max(16, line_h // 2 + 2)
+        # under the plot: the tick row, then one row shared by the x title and the widgets placed on the canvas
+        overlay_h, overlay_left = self._overlay_box(w)
+        last_row = max(line_h + 4 if self._meta.x_label else 0, overlay_h)
+        pad_b = max(36, self._x_gap + line_h + 4 + last_row)
 
+        # The side margins depend on the tick texts, which are known only once drawn: draw, measure,
+        # and draw again when a label does not fit.
+        pad_l, pad_r = 64, 16
+        self._render(w, h, (pad_l, pad_r, pad_t, pad_b), overlay_left)
+        need_l, need_r = self._needed_side_pads(w, pad_r)
+        if need_l > pad_l or need_r > pad_r:
+            c.delete("all")
+            self._render(w, h, (max(pad_l, need_l), max(pad_r, need_r), pad_t, pad_b), overlay_left)
+
+    def _text_size(self, text: str) -> Tuple[int, int]:
+        """Width and height (px) of ``text`` in the canvas's text font."""
+        c = self._canvas
+        item = c.create_text(0, 0, text=text, anchor="nw")
+        x0, y0, x1, y1 = c.bbox(item)
+        c.delete(item)
+        return x1 - x0, y1 - y0
+
+    def _fit_text(self, text: str, length: int) -> str:
+        """``text``, cut with an ellipsis to ``length`` px; empty when not even three characters fit."""
+        if self._text_size(text)[0] <= length:
+            return text
+        for keep in range(len(text) - 1, 2, -1):
+            short = text[:keep] + "\u2026"
+            if self._text_size(short)[0] <= length:
+                return short
+        return ""
+
+    def _overlay_box(self, w: int) -> Tuple[int, int]:
+        """Height taken at the bottom and leftmost x of the widgets placed at the lower right of the canvas."""
+        height, left = 0, w
+        for child in self._canvas.place_slaves():
+            info = child.place_info()
+            if str(info.get("anchor")) != "se":
+                continue
+            height = max(height, child.winfo_reqheight() - int(info.get("y") or 0))
+            left = min(left, w + int(info.get("x") or 0) - child.winfo_reqwidth())
+        return height, left
+
+    def _needed_side_pads(self, w: int, pad_r: int) -> Tuple[int, int]:
+        """Left and right margins that keep the drawn tick texts inside the canvas and apart."""
+        c = self._canvas
+        need_l = need_r = 0
+        widths = [box[2] - box[0] for box in map(c.bbox, c.find_withtag("ytick")) if box]
+        if widths:
+            need_l = max(widths) + Y_TICK_GAP_PX + 2
+            if self._meta.y_label:
+                need_l += self._text_size(self._meta.y_label)[1] + 8  # the rotated title's column
+        rights = [box[2] for box in map(c.bbox, c.find_withtag("xtick")) if box]
+        if rights and max(rights) > w - 1:
+            need_r = pad_r + max(rights) - (w - 1)
+        return need_l, need_r
+
+    def _render(self, w: int, h: int, pads: Tuple[int, int, int, int], overlay_left: int) -> None:
+        c = self._canvas
+        pad_l, pad_r, pad_t, pad_b = pads
         plot_l = pad_l
         plot_t = pad_t
         plot_r = max(plot_l + 10, w - pad_r)
@@ -405,22 +466,24 @@ class PlotCanvas(ttk.Frame):
             )
 
         if self._meta.x_label:
+            half = (self._text_size(self._meta.x_label)[0] + 1) // 2
             c.create_text(
-                (plot_l + plot_r) // 2,
+                max(half, min((plot_l + plot_r) // 2, overlay_left - 4 - half)),
                 h - 4,
                 text=self._meta.x_label,
                 fill=self.theme.tick,
                 anchor="s",
             )
 
-        if self._meta.y_label:
-            # rotated text is non-trivial in Tk; keep simple
+        y_title = self._fit_text(self._meta.y_label, plot_b - plot_t) if self._meta.y_label else ""
+        if y_title:
             c.create_text(
-                6,
+                4 + (self._text_size(y_title)[1] + 1) // 2,
                 (plot_t + plot_b) // 2,
-                text=self._meta.y_label,
+                text=y_title,
                 fill=self.theme.tick,
-                anchor="w",
+                anchor="center",
+                angle=90,
             )
 
         if self._mode == "message":
@@ -483,22 +546,43 @@ class PlotCanvas(ttk.Frame):
         ny: int = 4,
         x_fmt: Callable[[float], str] | None = None,
         y_fmt: Callable[[float], str] | None = None,
+        frame_axis: bool = False,
     ) -> None:
         c = self._canvas
         x_fmt = x_fmt or (lambda v: f"{v:g}")
-        y_fmt = y_fmt or (lambda v: f"{v:g}")
+        span_x = x_max - x_min
 
-        # x labels
-        for i in range(nx + 1):
-            x = l + int((r - l) * i / nx)
-            v = x_min + (x_max - x_min) * i / nx
-            c.create_text(x, b + 6, text=x_fmt(v), fill=self.theme.tick, anchor="n")
+        # x labels: a frame axis shows whole frames only (each at its own position);
+        # fewer ticks when the plot is too narrow for their texts
+        if frame_axis:
+            x_fmt = lambda v: str(int(round(v)))  # noqa: E731
 
-        # y labels
-        for j in range(ny + 1):
+        def x_pos(v: float) -> int:
+            return l + int(round((r - l) * (v - x_min) / span_x)) if span_x else l
+
+        for count in range(nx, 0, -1):
+            if frame_axis:
+                x_values = whole_frame_ticks(x_min, x_max, count)
+            else:
+                x_values = [x_min + span_x * i / count for i in range(count + 1)]
+            boxes = [(x_pos(v), self._text_size(x_fmt(v))[0]) for v in x_values]
+            if all(abs(p2 - p1) >= (w1 + w2) / 2 + 2 for (p1, w1), (p2, w2) in zip(boxes, boxes[1:])):
+                break
+        else:
+            x_values = x_values[:1]  # not even two ticks fit side by side
+        for v in x_values:
+            c.create_text(x_pos(v), b + self._x_gap, text=x_fmt(v), fill=self.theme.tick, anchor="n", tags="xtick")
+
+        # y labels: fewer ticks when the plot is low, and distinct labels
+        step = max(Y_TICK_MIN_PX, self._text_size("0g")[1] + 4)
+        ny = max(1, min(ny, int((b - t) // step)))
+        y_values = [y_min + (y_max - y_min) * j / ny for j in range(ny + 1)]
+        labels = distinct_labels(y_values, y_fmt)
+        if b - t < self._text_size("0g")[1]:
+            labels = labels[:1]  # not even two labels fit above each other
+        for j, text in enumerate(labels):
             y = b - int((b - t) * j / ny)
-            v = y_min + (y_max - y_min) * j / ny
-            c.create_text(l - 6, y, text=y_fmt(v), fill=self.theme.tick, anchor="e")
+            c.create_text(l - Y_TICK_GAP_PX, y, text=text, fill=self.theme.tick, anchor="e", tags="ytick")
 
     def _draw_lines(self, l: int, t: int, r: int, b: int) -> None:
         if self._x is None or not self._ys:
@@ -555,6 +639,7 @@ class PlotCanvas(ttk.Frame):
             y_max=y_max,
             x_fmt=self._x_fmt,
             y_fmt=self._y_fmt,
+            frame_axis=self._x_fmt is None and str(self._meta.x_label).strip().lower() == "frame",
         )
 
         # Downsample
@@ -720,7 +805,7 @@ class PlotCanvas(ttk.Frame):
 
             # label (skip if too crowded)
             if bw >= 40:
-                c.create_text((x0 + x1) // 2, b + 6, text=self._bar_labels[i], fill=self.theme.tick, anchor="n")
+                c.create_text((x0 + x1) // 2, b + self._x_gap, text=self._bar_labels[i], fill=self.theme.tick, anchor="n")
 
     def _on_click_event(self, event: tk.Event) -> None:
         if self._on_click is None or self._mode != "lines":
@@ -739,6 +824,34 @@ class PlotCanvas(ttk.Frame):
             self._on_click(float(x_val))
         except Exception:
             return
+
+
+Y_TICK_MIN_PX = 28  # the least height (px) one y tick label may take
+Y_TICK_GAP_PX = 6  # between a y tick label and the axis
+X_TICK_GAP_PX = 6  # the least gap between the axis and an x tick label
+
+
+def whole_frame_ticks(x_min: float, x_max: float, n: int = 4) -> list[float]:
+    """Tick values for a frame axis: whole frames, at most ``n + 1`` of them, ends included, no repeats."""
+    out: list[float] = []
+    for i in range(n + 1):
+        v = float(round(x_min + (x_max - x_min) * i / max(n, 1)))
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def distinct_labels(values: Sequence[float], fmt: Callable[[float], str] | None = None) -> list[str]:
+    """Label texts of ``values`` with ``fmt``; when two different values read the same, show more digits."""
+    fmt = fmt or (lambda v: f"{v:g}")
+    labels = [fmt(v) for v in values]
+    if len(set(labels)) == len(set(values)):
+        return labels
+    for digits in range(2, 10):
+        labels = [f"{v:.{digits}g}" for v in values]
+        if len(set(labels)) == len(set(values)):
+            break
+    return labels
 
 
 def _downsample_indices(n: int, max_points: int) -> list[int]:

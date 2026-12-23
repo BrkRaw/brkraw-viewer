@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import time
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 from types import SimpleNamespace
 
 from brkraw_viewer.app.controller import ViewerController
@@ -296,4 +296,87 @@ def test_niseg_row_update_remove_when_present(tk_roots, monkeypatch):
     panel._remove()
     assert _pump(root, lambda: len(ran) == 2)
     assert "uninstall" in ran[1] and ran[1][-1] == "niseg"
+    tk_roots.destroy(root)
+
+
+def _assert_no_cut(tree):
+    from tkinter import font as tkfont
+
+    style = ttk.Style(tree)
+    body = tkfont.Font(root=tree, name=str(style.lookup("Treeview", "font") or "TkDefaultFont"), exists=True)  # nametofont() has no root in 3.9
+    head = tkfont.Font(root=tree, name=str(style.lookup("Treeview.Heading", "font") or "TkHeadingFont"), exists=True)
+    for col in ("#0", *tree.cget("columns")):
+        width = int(tree.column(col, "width"))
+        assert head.measure(tree.heading(col, "text")) <= width, col
+        for item in tree.get_children():
+            value = tree.item(item, "text") if col == "#0" else tree.set(item, col)
+            assert body.measure(str(value)) <= width, (col, value)
+
+
+def test_manager_columns_fit_content(tk_roots, monkeypatch, tmp_path):
+    monkeypatch.setenv("BRKRAW_CONFIG_HOME", str(tmp_path))
+    names = ["a", "brkraw-a-very-long-plugin-package-name-here"]
+    entries = [svc.CatalogEntry(name=n, pypi=n, kinds=["cli"], description="Short.") for n in names]
+    inst = [svc.InstalledPlugin(n, "0.1.0", ["cli"], [n]) for n in names]
+    monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: (list(entries), "x"))
+    monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: list(inst))
+    root = tk_roots()
+    panel = open_plugin_manager(root).panel
+    root.update()
+    for tree in (panel._inst, panel._avail):
+        _assert_no_cut(tree)
+    wide = int(panel._avail.column("#0", "width"))
+    del entries[1], inst[1]
+    panel.refresh()
+    root.update()
+    assert int(panel._avail.column("#0", "width")) < wide
+    for tree in (panel._inst, panel._avail):
+        _assert_no_cut(tree)
+    tk_roots.destroy(root)
+
+
+def test_manager_installer_choice_and_line(tk_roots, monkeypatch, tmp_path):
+    monkeypatch.setenv("BRKRAW_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: ([], "x"))
+    monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: [])
+    root = tk_roots()
+    panel = open_plugin_manager(root).panel
+    assert panel._installer_box.get() == "Auto"
+    assert str(panel._installer_line.cget("text")) == svc.plan_installer("auto").summary()
+    for choice in ("pip", "uv"):
+        panel._installer_box.set(choice)
+        panel._installer_box.event_generate("<<ComboboxSelected>>")
+        root.update()
+        assert svc.configured_installer() == choice
+        line = str(panel._installer_line.cget("text"))
+        assert line.startswith(f"Installs with {choice} into {sys.executable}")
+    assert open_plugin_manager(root).panel._installer_box.get() == "uv"
+    tk_roots.destroy(root)
+
+
+def test_manager_cut_description_has_tooltip(tk_roots, monkeypatch, tmp_path):
+    from brkraw_viewer.ui.components.column_fit import cut_text_at
+
+    monkeypatch.setenv("BRKRAW_CONFIG_HOME", str(tmp_path))
+    long = "A very long plugin description. " * 40
+    entries = [svc.CatalogEntry(name="a", pypi="a", kinds=["cli"], description=long)]
+    monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: (entries, "x"))
+    monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: [])
+    root = tk_roots()
+    panel = open_plugin_manager(root).panel
+    root.update()
+    tree = panel._avail
+    assert _pump(root, lambda: bool(tree.bbox("a", "desc")))
+    x, y, w, h = tree.bbox("a", "desc")
+    x += w // 2  # not the cell edge: Tk gives the separator zone to the column on its left
+    y += h // 2
+    assert cut_text_at(tree, x, y) == long
+    nx, ny, nw, nh = tree.bbox("a", "pypi")
+    assert cut_text_at(tree, nx + nw // 2, ny + nh // 2) == ""
+    tip = panel._tips[1]
+    assert tip.text_at(x, y) == long
+    tip._show(long, 10, 10)
+    assert tip._tip is not None
+    tip._hide()
+    assert tip._tip is None
     tk_roots.destroy(root)

@@ -21,10 +21,11 @@ The scan tree on the left controls what is shown in the viewport. Each scan is a
 first scan is selected when a dataset opens. The **Protocol** and **Method** columns are
 always shown; right-click the list header to switch the optional columns **Frames**,
 **Matrix**, **TR** and **Acq. time** on or off. **Frames** is the real frame count, the product of the Shape
-dimensions beyond the first three (1 for a 3D shape). Column widths and the chosen columns are kept in the viewer
+dimensions beyond the first three (1 for a 3D shape). The columns fill the width of the list. Column widths and the chosen columns are kept in the viewer
 settings. Hover a method to see its full name. Right-click a scan or reco row and choose **Use as
 underlay** to use it as the [underlay](#underlay). The Reco column (reco ids) shows which reconstructions a scan has. A scan with one reco opens directly and has no
-arrow. Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
+arrow. A click on a scan, reco or NIfTI file row highlights it at once and shows a busy cursor, then opens it; if you click
+several rows quickly, only the last one is opened. Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
 Click a reco in the block to open it; press Esc or click another row to close the block. Right-click a reco
 in the block and choose **Use as underlay** to use it as the underlay. In a folder dataset, a scan without
 reconstructed data is listed as a grey row that cannot be opened; its tooltip is "No reconstructed data".
@@ -35,6 +36,9 @@ source of the value in brackets. **Refresh** re-reads
 the settings, reopens the current dataset and selects the same scan and
 reconstruction again. The **Study Info** button in the top bar opens the study parameters.
 The **Hook** controls are in the same top bar (see [Controls](#controls)).
+
+The left panel (the scan list, or the NIfTI file navigator) folds with a strip at its inner edge, as the right panel does; folded, the
+views get the room. Open or folded and the width are remembered in the viewer settings. Opening data unfolds it.
 
 For a shared or external registry file, launch with:
 
@@ -50,9 +54,23 @@ Opening a scan shows its **first volume** (frame 0) at once. While only that fra
 Viewer tab shows a **Preview 1/N** badge (N is the frame count) next to a **Full load** button. A scan
 with a single frame has no preview and opens as before.
 
-These features need every frame, so in a preview they show **Full load needed** (or wait) instead of
-loading by themselves: the frame slider past the first frame (it goes back to frame 0), the
-[ROI timecourse](#roi-timecourse), the ROI series, the label plot and tSNR.
+In a preview, every control that needs all frames is off and its tooltip says "needs Full load":
+
+- the **Frame** slider, its entry and its arrows, and the frame-group sliders (**Dim 5**, **Dim 6**, ...);
+- on the **Frame** playback axis, **Play**, **Stop**, **fps** and **Save movie**;
+- in the **Save movie** dialog, the **Frame** choice of **Axis**.
+
+Playback and **Save movie** on the slice axes (**X**, **Y**, **Z**) work in a preview, and **Save movie** never starts a Full load.
+The ROI series, the label plot and tSNR also need every frame and show **Full load needed** (or wait). Drawing an ROI on a
+preview is the exception: it starts the Full load by itself and the [ROI timecourse](#roi-timecourse) appears when the load
+ends. A scan with a single volume has no preview, so nothing is off.
+
+The badge and the **Full load** button stand on the Frame line, to the left of the **Frame** label. The Frame slider
+gets shorter (from 160 down to 70 px) to make room; when even that is not enough, for example in a narrow window or with a
+slicepack or extra-dimension slider on the same line, the box moves to its own line below. While a load runs, a progress bar
+and **Cancel** take its place. Among the preview controls, only drawing an ROI (see [ROI timecourse](#roi-timecourse))
+starts a Full load by itself; **Play** and **Save movie** do not. A converter hook without a preview is the other automatic
+case, described below.
 
 Press **Full load**, or right-click a scan row in the scan tree and choose **Full load** (the scan is
 opened first when it is not the shown one). A progress bar and a **Cancel** button replace the Full load
@@ -92,62 +110,70 @@ intensities, the brightness range and ROI statistics of a scan can differ from t
 
 ## Layouts
 
-Three small icon toggles at the right end of the slice-slider row switch the layout. The choice is kept in
-the viewer settings (`viewer.ui.viewport`) and restored at the next start. The old 1x3 row is gone.
+Four small icon toggles at the right end of the slice-slider row switch the layout. The choice is kept in
+the viewer settings (`viewer.ui.viewport`) and restored at the next start; a layout saved earlier is kept.
 
-- **2x2** (default): the three orthogonal slice views and the [3D view](#3d-view) in the fourth cell. The
+Icons, in this order: **1x3** (default), **2x2**, **single**, **mosaic**. In the single layout the view picker **Y Z X 3D**
+stands beside the icons and shows the chosen view alone.
+
+- **1x3** (default): the three orthogonal slice views in one row, with no 3D cell. It leaves the most room for the views when the
+  [Timecourse panel](#roi-timecourse) is open. Turning 3D on for a layer in 1x3 switches to 2x2, which has the 3D cell; single and
+  mosaic stay as they are.
+- **2x2**: the three orthogonal slice views and the [3D view](#3d-view) in the fourth cell. The
   cell shows a hint ("3D view") until a layer is drawn in 3D.
-- **Single**: one view fills the area. Click the **Y**, **Z** or **X** label in the slider row (or **3D**)
+- **Single**: one view fills the area. Click **Y**, **Z**, **X** or **3D** in the view picker beside the layout icons
   to pick it; only that view's slider stays in the row.
 - **Mosaic**: a grid of slices of one orientation (see [Mosaic](#mosaic)).
 
-Resizing the window keeps the views square-ish and the crosshair in sync across views.
+Resizing the window keeps the views square-ish and the crosshair in sync across views. Every change of view (another layout,
+another single view, a resized window) fits the image to the width or height of its pane; zoom 1x is that fit.
 
-![The 2x2 layout: three orthogonal slice views and the 3D view (screenshot from 0.6.0b1, outdated)](img/layout-2x2.png)
+![The 1x3 layout: the three slice views in one row](img/layout-1x3.png)
 
-*Screenshot from 0.6.0b1; the current window differs (see the text).*
+*Figure: the 1x3 layout (default), the three slice views in one row.*
 
-*Figure: the 2x2 layout (default) with the 3D view in the fourth cell.*
+![The 2x2 layout: three orthogonal slice views and the 3D view](img/layout-2x2.png)
 
-![The single layout showing one view (screenshot from 0.6.0b1, outdated)](img/layout-single.png)
+*Figure: the 2x2 layout with the 3D view in the fourth cell. The direction labels (x+, x-, y+, y-, z+, z-, scanner space) sit at the edges of each view; the four layout icons are at the right end of the slider row.*
 
-*Screenshot from 0.6.0b1; the current window differs (see the text).*
+![The single layout showing one view](img/layout-single.png)
 
-*Figure: the single layout, one view filling the area.*
+*Figure: the single layout showing the Z view; the view picker Y Z X 3D stands beside the layout icons.*
 
 ## Mosaic
 
 In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagittal), **Start**, **Step** and
 **Columns** instead of the three sliders; leaving mosaic restores them.
 
-- Tiles draw the same layers, colormaps, opacity and crosshair as the slice views.
-- **Click** a tile to move the crosshair to that slice.
+- The tiles stand edge to edge, without lines or gaps; unused cells are black. Tiles draw the same layers, colormaps and opacity as
+  the slice views.
+- The crosshair is drawn only on the tile of the selected slice.
+- **Click** a tile to move the crosshair to that slice. The drawing tools (ROI, brush, eraser, fill, lasso) work directly on a
+  tile, and a stroke stays on its slice.
+- **Wheel**: the plain wheel moves the selected slice; **Shift** + wheel zooms all tiles together.
+- One screenshot button at the top right of the mosaic saves the whole mosaic as one PNG picture: all tiles with their layers,
+  edge to edge without gaps, as drawn on the screen.
+- A movie of the mosaic shows the crosshair on the selected slice only.
 - The defaults come from the volume size: Start 0, a Step that gives at most about 20 tiles, and a Columns
   value near the square root of the tile count (at most 12). Values are clamped to the volume (Start 0 to
   n-1, Step 1 to n). At most 64 tiles are drawn; move Start to see the rest.
 - Start, Step and Columns you change are kept when you open another volume; a new orientation starts from
   the defaults again.
 
-![The mosaic layout, a grid of axial slices (screenshot from 0.6.0b1, outdated)](img/mosaic.png)
+![The mosaic layout, a grid of axial slices](img/mosaic.png)
 
-*Screenshot from 0.6.0b1; the current window differs (see the text).*
-
-*Figure: the mosaic layout with Orientation, Start, Step and Columns in the slider row.*
+*Figure: the mosaic layout with Orientation, Start, Step and Columns in the slider row. The tiles carry their slice numbers, unused cells at the end are black, and the screenshot button is at the top right of the mosaic.*
 
 ## 3D view
 
 The 3D view is the fourth cell of the 2x2 layout, or the **3D** choice in the single layout. It needs no extra
 dependency: it is rendered with numpy.
 
-![3D view as a maximum intensity projection (screenshot from 0.6.0b1, outdated)](img/3d-mip.png)
-
-*Screenshot from 0.6.0b1; the current window differs (see the text).*
+![3D view as a maximum intensity projection](img/3d-mip.png)
 
 *Figure: the 3D view as a maximum intensity projection.*
 
-![3D view as a composite rendering (screenshot from 0.6.0b1, outdated)](img/3d-composite.png)
-
-*Screenshot from 0.6.0b1; the current window differs (see the text).*
+![3D view as a composite rendering](img/3d-composite.png)
 
 *Figure: the 3D view as a composite rendering.*
 
@@ -222,9 +248,15 @@ when you select another scan. PNG capture uses the current range. There is no se
   fixed to subject RAS (see [NIfTI mode](#nifti-mode)).
 - **Subject type / pose**: manual orientation selection, available when viewing
   subject RAS; **RESET** returns to the values taken from the scan
+- **Direction labels**: a checkbox in the Control box, below the crosshair settings, that writes the direction at the four edges of every slice view. In
+  subject RAS the labels are **L R**, **A P** and **S I**; in the scanner space and in the raw space they are **x+ x- y+ y- z+ z-**
+  (the raw space has no L/R/A/P/S/I names, so its labels name the x, y and z axes of the drawn grid). Each label follows the
+  grid that is drawn (its affine), so a flipped or rotated scan shows the labels at the right edges. A small background keeps the
+  crosshair from running through a label. The choice is kept in the viewer settings.
 - **Flip**: per-axis visual flip for quick inspection; **RESET** on the same row returns the orientation to
   the values taken from the scan
-- **Crosshair**: toggle the crosshair; its line width (1 to 3), style (solid, dashed or dotted) and **Gap** are set beside it
+- **Crosshair**: toggle the crosshair; its colour, line style (solid, dashed or dotted), width (1 to 3) and **Gap** are set beside it.
+  Gap is greyed out while Crosshair is off
 - **RGB**: show data whose fourth axis has three channels as colour; the indicator is on only for data the
   scan declares as colour, and it is off for other data
 - **Zoom**: scale the view from 1x to 4x
@@ -233,12 +265,13 @@ when you select another scan. PNG capture uses the current range. There is no se
 - **Slider arrows**: every index slider (X, Y, Z, Frame and the extra-dimension sliders of 5-D data) has a left and a right arrow button.
   A click steps one index; holding the button repeats until you release it or the end of the range is reached (no wrap). The
   arrows are disabled while the slider has one value.
-- **Play / pause, fps, axis, Save movie**: next to the Frame slider's arrows. See [Playback and movie export](#playback-and-movie-export).
+- **Play**, **Stop** and **Save movie** buttons (with the fps and axis fields): next to the Frame slider's arrows. See [Playback and movie export](#playback-and-movie-export).
 - **Extensions** (top bar, right of the Hook controls): a menu that lists the installed viewer extensions. Picking one opens it in its own
   window on top of the viewer; every extension has its own window, and picking one that is already open raises its window. The viewer has no
   separate tab for extensions. See [Extensions](#extensions).
 - **Hook** (top bar, next to Study Date and Study Info): shows the name of the converter hook the rules select for the
-  scan; **Apply** is a play-icon toggle button (tooltip "Apply hook") between the name and the gear; when on, it displays the data as that hook returns it (it is on by default when the scan has a hook), and the
+  scan; **Apply** is a play-icon toggle button (tooltip "Apply hook") between the name and the gear; when on, it displays the data as that hook returns it. It starts
+  off for every scan you open; set [`viewer.hook.auto_apply`](config.md#viewer-settings) to `true` to have it on when the scan has a usable hook. The
   gear button opens a menu with **Hook options...** (edits the hook
   options; disabled when the scan has no hook) and **Install hooks...** (opens the Plugin manager on hook
   packages). This is the converter hook of the scan, not a viewer extension. The apply state and the options are
@@ -249,15 +282,22 @@ when you select another scan. PNG capture uses the current range. There is no se
   The Hook is a slot of its own, separated from Study Date, with a fixed width kept for a later hook list; a long hook
   name ends in an ellipsis and the full name is shown as a tooltip.
 
-The control boxes (Orientation, ROI tool, Segment tool, Control, Layers) are framed cards in a side panel on the
-right of the views. Click a box title to fold or unfold it (Orientation, ROI tool and Layers start
-open; Segment tool and Control start folded), and click the narrow handle at the panel's left edge
-to fold the whole panel into a thin strip so the views take the full width. The panel's width is yours to set: drag the vertical sash between the views and the panel (double-click it to reset the width to the default); the width is remembered in the viewer settings for the next start. A second, horizontal sash separates the scrolling tools area (top) from the Layers box (bottom); drag it to give Layers more or less height. When the boxes are taller
+The control boxes (Control, Orientation, ROI tool, Segment tool, Layers) are framed cards in a side panel on the
+right of the views. Click a box title to fold or unfold it (Control, ROI tool and Layers start
+open; Orientation and Segment tool start folded), and click the narrow handle at the panel's left edge
+to fold the whole panel into a thin strip so the views take the full width. At the start the panel is as wide as its contents need, so no horizontal scroll bar shows when the window has room; the bar appears only when you drag the panel narrower (that width is remembered) or the window is small. The panel's width is yours to set: drag the vertical sash between the views and the panel (double-click it to reset the width to the default); the width is remembered in the viewer settings for the next start. A second, horizontal sash separates the scrolling tools area (top) from the Layers box (bottom); drag it to give Layers more or less height. When the boxes are taller
 than the window, the panel scrolls with the mouse wheel. Fold state lasts for the session only.
+
+The **Control** box is the first box of the panel, above Orientation. It has three lines:
+
+- **Crosshair**: the on/off toggle with colour, line style, width and Gap.
+- **Direction labels** (and **RGB** for RGB data).
+- **Zoom**, with its number at the right end.
 
 The window opens at about 1350 px, and its minimum width is the side panel plus a minimum view width. The window never opens larger than the usable screen area
 (taskbar, menu bar and dock excluded) and is placed fully inside it; on a smaller screen the
-views shrink first, and the status bar at the bottom of the window stays visible.
+views shrink first, and the status bar at the bottom of the window stays visible. On Linux (X11) with a tall default font (for
+example DejaVu Sans 10) the panel uses a compact layout, so boxes are not cut and the slider arrows stay visible.
 
 The status line under the views shows space, hook, zoom and slicepack (the same values as the Status panel).
 Tabs can be detached into their own window and re-attached from the right-click menu on
@@ -265,9 +305,7 @@ the tab title. The icon at the right of the main status bar opens the [Log windo
 
 ## ROI tool box
 
-![The ROI tool box in Drawing mode (screenshot from 0.6.0b1, outdated)](img/roi-tool-box.png)
-
-*Screenshot from 0.6.0b1; the current window differs (see the text).*
+The [ROI timecourse screenshot](#roi-timecourse) shows the ROI tool box (top right of the side panel) with two ROIs in its list.
 
 The **ROI tool** box sits in the side panel below **Orientation**. Its tools are icon toggle buttons
 that decide what the mouse does on the three views; exactly one tool owns the mouse at a time. The same group
@@ -275,12 +313,17 @@ holds the paint tools of the [Segment tool](#label-painting) box, so exactly one
 fill and lasso is pressed.
 
 - **Crosshair** (default): a click moves the crosshair, as before.
-- **ROI**: the one ROI tool, a square. While it is on, a drag on any slice view draws (or redraws) the selected ROI; the first drag
-  draws ROI1. The toggle stays on until you press it again, choose another tool or press **Esc**. There is no circle tool and no
+- **ROI**: the one ROI tool, a square. The button carries the word ROI and stays pressed while the tool is on. While it is on, a drag on any slice view draws (or redraws) the selected ROI; the first drag
+  draws ROI1. A drag with a ROI selected redraws that ROI; with no ROI selected (the Voxel tab) a drag adds a new ROI and never
+  overwrites one. The toggle stays on until you press it again, choose another tool or press **Esc**. There is no circle tool and no
   Shape row. See [ROI timecourse](#roi-timecourse).
 - **+ Add ROI**: adds the next ROI (ROI2, ROI3, ...) and selects it; the next drag draws it.
-- **Plot** and **Delete ROI** (right end of the row): Plot shows the selected ROI's timecourse (with no ROI selected, the crosshair
-  voxel); Delete ROI removes the selected ROI. Below the row the ROI list names every ROI.
+- **±1 slice** (checkbox right of **+ Add ROI**, in the same row): off by default. When on, an ROI also covers the slice before and after the drawn one,
+  three slices in all (fewer at the edge of the volume). It follows the selected ROI and changes it at once; with no ROI
+  selected it sets the thickness of the next drawing. The choice is remembered. The voxel count, the statistics, the timecourse and
+  the CSV cover all slices of the ROI; the CSV names them in its `# slices:` line.
+- **Delete ROI** (right end of the row) removes the selected ROI. There is no Plot button: selecting an ROI row or its tab shows its
+  timecourse (the Voxel tab shows the crosshair voxel). Below the row the ROI list names every ROI with its shape, voxel count and the whole **Mean** value (not cut to a few digits).
 - **Brush**, **Eraser**, **Fill**, **Lasso** (Segment tool box): paint tools; the left button paints and the right button erases voxels of the
   selected label layer (on macOS, where the right button is Button-2, that button erases). See
   [Label painting](#label-painting). Pressing a paint tool when there is no editable label layer makes a new one.
@@ -318,10 +361,15 @@ kind (image, label or rgb) and a **Value** column.
   - **Colormap**: a drop-down of the built-in maps with a preview strip below it. For a label layer the frame shows the
     colour source instead and **Load table...** reads a colour look-up table (ITK-SNAP `.txt`, FreeSurfer ColorLUT,
     BIDS `dseg.tsv`, 3D Slicer `.ctbl`, or the viewer's `.json`); see [Label painting](#label-painting).
+  - **Volume** / **Scan** (beside the Range label): what the Range histogram and its span come from. **Volume** (the default)
+    is the shown volume; **Scan** is all frames of the scan, computed once and then kept ("computing..." shows while it runs).
+    The window you set is kept. In a preview **Scan** is off (its tooltip says "needs Full load"); it is also off for a layer
+    or underlay of which only the first volume is loaded.
   - **Range**: a histogram of the layer's values with two draggable handles, **Min** / **Max** entries, a preset
     drop-down (Auto 1-99 %, 0.5-99.5 %, Full range) and **Auto**, which keeps the automatic window. A **Min** that is not below
     **Max**, or text that is not a number, shows a message and changes nothing.
-  - **Opacity**: a slider for the selected row (any kind except an rgb base). For the underlay row it is
+  - **Opacity**: a slider for the selected row (any kind except an rgb base), with a value field you can type in; the field is
+    greyed out while no layer is selected. For the underlay row it is
     labelled **Scan opacity** (see [Underlay](#underlay)).
   - **Source**: for the underlay row, a drop-down to choose another scan/reco or **none**.
   The controls are disabled for rgb layers. They also act on the base (scan) row.
@@ -370,44 +418,60 @@ The ROI list keeps its column headings when it holds no ROIs. An empty ROI list 
 
 ## ROI timecourse
 
-The **Timecourse** panel sits directly under the views of the Viewer tab, in a resizable split (drag the sash between them). Click its
-header button to fold or unfold it. It is folded until the first ROI is drawn and then unfolds by itself. It replaces the
+The **Timecourse** panel sits directly under the views of the Viewer tab, in a resizable split (drag the sash between them). A strip over
+its whole width at its top edge folds and unfolds it, like the handle of the right side panel; folded, only the strip stays and the views
+take the height. It is folded until the first ROI is drawn and then unfolds by itself. It replaces the
 per-ROI plot windows of earlier versions: there is no popup for an ROI any more.
 
-Tabs in the panel header:
+Tabs at the top of the panel (real tabs; the ROI colour and the close mark are inside the tab):
 
 - **Voxel**: the timecourse of the voxel under the crosshair.
-- **ROI1, ROI2, ...**: one tab per ROI, each with its colour swatch and an **x** button that deletes that ROI. Deleting a tab falls back to the Voxel tab.
-- **+**: adds the next ROI, the same as **+ Add ROI** in the ROI tool box.
+- **ROI1, ROI2, ...**: one tab per ROI, with the ROI colour in the tab and a close mark (**x**) in the same tab that deletes that ROI. Closing a tab falls back to the Voxel tab. With many ROIs, when the tabs do not fit, a button at the right end of the strip shows how many are hidden and opens a list of all of them; the mouse wheel over the strip steps through the tabs.
+- **+** (the last tab): adds the next ROI, the same as **+ Add ROI** in the ROI tool box.
 
 Drawing an ROI:
 
 1. Press the **ROI** toggle in the [ROI tool box](#roi-tool-box). While it is on, clicking a view does not move the crosshair.
 2. Press in a view and drag: a square is drawn between the two corners of the drag.
 3. Release the button: the ROI is set on the slice shown in that view and its tab shows the mean of the voxels inside it for each frame.
-   The plot shows the mean, a shaded band of the standard error, the voxel count n, tSNR, a marker for lost frames, and a Y range control.
+   The plot shows the mean and a shaded band of the standard error ("mean ± SEM" stands at the lower right of the plot while the band is
+   drawn) and a marker for lost frames. The plot takes the whole height of the panel. One column at its right holds the statistics as
+   a table (voxel count n, temporal mean and SD, min and max of the mean, tSNR; the names have tooltips), the **Y axis** choice
+   (**Auto**, or **Manual** with min and max: Return or leaving the field applies it; there is no Apply button) and **Export CSV**.
+   In a low panel the table uses two pairs of columns; what does not fit is in its tooltip. The Y labels no longer overlap and the frame axis shows whole frames only.
+   The status line then says how many voxels the ROI has (for example "ROI2 drawn: 77 voxels in 1 slice.").
    For 3D data (no frames) the tab shows the statistics read-out instead of a line.
-4. Drag again: the drag redraws the selected ROI (ROI1 at first) and the panel updates at once. To draw another ROI press **+**
-   (or **+ Add ROI**), then drag.
+4. Drag again: the drag redraws the selected ROI (ROI1 at first) and the panel updates at once. With no ROI selected (the Voxel
+   tab) a drag adds a new ROI instead. To draw another ROI press **+** (or **+ Add ROI**), then drag.
+   With **±1 slice** on, the ROI covers three slices and its numbers and CSV count all of them.
 5. **Esc** returns to the crosshair tool.
 
-**Export CSV** in the panel writes the shown timecourse as CSV, and the capture button saves the plot as PNG. Clicking the plot moves to that frame.
+**Export CSV** in the column writes the shown timecourse as CSV, and the capture button saves the plot as PNG. Clicking the plot moves to that frame.
 
-Limits: ROIs are 2D squares on one slice of one view and are never saved. Values that are not finite are left out of the mean.
+Limits: ROIs are squares drawn on one slice of one view (three slices with **±1 slice** on) and are never saved. Values that are not finite are left out of the mean.
 Python access is described under [Viewer hooks](../dev/hooks.md) (provisional). The Segment tool's label plots and the plot windows of
 extensions (`viewer_api`) stay separate windows.
 
-![Timecourse window showing the mean of an ROI](img/roi-timecourse.png)
+![The Timecourse panel under the views, showing the mean of ROI1 with its statistics and Export CSV beside the plot](img/roi-timecourse.png)
 
-*Screenshot from 0.6.0b1; the current window differs (see the text).*
+*Figure: the Timecourse panel with the ROI1 tab (strip at the top edge, tabs below it). The plot is tall; the statistics table (Voxels, Mean, SD, Min, Max, tSNR), the Y axis choice and Export CSV form one column at its right, and "mean ± SEM" stands at the lower right of the plot. The ROI tool box at the top right has the ROI button, the ±1 slice checkbox and the ROI list with the whole mean value; the status line says how many voxels in how many slices ("77 voxels in 1 slice").*
 
-*Figure (outdated): this screenshot is from an earlier version, where an ROI timecourse opened in its own window; it is now shown in the Timecourse panel.*
+![The Timecourse panel with ROI1 and ROI2 tabs after the second ROI was added](img/roi-timecourse-add-roi.png)
+
+*Figure: after **+ Add ROI** and a second drag, the panel has a tab per ROI, each with its colour and close mark, and the status line reports the voxel count.*
+
+![The Viewer tab with the Timecourse panel folded to one strip under the views](img/viewer-timecourse-folded.png)
+
+*Figure: the panel folded: only the thin strip over the full width is left and the views take the height.*
 
 ## Playback and movie export
 
-Play, pause and speed live next to the Frame slider's arrows. Playback steps one axis, chosen with the axis box next to the fps field:
+The **Play**, **Stop** and **Save movie** buttons, with the fps and axis fields, live next to the Frame slider's arrows. Playback steps one axis, chosen with the axis box next to the fps field:
 **Frame** (default), **X**, **Y** or **Z**. It runs at the chosen fps (1 to 60, default 10), wraps at the end of the range, and does
-nothing while the chosen axis has only one value. Changing the axis pauses playback.
+nothing while the chosen axis has only one value. In a [preview](#preview-and-full-load), **Play**, **Stop**, **fps** and
+**Save movie** are off on the **Frame** axis (tooltip "needs Full load"); pick X, Y or Z, or run a Full load.
+
+**Play** turns into **Pause** while it runs; both react to every click. Pause stops where the slider is and Play goes on from there. **Stop** (right of Play) ends the playback and goes back to the index where it began. Picking another axis, moving the played slider by hand or opening another scan ends the playback where it is.
 
 The save button opens the **Save movie** dialog with these fields:
 
@@ -421,11 +485,22 @@ The save button opens the **Save movie** dialog with these fields:
 
 **Save...** asks for a file name and exports with progress; **Cancel** stops it.
 
+![The Save movie dialog with View, Axis, Range, fps, Format and Scale](img/save-movie-dialog.png)
+
+*Figure: the Save movie dialog.*
+
+In a preview (only frame 0 held) the dialog leaves **Frame** out of the **Axis** list (tooltip "needs Full load"), and movies on
+X, Y and Z can be saved. **Save movie** never starts a Full load: press **Full load** first for a Frame movie.
+
 ## Extensions
 
 The **Extensions** menu in the top bar, right of the Hook controls, lists the installed viewer extensions. Picking one opens it in
 its own window; picking an extension whose window is open raises that window. Disabled entries are greyed out in the menu.
 Install or remove extensions with the [Plugin manager](plugins.md). Extension authors: see [Viewer API](../dev/viewer-api.md).
+
+![The Extensions menu open, with Install extensions... and Reload](img/extensions-menu.png)
+
+*Figure: the Extensions menu; with no extension installed it shows "No extensions installed", Install extensions... and Reload.*
 
 Screenshots on this page use the BOLD-EPI scan of PV5.1 data from
 [BrkRaw/brkraw-dataset](https://github.com/BrkRaw/brkraw-dataset), CC BY 4.0, UNC CAMRI.

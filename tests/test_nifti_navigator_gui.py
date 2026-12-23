@@ -111,7 +111,7 @@ def test_open_nifti_file_replaces_the_scan_tree_and_locks_the_space(gui, monkeyp
     ctrl.on_open_nifti_file()
     gui.root.update()
     assert win.nifti_navigator_active() and ctrl.nifti_mode and ctrl.external_mode
-    assert str(win.nifti_nav) in win._paned.panes() and str(win.sidebar) not in win._paned.panes()
+    assert win.nifti_nav.winfo_manager() == "grid" and win.sidebar.winfo_manager() == ""
     assert win.nifti_nav.selected_path() == str(tmp_path / "top.nii")
     panel = win.nifti_nav.status_panel
     assert panel.value_of("Dims") == "6 x 5 x 4" and panel.value_of("Affine") == "sform"
@@ -136,6 +136,6 @@ def test_selecting_in_the_navigator_shows_the_file_and_leaving_restores_the_scan
     ctrl.close_external()
     ctrl._leave_nifti_mode()
     gui.root.update()
-    assert win.nifti_nav is None and str(win.sidebar) in win._paned.panes()
+    assert win.nifti_nav is None and win.sidebar.winfo_manager() == "grid"
     top = win.tabs.get_tab("Viewer")._tab_instance.top
     assert str(top._space_radios["raw"].cget("state")) != "disabled"

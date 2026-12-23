@@ -19,6 +19,10 @@ viewer:
     max_gb: 20              # size bound of the scan cache folder used by Full load; 0 = no bound
     hook_memory_percent: 25 # with a converter hook on: ask when its peak passes this % of the installed memory; 0 = off
     # path: cache           # optional, see "Disk cache" below
+  hook:
+    auto_apply: false       # true = turn the Hook Apply button on when a scan with a usable hook is opened
+  plugins:
+    installer: auto         # auto, pip or uv; used by the Plugin manager
   registry:
     path: viewer/registry.jsonl
     # columns:              # registry window columns; each has key, title, width, hidden
@@ -37,6 +41,11 @@ viewer:
   pass the bound, the least recently used entries are removed first. `brkraw cache info`
   shows the folder and `brkraw cache clear` removes it.
 - `viewer.cache.hook_memory_percent`: the hook notice ("Converter hook peak" below).
+- `viewer.hook.auto_apply`: default `false`: the **Apply** button of the converter hook starts off for every scan you
+  open. `true` restores the earlier behaviour (on when the scan has a usable hook). It is in the Config tab under
+  **Viewer > Display**. See [Controls](viewer.md#controls).
+- `viewer.plugins.installer`: default `auto`; `pip` or `uv` forces that installer. It is also the **Installer** choice of
+  the [Plugin manager](plugins.md#actions), which writes it.
 - `viewer.registry.path`: the registry file, relative to the BrkRaw config folder
   unless it is absolute. A launch with `--registry`, the
   `BRKRAW_VIEWER_REGISTRY_PATH` variable or `viewer-registry -t` uses another file

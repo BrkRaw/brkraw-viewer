@@ -82,6 +82,14 @@ class View3DMixin:
         except Exception:
             logger.debug("3D push failed", exc_info=True)
 
+    def _reveal_3d(self) -> None:
+        """Turning the 3D view on must show it: the 1x3 layout has no 3D cell, so switch to 2x2."""
+        try:
+            if self.viewport_layout_state()["layout"] == "1x3":  # type: ignore[attr-defined]
+                self.set_viewport_layout(layout="2x2")  # type: ignore[attr-defined]
+        except Exception:
+            logger.debug("could not reveal the 3D view", exc_info=True)
+
     def on_viewer_layer_3d(self, layer_id: str, **fields: Any) -> None:
         """Set 3D options of a layer (``mode``, ``labels``, ``tf``, ``glass``); every field is checked first."""
         if layer_id not in self._layers.ids():
@@ -107,6 +115,8 @@ class View3DMixin:
         if "glass" in fields:
             new["glass"] = bool(fields["glass"])
         self._opts3d()[layer_id] = new
+        if new.get("mode", r3d.OFF) != r3d.OFF:
+            self._reveal_3d()
         self._render_viewer_views()
 
     def on_viewer_3d_preset(self, name: str) -> None:
@@ -123,6 +133,7 @@ class View3DMixin:
                 cur["mode"] = on[0]
                 cur["glass"] = True
                 self._opts3d()[lay.id] = cur
+                self._reveal_3d()
         self._render_viewer_views()
 
     def viewer_3d_label_choices(self, layer_id: str) -> list:

@@ -175,6 +175,9 @@ class TimecourseRequest:
     roi_axis: Optional[int] = None
     roi_index: int = 0
     roi_mask: Optional[Any] = None
+    # Slices the mask covers along roi_axis: roi_thickness (odd) centred on roi_index, clipped to the volume.
+    # The answer pools every voxel of every slice (not a mean of slice means).
+    roi_thickness: int = 1
     # With a converter hook on, the answer comes from the hook's whole result the worker holds
     # (the one loaded with this name and these options); None = the plain 2dseq.
     hook_name: Optional[str] = None

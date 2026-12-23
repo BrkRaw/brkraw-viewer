@@ -93,9 +93,10 @@ def test_controller_answer_carries_sd_and_export_csv(env, tmp_path):  # noqa: F8
     lines = path.read_text().splitlines()
     assert lines[0] == "# ROI: R1" and "# shape: rect" in lines and "# axis: z" in lines
     assert f"# index: {z}" in lines and "# n voxels: 12" in lines
-    assert lines[5] == "# scan: 1" and lines[6] == "# reco: 1"
-    rows = lines[8:]
-    assert lines[7] == "frame,mean,sd,sem,n" and len(rows) == N
+    assert f"# slices: {z}" in lines
+    assert lines[6] == "# scan: 1" and lines[7] == "# reco: 1"
+    rows = lines[9:]
+    assert lines[8] == "frame,mean,sd,sem,n" and len(rows) == N
     assert rows[2].split(",")[0] == "2" and rows[2].split(",")[4] == "12"
     assert float(rows[2].split(",")[1]) == pytest.approx(tc["values"][2], rel=1e-8)
 

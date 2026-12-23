@@ -165,6 +165,7 @@ def real(monkeypatch, tmp_path, gui_gate_strict):
     study = _dataset_path()
     nrep = _repetitions(study)
     cfg = viewer_config.default_viewer_config()
+    cfg.setdefault("ui", {}).setdefault("viewport", {})["layout"] = "2x2"  # these tests assume the 2x2 grid
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     monkeypatch.setattr(memory_limit, "installed_memory", lambda: (64 * GB, False))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -268,8 +269,7 @@ def _check_roi_and_plot(g, tool, shape):
     assert np.all(np.isfinite(vals)), f"{tool}: non-finite values"
     assert not np.all(vals == vals[0]), f"{tool}: all values equal"
 
-    assert g.top.tool_box.plot_enabled()
-    g.top.tool_box.plot_button.invoke()
+    g.ctrl.plot_roi()
     g.root.update()
     win = roi["win"]  # the ROI's tab in the Timecourse panel
     assert win is not None and win.exists()

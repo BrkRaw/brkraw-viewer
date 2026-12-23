@@ -1782,17 +1782,25 @@ def _roi_timecourse(
     index = int(task.roi_index)
     if not 0 <= index < view.shape[axis]:
         raise ValueError(f"roi_index {index} is outside the data {view.shape[:3]}")
+    from brkraw_viewer.core.roi import roi_slice_range
+
+    first, last = roi_slice_range(index, int(task.roi_thickness), int(view.shape[axis]))
     mask = np.asarray(task.roi_mask, dtype=bool)
-    cut: list = [slice(None)] * view.ndim
-    cut[axis] = index
     flat = bool(task.flatten) and view.ndim > 4
-    cut[3:] = framegroups.reduce_tail(view.shape[3:], flat, task.extra_indices)
-    plane = view[tuple(cut)]  # (a, b, frames[, groups]); basic slicing is a view (np.take would copy)
-    if mask.shape != plane.shape[:2]:
-        raise ValueError(f"roi_mask shape {mask.shape} does not match the slice {plane.shape[:2]}")
-    picked = np.asarray(plane[mask], dtype=np.float64)  # (n_mask, frames[, groups]): only the ROI
-    if scaler is not None:
-        picked = scaler.apply(tuple(cut), picked, mask)  # slope/offset of the picked voxels only
+    tail = framegroups.reduce_tail(view.shape[3:], flat, task.extra_indices)
+    parts = []
+    for sl in range(first, last + 1):  # only the slices of the ROI are read
+        cut: list = [slice(None)] * view.ndim
+        cut[axis] = sl
+        cut[3:] = tail
+        plane = view[tuple(cut)]  # (a, b, frames[, groups]); basic slicing is a view (np.take would copy)
+        if mask.shape != plane.shape[:2]:
+            raise ValueError(f"roi_mask shape {mask.shape} does not match the slice {plane.shape[:2]}")
+        got = np.asarray(plane[mask], dtype=np.float64)  # (n_mask, frames[, groups]): only the ROI
+        if scaler is not None:
+            got = scaler.apply(tuple(cut), got, mask)  # slope/offset of the picked voxels only
+        parts.append(got)
+    picked = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=0)  # (n_mask x slices, frames[, groups])
     if picked.ndim > 2:
         picked = framegroups.flatten_tail(picked, picked.ndim - 1, order)  # (n_mask, every frame)
     finite = np.isfinite(picked)
@@ -1809,7 +1817,7 @@ def _roi_timecourse(
         index=tuple(task.index),
         frames=int(picked.shape[1]),
         error=None,
-        n_mask=int(mask.sum()),
+        n_mask=int(mask.sum()) * (last - first + 1),
         n_per_frame=[int(c) for c in counts],
         sd_per_frame=[float(v) for v in sds],
     )

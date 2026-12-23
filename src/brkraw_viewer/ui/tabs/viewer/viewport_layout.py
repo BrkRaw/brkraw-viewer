@@ -1,4 +1,4 @@
-"""Viewport layout of the Viewer tab: 2x2, single view or mosaic (G-0010 C1).
+"""Viewport layout of the Viewer tab: 1x3 row, 2x2, single view or mosaic (G-0010 C1).
 
 ``cell_map`` and ``visible_axes`` are pure helpers (no Tk). ``ViewportLayout`` places the three slice
 viewports and the 3D cell in a host frame, owns the three icon toggles at the end of the slider row and
@@ -10,11 +10,12 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, Dict, Optional, Tuple
 
+LAYOUT_1X3 = "1x3"
 LAYOUT_2X2 = "2x2"
 LAYOUT_SINGLE = "single"
 LAYOUT_MOSAIC = "mosaic"
-LAYOUTS = (LAYOUT_2X2, LAYOUT_SINGLE, LAYOUT_MOSAIC)
-DEFAULT_LAYOUT = LAYOUT_2X2
+LAYOUTS = (LAYOUT_1X3, LAYOUT_2X2, LAYOUT_SINGLE, LAYOUT_MOSAIC)
+DEFAULT_LAYOUT = LAYOUT_1X3
 
 # Slider-row labels: Y = xz view, Z = xy view, X = zy view, plus the 3D cell.
 AXES = ("y", "z", "x", "3d")
@@ -23,6 +24,8 @@ HINT_3D = "3D view"
 
 # (row, column) of each cell in the 2x2 grid; the fourth cell is the 3D pane.
 _GRID_2X2: Dict[str, Tuple[int, int]] = {"y": (0, 0), "z": (0, 1), "x": (1, 0), "3d": (1, 1)}
+# 1x3: X-Z, X-Y, Z-Y from left to right in one row; no 3D cell.
+_GRID_1X3: Dict[str, Tuple[int, int]] = {"y": (0, 0), "z": (0, 1), "x": (0, 2)}
 
 
 def normalize_layout(value) -> str:
@@ -41,6 +44,8 @@ def cell_map(layout: str, single: str = DEFAULT_SINGLE) -> Dict[str, Tuple[int, 
     layout = normalize_layout(layout)
     if layout == LAYOUT_SINGLE:
         return {normalize_single(single): (0, 0)}
+    if layout == LAYOUT_1X3:
+        return dict(_GRID_1X3)
     return dict(_GRID_2X2)
 
 
@@ -50,20 +55,36 @@ def visible_axes(layout: str, single: str = DEFAULT_SINGLE) -> Tuple[str, ...]:
     return tuple(a for a in AXES[:3] if a in shown)
 
 
+# Every button is 25 x 21 px outside, border included; the icon is 17 x 13 px with 4 px free on every side.
+BUTTON_W, BUTTON_H = 25, 21
+_ICON_X0, _ICON_Y0 = 4, 4
+
+
+def icon_boxes(kind: str) -> list:
+    """Rectangle coordinates (x0, y0, x1, y1), inclusive pixels, in widget coordinates."""
+    x0, y0 = _ICON_X0, _ICON_Y0
+    if kind == LAYOUT_1X3:
+        return [(x0, y0, x0 + 4, y0 + 12), (x0 + 6, y0, x0 + 10, y0 + 12), (x0 + 12, y0, x0 + 16, y0 + 12)]
+    if kind == LAYOUT_2X2:
+        return [(x0, y0, x0 + 7, y0 + 5), (x0 + 9, y0, x0 + 16, y0 + 5),
+                (x0, y0 + 7, x0 + 7, y0 + 12), (x0 + 9, y0 + 7, x0 + 16, y0 + 12)]
+    if kind == LAYOUT_SINGLE:
+        return [(x0, y0, x0 + 16, y0 + 12)]
+    return [(x0 + 4 * c, y0 + 4 * r, x0 + 4 * c + 4, y0 + 4 * r + 4) for r in range(3) for c in range(4)]
+
+
 def _draw_icon(canvas: tk.Canvas, kind: str, color: str) -> None:
     canvas.delete("all")
-    if kind == LAYOUT_2X2:
-        boxes = [(2, 2, 9, 7), (11, 2, 18, 7), (2, 9, 9, 14), (11, 9, 18, 14)]
-    elif kind == LAYOUT_SINGLE:
-        boxes = [(2, 2, 18, 14)]
-    else:
-        boxes = [(2 + 4 * c, 2 + 4 * r, 5 + 4 * c, 5 + 4 * r) for r in range(3) for c in range(4)]
-    for x0, y0, x1, y1 in boxes:
+    for x0, y0, x1, y1 in icon_boxes(kind):
         canvas.create_rectangle(x0, y0, x1, y1, outline=color, width=1)
 
 
+def _size_for(thickness: int) -> Tuple[int, int]:
+    return BUTTON_W - 2 * thickness, BUTTON_H - 2 * thickness
+
+
 class LayoutToggles(tk.Frame):
-    """Three small icon toggles (2x2, single, mosaic); exactly one is selected."""
+    """Four small icon toggles (1x3, 2x2, single, mosaic); exactly one is selected."""
 
     def __init__(self, parent: tk.Misc, *, on_select: Callable[[str], None]) -> None:
         super().__init__(parent)
@@ -71,7 +92,7 @@ class LayoutToggles(tk.Frame):
         self.buttons: Dict[str, tk.Canvas] = {}
         self._value = DEFAULT_LAYOUT
         for col, kind in enumerate(LAYOUTS):
-            cv = tk.Canvas(self, width=22, height=18, highlightthickness=1, bd=0, cursor="hand2")
+            cv = tk.Canvas(self, width=_size_for(1)[0], height=_size_for(1)[1], highlightthickness=1, bd=0, cursor="hand2")
             cv.grid(row=0, column=col, padx=(0 if col == 0 else 2, 0))
             cv.bind("<Button-1>", lambda _e, k=kind: self.select(k))
             self.buttons[kind] = cv
@@ -86,8 +107,10 @@ class LayoutToggles(tk.Frame):
         self._value = kind
         for k, cv in self.buttons.items():
             on = k == kind
+            thick = 2 if on else 1
+            w, h = _size_for(thick)
             cv.configure(highlightbackground="#3478f6" if on else "#999999",
-                         highlightthickness=2 if on else 1)
+                         highlightthickness=thick, width=w, height=h)
             _draw_icon(cv, k, "#3478f6" if on else "#555555")
         if notify:
             self._on_select(kind)
@@ -110,9 +133,6 @@ class ViewportLayout:
             self._hint = tk.Label(self.pane3d, text=HINT_3D, foreground="#777777", background="#111111")
             self._hint.place(relx=0.5, rely=0.5, anchor="center")
         self._widgets: Dict[str, tk.Misc] = {**views, "3d": self.pane3d}
-        for i in range(2):
-            host.columnconfigure(i, weight=1, uniform="vpcol")
-            host.rowconfigure(i, weight=1, uniform="vprow")
         self._layout, self._single = self._read()
         self.toggles: Optional[LayoutToggles] = None
         self._mosaic: Optional[tk.Misc] = None
@@ -167,6 +187,7 @@ class ViewportLayout:
 
     def apply(self) -> None:
         cells = cell_map(self._layout, self._single)
+        self._configure_host()
         single = self._layout == LAYOUT_SINGLE
         mosaic = self._layout == LAYOUT_MOSAIC and self._mosaic is not None
         if self._mosaic is not None:
@@ -179,11 +200,31 @@ class ViewportLayout:
                 widget.grid_remove()
             elif axis in cells:
                 row, col = cells[axis]
+                row_layout = self._layout == LAYOUT_1X3
+                last_col = 2 if row_layout else 1
+                if single:
+                    padx = 0
+                elif row_layout:
+                    padx = ((0, 4), (2, 2), (4, 0))[col]
+                else:
+                    padx = (0, 6) if col < last_col else 0
                 widget.grid(row=row, column=col, rowspan=2 if single else 1, columnspan=2 if single else 1,
-                            sticky="nsew", padx=(0, 6) if (col == 0 and not single) else 0,
-                            pady=(0, 6) if (row == 0 and not single) else 0)
+                            sticky="nsew", padx=padx,
+                            pady=(0, 6) if (row == 0 and not single and not row_layout) else 0)
             else:
                 widget.grid_remove()
+
+    def _configure_host(self) -> None:
+        """Equal weights only for the rows and columns of this layout; no empty track stays behind."""
+        row = self._layout == LAYOUT_1X3
+        ncols = 3 if row else 2
+        nrows = 1 if row else 2
+        for i in range(3):
+            on = i < ncols
+            self._host.columnconfigure(i, weight=1 if on else 0, uniform="vpcol" if on else "", minsize=0)
+        for i in range(2):
+            on = i < nrows
+            self._host.rowconfigure(i, weight=1 if on else 0, uniform="vprow" if on else "", minsize=0)
 
     def _read(self) -> Tuple[str, str]:
         getter = getattr(self._callbacks, "viewport_layout_pref", None)

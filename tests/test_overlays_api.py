@@ -41,7 +41,7 @@ def rgba(shape, color, a=1.0):
 
 
 def test_reachable_from_facade(ctrl):
-    assert ctrl.viewer_api.api_version == "1.0"
+    assert ctrl.viewer_api.api_version == "1.1"
     assert ctrl.viewer_api.overlays is ctrl.overlays_api
 
 

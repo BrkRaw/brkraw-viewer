@@ -274,7 +274,7 @@ def test_series_statistics_and_csv_helpers():
 # ---- plot shading (needs a display) ----------------------------------------------------------------------
 
 
-def test_plot_shades_lost_frames_grey_with_a_label():
+def test_plot_shades_lost_frames_grey_with_a_label(gui_gate):
     tk = pytest.importorskip("tkinter")
     try:
         root = tk.Tk()

@@ -11,6 +11,8 @@ from the GUI, from the Python layers API or by a scan reload show up).
 
 from __future__ import annotations
 
+import re
+
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
@@ -25,7 +27,7 @@ from brkraw_viewer.ui.components.popup import place_popup
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.ui import icons
 from brkraw_viewer.ui.components.tooltip import Tooltip
-from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP
+from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, compact
 
 CMAPS = ALL_CMAPS
 _BOX = 13
@@ -91,6 +93,7 @@ def _make_disabled_box_image(master: tk.Misc) -> tk.PhotoImage:
     return img
 
 
+_SCOPE_SCAN_TIP = "Range and histogram of every volume of the scan"
 _BASE_TIP = "Base image: always shown"
 
 
@@ -108,7 +111,9 @@ class LayersBox(ttk.LabelFrame):
         self, parent: tk.Misc, *, callbacks, on_changed: Optional[Callable[[], None]] = None,
         style_parent: Optional[tk.Misc] = None,
     ) -> None:
-        super().__init__(parent, text="Layers", padding=FRAME_PAD)
+        dense = compact(parent)
+        super().__init__(parent, text="Layers", padding=(FRAME_PAD[0], 1) if dense else FRAME_PAD)
+        gap = 1 if dense else 3  # between the rows of the style controls
         self._callbacks = callbacks
         self._on_changed = on_changed
         self._rows: list[dict] = []
@@ -186,7 +191,7 @@ class LayersBox(ttk.LabelFrame):
         style_parent.columnconfigure(0, weight=1)
         # Underlay row: its Source (a scan of the study or none) sits above the style controls.
         self.source_frame = ttk.Frame(style_parent)
-        self.source_frame.grid(row=0, column=0, sticky="ew", pady=(0, 3))
+        self.source_frame.grid(row=0, column=0, sticky="ew", pady=(0, gap))
         self.source_frame.columnconfigure(1, weight=1)
         ttk.Label(self.source_frame, text="Source").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.underlay_var = tk.StringVar(master=self, value="none")
@@ -216,24 +221,37 @@ class LayersBox(ttk.LabelFrame):
         self.lut_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
         self.lut_button.grid_remove()
         self.cmap_preview = tk.Canvas(style, width=1, height=10, highlightthickness=0, background="#f4f4f4")
-        self.cmap_preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self.cmap_preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         self._preview_img: Optional[tk.PhotoImage] = None
         self._preview_big: Optional[tk.PhotoImage] = None
         self.cmap_preview.bind("<Configure>", lambda e: self._rescale_preview(int(e.width)))
         self._preview_name: Optional[str] = None
 
         self.range_frame = ttk.Frame(style)
-        self.range_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self.range_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         self.range_frame.columnconfigure(0, weight=1)
         ttk.Label(self.range_frame, text="Range").grid(row=0, column=0, sticky="w")
-        self.histogram = HistogramRange(self.range_frame, on_change=self._on_hist_change)
+        # Span and histogram of the shown volume or of the whole scan (per layer).
+        scope_row = ttk.Frame(self.range_frame)
+        scope_row.grid(row=0, column=1, sticky="e")
+        self.scope_var = tk.StringVar(master=self, value="volume")
+        scope_pad = {"padding": 0} if dense else {}  # about as tall as the Range label
+        self.scope_volume = ttk.Radiobutton(scope_row, text="Volume", value="volume", variable=self.scope_var,
+                                            command=self._on_scope, state="disabled", **scope_pad)
+        self.scope_volume.pack(side=tk.LEFT)
+        self.scope_scan = ttk.Radiobutton(scope_row, text="Scan", value="scan", variable=self.scope_var,
+                                          command=self._on_scope, state="disabled", **scope_pad)
+        self.scope_scan.pack(side=tk.LEFT, padx=(6, 0))
+        Tooltip(self.scope_volume, "Range and histogram of the shown volume")
+        self.scope_tip = Tooltip(self.scope_scan, _SCOPE_SCAN_TIP)
+        self.histogram = HistogramRange(self.range_frame, on_change=self._on_hist_change, height=44 if dense else 56)
         self.histogram.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.min_var = tk.StringVar(master=self, value="")
         self.max_var = tk.StringVar(master=self, value="")
         range_row = ttk.Frame(self.range_frame)
-        range_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        range_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         preset_row = ttk.Frame(self.range_frame)
-        preset_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        preset_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         ttk.Label(range_row, text="Min").pack(side=tk.LEFT, padx=(0, 4))
         self.min_entry = ttk.Entry(range_row, textvariable=self.min_var, width=4, state="disabled")
         self.min_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -244,19 +262,21 @@ class LayersBox(ttk.LabelFrame):
             entry.bind("<Return>", lambda _e: self.apply_style())
             entry.bind("<FocusOut>", lambda _e: self._on_entry_focus_out())
         self.preset_var = tk.StringVar(master=self, value=next(iter(WINDOW_PRESETS)))
+        # The preset combobox takes the free width; the Auto button stands at the right end.
+        preset_row.columnconfigure(0, weight=1)
         self.preset_combo = ttk.Combobox(
-            preset_row, textvariable=self.preset_var, values=list(WINDOW_PRESETS), state="disabled", width=12
+            preset_row, textvariable=self.preset_var, values=list(WINDOW_PRESETS), state="disabled", width=8
         )
-        self.preset_combo.pack(side=tk.LEFT, padx=(0, 4))
+        self.preset_combo.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.preset_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_preset_selected())
         self.auto_button = ttk.Button(preset_row, text="Auto", width=5, command=self._on_auto, state="disabled")
-        self.auto_button.pack(side=tk.LEFT)
+        self.auto_button.grid(row=0, column=1, sticky="e")
         self.error_var = tk.StringVar(master=self, value="")
         ttk.Label(style, textvariable=self.error_var, foreground="#b00020", wraplength=260).grid(
             row=3, column=0, columnspan=2, sticky="w"
         )
         self._typed: tuple = ("", "")
-        self._hist_key: Optional[int] = None
+        self._hist_key: Optional[tuple] = None
 
         # Opacity curve of the Composite 3D mode: under the Range histogram, only for that mode.
         self.curve_frame = ttk.Frame(self.range_frame)
@@ -275,7 +295,7 @@ class LayersBox(ttk.LabelFrame):
 
         # Opacity of the selected non-base layer (any kind), in the same Control section.
         opacity = ttk.Frame(style_parent)
-        opacity.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+        opacity.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
         opacity.columnconfigure(1, weight=1)
         self.opacity_title = ttk.Label(opacity, text="Opacity")
         self.opacity_title.grid(row=0, column=0, sticky="w", padx=(0, 4))
@@ -290,15 +310,21 @@ class LayersBox(ttk.LabelFrame):
         self.opacity_scale.state(["disabled"])
         self.opacity_scale.bind("<ButtonRelease-1>", lambda e: self._end_opacity_drag(e), add="+")
         self.opacity_scale.grid(row=0, column=1, sticky="ew")
-        self.opacity_label = ttk.Label(opacity, textvariable=self.opacity_text_var, width=6, anchor="e")
-        self.opacity_label.grid(row=0, column=2, sticky="e", padx=(4, 0))
+        # The value is an entry field (width 6, like the Zoom field): empty and disabled without a layer that
+        # has an opacity, typed in with Return or focus out ("80", "80 %", "80%"; 0 to 100).
+        self.opacity_entry = ttk.Entry(opacity, textvariable=self.opacity_text_var, width=6, state="disabled")
+        self.opacity_label = self.opacity_entry
+        self.opacity_entry.grid(row=0, column=2, sticky="e", padx=(4, 0))
+        self.opacity_entry.bind("<Return>", self._on_opacity_entry)
+        self.opacity_entry.bind("<FocusOut>", self._on_opacity_entry)
         self._opacity_syncing = False
         self._opacity_job = None
         self._opacity_pending: Optional[tuple] = None
+        self._opacity_owner: Optional[str] = None  # the layer the field's text belongs to
 
         # One row under Opacity: how the selected layer is drawn in the 3D pane.
         self.row3d = ttk.Frame(style_parent)
-        self.row3d.grid(row=3, column=0, sticky="ew", pady=(3, 0))
+        self.row3d.grid(row=3, column=0, sticky="ew", pady=(gap, 0))
         self.row3d.columnconfigure(1, weight=1)
         ttk.Label(self.row3d, text="3D").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.mode3d_var = tk.StringVar(master=self, value=r3d.OFF)
@@ -578,15 +604,54 @@ class LayersBox(ttk.LabelFrame):
                 self.opacity_scale.state(["disabled"])
                 self.opacity_var.set(100.0)
                 self.opacity_text_var.set("")
+                self.opacity_entry.configure(state="disabled")
+                self._opacity_owner = None
                 return
             self.opacity_scale.state(["!disabled"])
+            self.opacity_entry.configure(state="normal")
             self.opacity_title.configure(text="Scan opacity" if row["id"] == UNDERLAY_ROW_ID else "Opacity")
             if self._opacity_pending is None:  # do not fight a value not yet applied
                 pct = round(float(row["alpha"]) * 100.0)
                 self.opacity_var.set(float(pct))
-                self.opacity_text_var.set(f"{pct} %")
+                if self._opacity_owner != row["id"] or not self._opacity_typing():
+                    # another layer always gets its own value; a redraw of the same layer does not
+                    # overwrite what the user is typing
+                    self.opacity_text_var.set(f"{pct} %")
+                self._opacity_owner = row["id"]
         finally:
             self._opacity_syncing = False
+
+    def _opacity_typing(self) -> bool:
+        try:
+            return self.focus_get() is self.opacity_entry
+        except (KeyError, tk.TclError):
+            return False
+
+    def _on_opacity_entry(self, _event: Optional[tk.Event] = None) -> None:
+        """Return or focus out in the Opacity field: "80", "80 %" or "80%" (0 to 100) is applied as the
+        slider does; anything else puts the present value back. It applies to the layer the text belongs to."""
+        self._apply_opacity_text(self._opacity_owner)
+
+    def _apply_opacity_text(self, layer_id: Optional[str]) -> None:
+        row = self._row(layer_id) if layer_id is not None else None
+        if row is None or not row.get("can_opacity"):
+            return
+        present = int(round(float(self.opacity_var.get())))
+        match = re.fullmatch(r"\s*(\d+(?:\.\d*)?)\s*%?\s*", str(self.opacity_text_var.get()))
+        if match is None:
+            self.opacity_text_var.set(f"{present} %")
+            return
+        pct = int(round(min(max(float(match.group(1)), 0.0), 100.0)))
+        self.opacity_text_var.set(f"{pct} %")
+        if pct == present and self._opacity_pending is None:
+            return
+        self._opacity_syncing = True  # the slider follows; its own callback must not apply a second time
+        try:
+            self.opacity_var.set(float(pct))
+        finally:
+            self._opacity_syncing = False
+        self._opacity_pending = (row["id"], pct / 100.0)
+        self._end_opacity_drag()
 
     def _on_opacity_move(self) -> None:
         if self._opacity_syncing:
@@ -661,6 +726,7 @@ class LayersBox(ttk.LabelFrame):
             self.histogram.set_enabled(False)
             self.histogram.set_data(None, 0.0, 1.0)
             self._hist_key = None
+            self._sync_scope(None)
             self.cmap_source_label.grid_remove()
             self.lut_button.grid_remove()
             self.range_frame.grid()
@@ -690,6 +756,7 @@ class LayersBox(ttk.LabelFrame):
         self.preset_combo.configure(state="readonly")
         self.auto_button.configure(state="normal")
         self.histogram.set_enabled(True)
+        self._sync_scope(info)
         used = info.get("used")
         key = (row["id"], info["cmap"], info["window"], used)
         if key != self._synced:  # do not overwrite what the user is typing on unrelated redraws
@@ -705,9 +772,31 @@ class LayersBox(ttk.LabelFrame):
             if used is not None:
                 self.histogram.set_window(used[0], used[1])
         if not label:
-            self._refresh_histogram(row["id"], used, info.get("range"))
+            self._refresh_histogram(row["id"], used, info.get("range"), bool(info.get("computing")))
 
-    def _refresh_histogram(self, row_id: str, used, span) -> None:
+    def _sync_scope(self, info: Optional[dict]) -> None:
+        usable = callable(getattr(self._callbacks, "on_viewer_style_scope", None))
+        info = info or {}
+        available = usable and bool(info.get("scope_available"))
+        note = str(info.get("scope_note") or "")
+        self.scope_var.set(str(info.get("scope") or "volume"))
+        # Volume stays usable where only Scan is not (a note says why); neither without an image
+        self.scope_volume.configure(state="normal" if available or (usable and note) else "disabled")
+        self.scope_scan.configure(state="normal" if available else "disabled")
+        self.scope_tip.text = f"{_SCOPE_SCAN_TIP} ({note})" if note else _SCOPE_SCAN_TIP
+
+    def _on_scope(self) -> None:
+        row = self._row(self._selected)
+        if row is None:
+            return
+        try:
+            self._call("on_viewer_style_scope", row["id"], self.scope_var.get())
+        except ValueError as exc:
+            self.error_var.set(str(exc))
+            return
+        self._after_change()
+
+    def _refresh_histogram(self, row_id: str, used, span, computing: bool = False) -> None:
         getter = getattr(self._callbacks, "viewer_style_histogram", None)
         data = None
         if callable(getter):
@@ -717,13 +806,16 @@ class LayersBox(ttk.LabelFrame):
                 data = None
         if data is None:
             self.histogram.set_data(None, *(span if span is not None else (0.0, 1.0)))
+            if computing:
+                self.histogram.set_message("computing...")
             self._hist_key = None
-        elif self._hist_key != id(data):
-            self._hist_key = id(data)
+        else:
             lo, hi = data["lo"], data["hi"]
             if span is not None:
                 lo, hi = min(lo, span[0]), max(hi, span[1])
-            self.histogram.set_data(data["counts"], lo, hi)
+            if self._hist_key != (id(data), lo, hi):
+                self._hist_key = (id(data), lo, hi)
+                self.histogram.set_data(data["counts"], lo, hi)
         if used is not None:
             self.histogram.set_window(used[0], used[1])
 
@@ -773,6 +865,8 @@ class LayersBox(ttk.LabelFrame):
         if layer_id == self._selected:
             return  # the echo of a refresh
         self._end_opacity_drag()  # a pending value goes to the OLD layer
+        self._apply_opacity_text(self._opacity_owner)  # so does a typed value, if the old layer still exists
+        self._opacity_owner = None  # the field is filled for the new layer
         self._selected = layer_id
         self._call("on_viewer_layer_select", layer_id)
         self._after_change()

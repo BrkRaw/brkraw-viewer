@@ -18,7 +18,7 @@ from test_roi_windows_gui import _drag
 def test_window_shows_sd_band_statistics_panel_and_exports_csv(gui, monkeypatch, tmp_path):
     ctrl, box = gui.ctrl, gui.box
     _drag(gui)
-    box.plot_button.invoke()
+    ctrl.plot_roi()
     gui.root.update()
     win = ctrl._roi["win"]
     assert gui.pump(lambda: win.plot._mode == "lines")
@@ -39,7 +39,7 @@ def test_window_shows_sd_band_statistics_panel_and_exports_csv(gui, monkeypatch,
     monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **kw: str(path))
     win.export_button.invoke()
     lines = path.read_text().splitlines()
-    assert lines[0] == "# ROI: R1" and lines[7] == "frame,mean,sd,sem,n" and len(lines) == 8 + len(tc["values"])
+    assert lines[0] == "# ROI: R1" and lines[8] == "frame,mean,sd,sem,n" and lines[4].startswith("# slices: ") and len(lines) == 9 + len(tc["values"])
 
 
 def test_roi_list_rows_show_n_and_current_frame_mean(gui):
@@ -51,7 +51,7 @@ def test_roi_list_rows_show_n_and_current_frame_mean(gui):
     rows = box.roi_rows()
     assert rows[0]["n"] == tc["n_mask"] and rows[0]["mean"] == pytest.approx(tc["values"][f])
     values = box.tree.item("R1", "values")
-    assert f"n={tc['n_mask']}" in values and any(str(v).startswith("mean=") for v in values)
+    assert str(tc["n_mask"]) in values and values[3] == f"{float(tc['values'][f]):.6g}"
     ctrl.on_viewer_frame_change(1)
     gui.root.update()
     assert box.roi_rows()[0]["mean"] == pytest.approx(tc["values"][1])
@@ -75,21 +75,37 @@ def test_stats_mode_hides_the_panel_and_plot_mode_restores_it(gui):
 def test_roi_window_y_axis_control_auto_manual_and_invalid(gui):
     ctrl, box = gui.ctrl, gui.box
     _drag(gui)
-    box.plot_button.invoke()
+    ctrl.plot_roi()
     gui.root.update()
     win = ctrl._roi["win"]
     assert gui.pump(lambda: win.plot._mode == "lines")
     assert win.yrange.ylim is None and win.plot._ylim is None  # Auto by default
     assert "SEM" in win.legend_var.get()
-    win.yrange.min_var.set("-5")
-    win.yrange.max_var.set("1e9")
-    win.yrange.apply_button.invoke()
+    y = win.yrange
+    y.combo.set("Manual")
+    y.combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
+
+    def _ret():
+        gui.root.focus_force()
+        y.min_entry.focus_force()
+        gui.root.update()
+
+    _ret()
+    y.min_var.set("-5")
+    y.max_var.set("1e9")
+    y.min_entry.event_generate("<Return>")
+    gui.root.update()
     assert win.yrange.ylim == (-5.0, 1e9) and win.plot._ylim == (-5.0, 1e9)
+    _ret()
     win.yrange.min_var.set("abc")
-    win.yrange.apply_button.invoke()
+    y.min_entry.event_generate("<Return>")
+    gui.root.update()
     assert win.yrange.ylim == (-5.0, 1e9) and win.yrange.message_var.get()  # refused, kept
     win.yrange.min_var.set("3")
     win.yrange.max_var.set("2")  # min >= max
     assert not win.yrange.apply()
-    win.yrange.auto_radio.invoke()
+    y.combo.set("Auto")
+    y.combo.event_generate("<<ComboboxSelected>>")
+    gui.root.update()
     assert win.yrange.ylim is None and win.plot._ylim is None

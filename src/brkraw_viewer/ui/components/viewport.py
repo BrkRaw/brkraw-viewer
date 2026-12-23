@@ -165,6 +165,8 @@ class ViewportCanvas(ttk.Frame):
         self._tk_img: Optional[ImageTk.PhotoImage] = None
         self._img_id: Optional[int] = None
         self._title_id: Optional[int] = None
+        self._dir_labels: Optional[dict] = None  # left/right/top/bottom texts of the direction labels
+        self._dir_label_ids: dict = {}
         self._capture_icon: Optional[tk.PhotoImage] = None
 
         # Independent RGBA overlay layer (e.g., label painting)
@@ -197,11 +199,17 @@ class ViewportCanvas(ttk.Frame):
         self._focus_rc: Optional[Tuple[int, int]] = None
         self._use_cursor_focus = False
         self._zoom_scale = 1.0
+        self._zoom_fit = False
         self._zoom_changed = False
 
         # last render state: (img_h, img_w, offset_x, offset_y, target_w, target_h)
         self._render_state: Optional[Tuple[int, int, int, int, int, int]] = None
+        self._rendered_size: Optional[Tuple[int, ...]] = None
+        self._fit_size_fn: Optional[Callable[[], Optional[Tuple[int, int]]]] = None
         self._resize_job: Optional[str] = None
+        # canvas size the owner's shared scale (mm_per_px) was computed with (None: no shared scale)
+        self._scale_size: Optional[Tuple[int, int]] = None
+        self._stale_scale_hook: Optional[Callable[[], None]] = None
 
         # cache
         self._last_base: Optional[np.ndarray] = None
@@ -272,6 +280,52 @@ class ViewportCanvas(ttk.Frame):
 
     def set_capture_callback(self, cb: Optional[Callable[[], None]]) -> None:
         self._capture_cb = cb
+
+    def set_capture_button_visible(self, visible: bool) -> None:
+        """Show or hide the camera button (shown by default; the mosaic tiles hide it)."""
+        if visible:
+            self._capture_btn.place(relx=1.0, rely=1.0, x=-3, y=-3, anchor="se")
+        else:
+            self._capture_btn.place_forget()
+
+    def has_capture_button(self) -> bool:
+        return bool(self._capture_btn.winfo_manager())
+
+    def snapshot_image(self, *, crosshair: bool = True, title: bool = True) -> Optional[Image.Image]:
+        """RGB picture of the canvas as shown (image at its shown size and place, title, crosshair)."""
+        state = self._render_state
+        if self._last_base is None or state is None:
+            return None
+        cw = max(int(self._canvas.winfo_width()), 1)
+        ch = max(int(self._canvas.winfo_height()), 1)
+        img_h, img_w, ox, oy, tw, th = state
+        base = np.asarray(self._last_base)
+        if np.iscomplexobj(base):
+            base = np.abs(base)
+        rgb = self._base_to_rgb(base, self._last_window)
+        rgb = self._composite_layers(rgb, self._last_layers)
+        if self._last_overlay is not None:
+            rgb = self._apply_overlay(rgb, self._last_overlay)
+        resampling = getattr(Image, "Resampling", Image)
+        resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
+        pic = Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample)
+        out = Image.new("RGB", (cw, ch), (0, 0, 0))
+        out.paste(pic, (int(ox), int(oy)))
+        draw = ImageDraw.Draw(out)
+        if title and self._last_title:
+            draw.text((10, 10), self._last_title, fill=(221, 221, 221))
+        rc = self._crosshair_rc
+        if crosshair and self._show_crosshair and rc is not None and 0 <= rc[0] < img_h and 0 <= rc[1] < img_w:
+            x = ox + (int(rc[1]) + 0.5) * tw / img_w
+            y = oy + (img_h - 1 - int(rc[0]) + 0.5) * th / img_h
+            st = self._crosshair_style
+            colour = _hex(st["color"])
+            width = int(st["width"])
+            gap = float(CROSSHAIR_GAP_PX) if st["gap"] else 0.0
+            for seg in ((ox, y, max(ox, x - gap), y), (min(ox + tw, x + gap), y, ox + tw, y),
+                        (x, oy, x, max(oy, y - gap)), (x, min(oy + th, y + gap), x, oy + th)):
+                draw.line(seg, fill=colour, width=width)
+        return out
 
     def capture_to_file(self, path: str | Path) -> bool:
         if self._last_base is None:
@@ -587,9 +641,13 @@ class ViewportCanvas(ttk.Frame):
         mm_per_px: Optional[float] = None,
         allow_overflow: bool = False,
         zoom_scale: Optional[float] = None,
+        zoom_fit: bool = False,
         window: Optional[Tuple[float, float]] = None,
         layers: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
+        scale_size: Optional[Tuple[int, int]] = None,
     ) -> None:
+        self._scale_size = None if scale_size is None else (int(scale_size[0]), int(scale_size[1]))
+        self._zoom_fit = bool(zoom_fit)  # no shared scale: enlarge the fitted image by the zoom (mosaic tiles)
         self._last_base = np.asarray(base)
         self._last_title = str(title)
         self._last_res = (float(res[0]), float(res[1]))
@@ -624,6 +682,61 @@ class ViewportCanvas(ttk.Frame):
 
         self._render()
 
+    def set_direction_labels(self, labels: Optional[dict]) -> None:
+        """Texts for the middle of the left, right, top and bottom edge (None or empty: none); drawn by the next render."""
+        clean = {k: str(v) for k, v in dict(labels or {}).items() if k in ("left", "right", "top", "bottom") and v}
+        self._dir_labels = clean or None
+
+    def direction_label_texts(self) -> dict:
+        """The labels drawn now: side -> text."""
+        out = {}
+        for side, item in self._dir_label_ids.items():
+            try:
+                out[side] = str(self._canvas.itemcget(item, "text"))
+            except tk.TclError:
+                continue
+        return out
+
+    def direction_label_items(self) -> dict:
+        """The canvas item id of each drawn label: side -> id."""
+        return dict(self._dir_label_ids)
+
+    def _draw_direction_labels(self, cw: int, ch: int) -> None:
+        self._dir_label_ids = {}
+        if not self._dir_labels:
+            return
+        spots = {
+            "left": (6, ch // 2, "w"),
+            "right": (cw - 6, ch // 2, "e"),
+            "top": (cw // 2, 6, "n"),
+            "bottom": (cw // 2, ch - 6, "s"),
+        }
+        try:
+            bg = str(self._canvas.cget("background"))
+        except tk.TclError:
+            bg = "#000000"
+        for side, text in self._dir_labels.items():
+            x, y, anchor = spots[side]
+            item = self._canvas.create_text(
+                x, y, anchor=anchor, fill="#dddddd", text=text, font=("TkDefaultFont", 10, "bold"), tags=("dirlabel",)
+            )
+            self._dir_label_ids[side] = item
+            box = self._canvas.bbox(item)
+            if box:
+                rect = self._canvas.create_rectangle(
+                    box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2, fill=bg, outline="", tags=("dirlabel",)
+                )
+                self._canvas.tag_lower(rect, item)
+        self._raise_direction_labels()
+
+    def _raise_direction_labels(self) -> None:
+        """Keep the labels (rectangle under text) above the crosshair, ROI outlines and image."""
+        if not self._dir_label_ids:
+            return
+        self._canvas.tag_raise("dirlabel")
+        for item in self._dir_label_ids.values():
+            self._canvas.tag_raise(item)
+
     def clear(self) -> None:
         self._last_base = None
         self._last_overlay = None
@@ -632,12 +745,43 @@ class ViewportCanvas(ttk.Frame):
         self._tk_img = None
         self._img_id = None
         self._title_id = None
+        self._dir_label_ids = {}
         self._render_state = None
         self._overlay_rgba = None
         self._overlay_tk_img = None
         self._overlay_img_id = None
         self._brush_preview_img_id = None
         self._brush_preview_tk_img = None
+
+    def set_fit_size_provider(self, fn: Optional[Callable[[], Optional[Tuple[int, int]]]]) -> None:
+        """``fn()`` returns the (width, height) the image is fitted to (mosaic: one size for every tile)."""
+        self._fit_size_fn = fn
+
+    def set_resize_hook(self, fn: Optional[Callable[[], None]]) -> None:
+        """``fn()`` is called instead of rendering when this canvas is resized (mosaic: the owner re-renders
+        every tile at one common size, so a tile never fits itself)."""
+        self._resize_hook = fn
+
+    def set_stale_scale_hook(self, fn: Optional[Callable[[], None]]) -> None:
+        """``fn()`` is called after a render at a canvas size other than the ``scale_size`` of the last
+        ``set_view``: the shared scale is out of date and its owner computes it again."""
+        self._stale_scale_hook = fn
+
+    def _fit_size(self) -> Tuple[int, int]:
+        cw, ch = self.get_canvas_size()
+        if self._fit_size_fn is not None:
+            try:
+                size = self._fit_size_fn()
+            except Exception:
+                size = None
+            if size is not None:
+                cw, ch = min(cw, int(size[0])), min(ch, int(size[1]))
+        return (cw, ch)
+
+    def _render_key(self) -> Tuple[int, int, int, int]:
+        cw, ch = self.get_canvas_size()
+        fw, fh = self._fit_size()
+        return (cw, ch, fw, fh)
 
     def get_canvas_size(self) -> Tuple[int, int]:
         try:
@@ -769,7 +913,7 @@ class ViewportCanvas(ttk.Frame):
 
         # A Configure event for the size already rendered changes nothing: keep the mapping valid.
         try:
-            size = (int(self._canvas.winfo_width()), int(self._canvas.winfo_height()))
+            size = self._render_key()
         except tk.TclError:
             return
         if self._render_state is not None and size == getattr(self, "_rendered_size", None):
@@ -777,6 +921,11 @@ class ViewportCanvas(ttk.Frame):
 
         # Invalidate mapping while geometry is changing so painters don't stamp with stale state.
         self._render_state = None
+
+        hook = getattr(self, "_resize_hook", None)
+        if hook is not None:
+            hook()
+            return
 
         # Debounce resize to avoid excessive full renders.
         if self._resize_job is not None:
@@ -895,7 +1044,7 @@ class ViewportCanvas(ttk.Frame):
             self._resize_job = self.after(16, self._render)
             return
 
-        self._rendered_size = (cw, ch)
+        self._rendered_size = self._render_key()
         self._canvas.delete("all")
         # After delete("all"), all canvas items are gone - reset stored ids so layers recreate.
         self._img_id = None
@@ -926,8 +1075,11 @@ class ViewportCanvas(ttk.Frame):
         pil_img = Image.fromarray(np.flipud(base_rgb), mode="RGB")
 
         # cw/ch already computed at the start of _render()
-        cw = max(int(cw), 1)
-        ch = max(int(ch), 1)
+        base_cw, base_ch = cw, ch
+        fit_w, fit_h = self._fit_size()
+        used_key = (int(base_cw), int(base_ch), int(fit_w), int(fit_h))  # the fit this render really used
+        cw = max(int(fit_w), 1)
+        ch = max(int(fit_h), 1)
 
         # aspect from physical resolution if meaningful
         res_row, res_col = self._last_res
@@ -951,6 +1103,9 @@ class ViewportCanvas(ttk.Frame):
             else:
                 tw = cw
                 th = max(int(tw / aspect), 1)
+            if self._zoom_fit and self._zoom_scale > 1.0:
+                tw = max(int(round(tw * self._zoom_scale)), 1)
+                th = max(int(round(th * self._zoom_scale)), 1)
 
         # Pixel-perfect mode: do not enlarge beyond native pixel size.
         if not self._allow_upsample:
@@ -959,8 +1114,8 @@ class ViewportCanvas(ttk.Frame):
             tw = max(int(tw), 1)
             th = max(int(th), 1)
 
-        base_ox = (cw - tw) // 2
-        base_oy = (ch - th) // 2
+        base_ox = (base_cw - tw) // 2
+        base_oy = (base_ch - th) // 2
 
         # Keep the focus point (cursor or crosshair) anchored while zooming.
         pan_x, pan_y = self._pan_offset
@@ -999,6 +1154,7 @@ class ViewportCanvas(ttk.Frame):
         ox = int(round(float(ox) + self._pan_offset[0]))
         oy = int(round(float(oy) + self._pan_offset[1]))
         self._render_state = (int(base.shape[0]), int(base.shape[1]), int(ox), int(oy), int(tw), int(th))
+        self._rendered_size = used_key
 
         self._img_id = self._canvas.create_image(ox, oy, anchor="nw", image=self._tk_img)
 
@@ -1010,6 +1166,7 @@ class ViewportCanvas(ttk.Frame):
             self._title_id = self._canvas.create_text(
                 10, 10, anchor="nw", fill="#dddddd", text=self._last_title, font=("TkDefaultFont", 10, "bold")
             )
+        self._draw_direction_labels(cw, ch)
 
         if self._show_crosshair and self._crosshair_rc is not None:
             self._draw_crosshair(self._crosshair_rc[0], self._crosshair_rc[1])
@@ -1022,6 +1179,13 @@ class ViewportCanvas(ttk.Frame):
         for r0, c0, r1, c1, color, width in self._box_data:
             self.add_box(r0, c0, r1, c1, color=color, width=width)
         self._draw_shape()
+        self._raise_direction_labels()
+
+        # The size really applied differs from the one the shared scale came from (the scale was computed
+        # before Tk applied a new geometry): ask for a refit.
+        if (self._scale_size is not None and self._stale_scale_hook is not None
+                and self._scale_size != (int(base_cw), int(base_ch))):
+            self._stale_scale_hook()
 
     def _render_overlay_layer(self) -> None:
         if self._overlay_rgba is None:
@@ -1167,6 +1331,10 @@ class ViewportCanvas(ttk.Frame):
         return out
 
     def _draw_crosshair(self, row: int, col: int) -> None:
+        self._draw_crosshair_items(row, col)
+        self._raise_direction_labels()
+
+    def _draw_crosshair_items(self, row: int, col: int) -> None:
         state = self._render_state
         if state is None:
             return
