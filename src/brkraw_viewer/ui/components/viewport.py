@@ -207,6 +207,9 @@ class ViewportCanvas(ttk.Frame):
         self._rendered_size: Optional[Tuple[int, ...]] = None
         self._fit_size_fn: Optional[Callable[[], Optional[Tuple[int, int]]]] = None
         self._resize_job: Optional[str] = None
+        # canvas size the owner's shared scale (mm_per_px) was computed with (None: no shared scale)
+        self._scale_size: Optional[Tuple[int, int]] = None
+        self._stale_scale_hook: Optional[Callable[[], None]] = None
 
         # cache
         self._last_base: Optional[np.ndarray] = None
@@ -641,7 +644,9 @@ class ViewportCanvas(ttk.Frame):
         zoom_fit: bool = False,
         window: Optional[Tuple[float, float]] = None,
         layers: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
+        scale_size: Optional[Tuple[int, int]] = None,
     ) -> None:
+        self._scale_size = None if scale_size is None else (int(scale_size[0]), int(scale_size[1]))
         self._zoom_fit = bool(zoom_fit)  # no shared scale: enlarge the fitted image by the zoom (mosaic tiles)
         self._last_base = np.asarray(base)
         self._last_title = str(title)
@@ -756,6 +761,11 @@ class ViewportCanvas(ttk.Frame):
         """``fn()`` is called instead of rendering when this canvas is resized (mosaic: the owner re-renders
         every tile at one common size, so a tile never fits itself)."""
         self._resize_hook = fn
+
+    def set_stale_scale_hook(self, fn: Optional[Callable[[], None]]) -> None:
+        """``fn()`` is called after a render at a canvas size other than the ``scale_size`` of the last
+        ``set_view``: the shared scale is out of date and its owner computes it again."""
+        self._stale_scale_hook = fn
 
     def _fit_size(self) -> Tuple[int, int]:
         cw, ch = self.get_canvas_size()
@@ -1170,6 +1180,12 @@ class ViewportCanvas(ttk.Frame):
             self.add_box(r0, c0, r1, c1, color=color, width=width)
         self._draw_shape()
         self._raise_direction_labels()
+
+        # The size really applied differs from the one the shared scale came from (the scale was computed
+        # before Tk applied a new geometry): ask for a refit.
+        if (self._scale_size is not None and self._stale_scale_hook is not None
+                and self._scale_size != (int(base_cw), int(base_ch))):
+            self._stale_scale_hook()
 
     def _render_overlay_layer(self) -> None:
         if self._overlay_rgba is None:

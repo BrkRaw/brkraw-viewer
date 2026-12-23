@@ -48,6 +48,7 @@ What you see
 - The Preview badge and Full load button stand on the Frame line, left of the Frame label; the Frame slider gets shorter to make room, and the box moves to its own line below only when the window is too narrow.
 - New view picker Y Z X 3D beside the layout icons in the single layout (the layout icons themselves were only redrawn).
 - Every change of view fits the image to the width or height of its pane.
+- After switching the layout, the picked view or the window size, the image always fills its pane, also on a slow computer.
 - New "Direction labels" checkbox in the Control box (x+ x- y+ y- z+ z- in the scanner space, L R, A P, S I in subject RAS), with a small background so the crosshair does not run through a label; the choice is remembered.
 - Play and Save movie buttons beside the Frame slider, and a new Stop button right of Play: it ends the playback and goes back to the index where it began; Pause stays where it is. Another axis, a manual move of the slider or another scan end the playback where it is.
 - The columns of the scan list and the ROI table fill their width: no empty space before the colour mark or after Mean.

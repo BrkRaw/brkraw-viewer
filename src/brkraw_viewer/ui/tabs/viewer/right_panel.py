@@ -189,6 +189,8 @@ class ViewerRightPanel(ttk.Frame):
         self._xz.set_zoom_callback(lambda delta, rc: self._on_view_zoom("xz", delta, rc))
         self._xy.set_zoom_callback(lambda delta, rc: self._on_view_zoom("xy", delta, rc))
         self._zy.set_zoom_callback(lambda delta, rc: self._on_view_zoom("zy", delta, rc))
+        for vp in (self._xz, self._xy, self._zy):
+            vp.set_stale_scale_hook(lambda: self._on_resize())  # a view drawn at another size than scaled for
         self._xz.set_capture_callback(lambda: self._on_view_capture("xz", self._xz))
         self._xy.set_capture_callback(lambda: self._on_view_capture("xy", self._xy))
         self._zy.set_capture_callback(lambda: self._on_view_capture("zy", self._zy))
@@ -1724,6 +1726,13 @@ class ViewerRightPanel(ttk.Frame):
             if lock_scale
             else None
         )
+        # The canvas sizes that scale belongs to (shown views only): a view later drawn at another size
+        # asks for a refit, however late Tk applies the geometry.
+        shown = cell_map(self._layout.layout, self._layout.single) if lock_scale else {}
+        sizes = {
+            plane: vp.get_canvas_size() if axis in shown else None
+            for plane, axis, vp in (("xz", "y", self._xz), ("xy", "z", self._xy), ("zy", "x", self._zy))
+        }
         if "xz" in views:
             self._xz.set_view(
                 base=views["xz"],
@@ -1738,6 +1747,7 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("xz"),
+                scale_size=sizes["xz"],
             )
         if "xy" in views:
             self._xy.set_view(
@@ -1753,6 +1763,7 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("xy"),
+                scale_size=sizes["xy"],
             )
         if "zy" in views:
             self._zy.set_view(
@@ -1768,6 +1779,7 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("zy"),
+                scale_size=sizes["zy"],
             )
         self._last_zoom_source = None
         self._refresh_mosaic()

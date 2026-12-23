@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phantom)
@@ -108,3 +110,56 @@ def test_switching_layout_or_view_resets_zoom_but_a_slice_change_keeps_it(gui):
     ctrl.on_viewer_zoom_change(2.5)
     _click_layout(gui, "2x2")
     assert ctrl.state.viewer.zoom == 1.0
+
+
+def _all_fit_2x2(right):
+    fills = [_fill(v) for v in (right._xz, right._xy, right._zy)]
+    return all(inside for _r, inside in fills) and max(r for r, _i in fills) >= 0.97
+
+
+def test_views_fit_their_final_size_when_a_switch_is_slow(gui, monkeypatch):
+    right = gui.right
+    _drawn(gui)
+    arm = right._on_resize
+
+    def slow(*args):
+        arm(*args)  # the refit timer is armed here
+        time.sleep(0.15)  # it expires before Tk applies the new geometry
+
+    monkeypatch.setattr(right, "_on_resize", slow)
+    _click_layout(gui, "single")
+    assert gui.pump(lambda: right._xy.winfo_manager() == "grid" and _fits(right._xy), 5.0), _fill(right._xy)
+    for axis, view in (("y", right._xz), ("x", right._zy)):
+        right._picker_buttons[axis].event_generate("<Button-1>")
+        gui.root.update()
+        assert gui.pump(lambda: view.winfo_manager() == "grid" and _fits(view), 5.0), (axis, _fill(view))
+    _click_layout(gui, "2x2")
+    assert gui.pump(lambda: _all_fit_2x2(right), 5.0), [_fill(v) for v in (right._xz, right._xy, right._zy)]
+    _click_layout(gui, "single")
+    assert gui.pump(lambda: _fits(right._zy), 5.0), _fill(right._zy)
+    _click_layout(gui, "2x2")
+    assert gui.pump(lambda: _all_fit_2x2(right), 5.0), [_fill(v) for v in (right._xz, right._xy, right._zy)]
+
+
+def test_redraw_without_a_size_change_asks_for_no_refit(gui, monkeypatch):
+    right = gui.right
+    _drawn(gui)
+    gui.pump(lambda: False, 0.5)  # the start-up geometry and its refits are done
+    calls = []
+    arm = right._on_resize
+
+    def counted(*args):
+        calls.append(1)
+        arm(*args)
+
+    monkeypatch.setattr(right, "_on_resize", counted)
+    gui.ctrl._render_viewer_views()
+    gui.pump(lambda: False, 0.3)
+    assert calls == []
+    _click_layout(gui, "single")
+    gui.pump(lambda: False, 0.5)
+    assert _fits(right._xy), _fill(right._xy)
+    calls.clear()
+    gui.ctrl._render_viewer_views()  # the hidden views keep their old cell size and ask for nothing
+    gui.pump(lambda: False, 0.3)
+    assert calls == []
