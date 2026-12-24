@@ -26,21 +26,26 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
 
 - `brkraw_viewer/app/controller/` contains the application controller (`viewer.py`), the dataset
   controller (`dataset.py`), and mixins of `ViewerController`: `underlay.py` (underlay and image layers),
-  `nifti_mode.py` (NIfTI mode), the style panel path and `viewer_api.py` / `layers_api.py` (the extension APIs).
+  `nifti_mode.py` (NIfTI mode), `pvsession.py` (Load > ParaVision session), the style panel path and `viewer_api.py` /
+  `layers_api.py` (the extension APIs).
 - `brkraw_viewer/core/` has the display-independent parts: `layers.py` (`Layer`, `LayerStack` and
   `DisplayStyle`, the one style model: `cmap`, `window`, `alpha`, `interpolation`), `resample.py`, `underlay.py`,
-  `niftiinfo.py`, `labelio.py`, `labeltable.py`, `lutfiles.py`, `crosshair.py` and `histogram.py`.
+  `niftiinfo.py`, `labelio.py`, `labeltable.py`, `lutfiles.py`, `crosshair.py`, `histogram.py`, `colormaps.py`,
+  `colorbar.py` (colors and ticks of the color bar), `colorbar_png.py` (the color bar as a PNG picture),
+  `randomcolors.py` (lists of N colors), `axisguide.py` (the 3D axis guide) and `pvsession.py` (the ParaVision query).
 - `brkraw_viewer/app/services/` and `app/workers/` contain integration services
   (config, registry, hook discovery, worker manager) and the background worker
   with its request/result types and shared-memory helpers.
 - `brkraw_viewer/ui/main/` and `ui/tabs/` contain the Tk window and tab UI: `main/sidebar.py` (scan tree),
-  `main/status_panel.py`, `main/nifti_navigator.py` (file navigator of the NIfTI mode), `main/subject_bar.py` (top bar with the hook
+  `main/orientation.py` (the Orientation section of the left panel), `main/status_panel.py`, `main/nifti_navigator.py` (file navigator of the NIfTI mode), `main/subject_bar.py` (top bar with the hook
   controls), and in `tabs/viewer/` the side panel (`top_panel.py`, `roi_tool_box.py`, `segment_tool_box.py`, `paint_tool.py`,
-  `layers_box.py`). `tabs/config/settings_form.py` is the Config tab form; `tabs/extensions/` holds `ExtensionWindows`, which
+  `layers_box.py`, `colormap_card.py` for the Colormap section), the 3D pane `view3d.py` and its `axis_guide.py`. `tabs/config/settings_form.py` is the Config tab form; `tabs/extensions/` holds `ExtensionWindows`, which
   opens each extension from the Extensions menu (`main/subject_bar.py`) in its own window.
-  `ui/windows/` has the registry, study info, hook options, worker log windows and the plugin manager
+  `ui/windows/` has the registry, study info, hook options, worker log, colormap editor (`colormap_editor.py`) and
+  ParaVision dataset choice (`pv_session.py`), "Save color bar" (`color_bar_save.py`) windows and the plugin manager
   (`plugin_manager.py`, opened with `open_plugin_manager`).
-- `brkraw_viewer/ui/components/` has the reusable viewport and plot widgets, the histogram range and popup helper.
+- `brkraw_viewer/ui/components/` has the reusable viewport and plot widgets, the histogram range, the popup helper and the color
+  bar (`color_bar.py`).
   It also contains `label_painter.py`, a standalone helper that no tab uses yet.
 
 ## Style, settings and NIfTI mode
@@ -82,7 +87,7 @@ The Tk tests are skipped unless `BRKRAW_VIEWER_SMOKE=1` is set and a display exi
 - `tests/test_checklist_gui.py` drives the real Tk windows (checklist sections,
   including the ROI tool box and zoom).
 - `tests/test_roi_tool_box_gui.py` drives the ROI tool box (placement, modes, mouse buttons,
-  colour).
+  color).
 - `tests/test_layers_box_gui.py` drives the Layers box (placement, list order, selection and
   Drawing, New label layer, Up/Down, Delete, colormap and range, the Python layers API).
 - With the Tk 9 wheel, send `<MouseWheel>` events (not Button-4/5) when simulating scrolling.
@@ -116,14 +121,12 @@ The Tk parts of the ROI tool are covered by the GUI checklist test above
 (`tests/test_checklist_gui.py`); the drag logic, plane mapping and controller wiring
 also have synthetic tests (`tests/test_roi_tool.py`). Check by hand with a 4D scan:
 
-- The ROI tool box (the crosshair, square and circle tool buttons) sits in the side panel; Crosshair by default,
-  and clicking a view moves the crosshair. The side panel (right of the views) stacks foldable
-  sections, top to bottom: Orientation, ROI tool, Segment tool, Control, and Layers
-  (`ui/components/collapsible.py`; the panel is `ViewerTopPanel`, also named `ViewerSidePanel`). The Segment tool
-  buttons (brush, eraser, fill, lasso) join the same exclusive tool group.
-- In Selection (Square or Circle), a click does not move the crosshair; dragging draws the outline in
-  that view only, and it follows the pointer; zoom (Shift + wheel) keeps it on the same pixels.
-- Release: the mode returns to Crosshair, outline stays, the Timecourse window shows "ROI mean (shape, N voxels)".
-- Scroll the slice of that view: outline and ROI disappear. Other views keep their slice.
-- Esc over a view removes the outline and restores the voxel timecourse; choosing Crosshair keeps it.
-- Check all three views (X-Z, X-Y, Z-Y): the voxels counted match the outlined pixels.
+- The side panel (right of the views) stacks foldable sections, top to bottom: Control, Colormap, ROI tool,
+  Segment tool, and Layers (`ui/components/collapsible.py`; the panel is `ViewerTopPanel`, also named
+  `ViewerSidePanel`). Orientation is at the top of the left panel. Crosshair is the default tool; the ROI button and
+  the paint buttons (brush, eraser, fill, lasso) form one exclusive group.
+- With the ROI tool, dragging draws the outline in that view only; on release the ROI is set, the Timecourse panel
+  shows its tab and the crosshair goes to the release point. The tool stays on.
+- Press the ROI button again or Esc to return to Crosshair; the outline stays.
+- Scroll the slice of that view: the outline is hidden on other slices. Other views keep their slice.
+- Check all three views (X-Z, X-Y, Z-Y) and a mosaic tile: the voxels counted match the outlined pixels.

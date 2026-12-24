@@ -110,10 +110,10 @@ class HistogramRange(tk.Canvas):
                                       fill="#4a7fb5" if inside else "#b8c4d0", outline="")
         if self._message:
             self.create_text(w / 2, h / 2, text=self._message, fill="#606060")
-        colour = "#c0392b" if self._enabled else "#9a9a9a"
+        color = "#c0392b" if self._enabled else "#9a9a9a"
         for x in (x0, x1):
-            self.create_line(x, 0, x, h, fill=colour, width=2)
-            self.create_polygon(x - 4, 0, x + 4, 0, x, 6, fill=colour, outline="")
+            self.create_line(x, 0, x, h, fill=color, width=2)
+            self.create_polygon(x - 4, 0, x + 4, 0, x, 6, fill=color, outline="")
 
     # ----- mouse -----
 

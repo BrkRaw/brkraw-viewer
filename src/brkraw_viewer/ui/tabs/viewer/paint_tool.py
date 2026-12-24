@@ -1,7 +1,7 @@
 """Tk binding of the label paint tool.
 
 Thin on purpose: the brush, undo and saving live in core/painter.py and core/labelio.py; the
-controller maps display pixels to layer voxels. The widgets here are the brush size, the colour
+controller maps display pixels to layer voxels. The widgets here are the brush size, the color
 button of the painted label and the Undo / Save label... buttons; they sit in
 the ROI tool box (roi_tool_box.py), which decides when drawing is on. Pointer events (given in
 view image row/col) are forwarded to the controller callbacks: the left button paints, the right
@@ -10,11 +10,15 @@ button erases.
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import font as tkfont
 from typing import Callable, Optional
 
-from brkraw_viewer.ui.components import colour_picker
+from brkraw_viewer.ui.components import color_picker
+from brkraw_viewer.ui.components.column_fit import ellipsize
+from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
 from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, ROW_GAP, empty_hint_style, scaled, two_columns
 
@@ -22,6 +26,31 @@ PAINT_MODES = ("off", "paint", "erase")
 BRUSH_SHAPES = ("disc", "square")
 BRUSH_MAX = 99
 LASSO_MIN_DRAG = 2.0  # image pixels the pointer must travel for a press to be a free-hand drag
+RANGE_SWITCH = "Only values between"
+RANGE_SWITCH_NARROW = "Only values\nbetween"  # where one line does not fit
+RANGE_TIP = "Paint only voxels whose value in the chosen image lies between Low and High"
+LOW_TIP = "Smallest value that is painted"
+HIGH_TIP = "Largest value that is painted"
+PICK_TIP = "Set Low and High from the 3 x 3 x 3 voxels around the crosshair in the chosen image"
+SOURCE_TIP = "The image whose values are compared with Low and High"
+BAD_ENTRY = "PaintBad.TEntry"
+
+
+def _bound_text(value: float, upper: bool) -> str:
+    """The short text of one end of a range; never rounded so that ``value`` falls outside it."""
+    for digits in range(6, 18):
+        text = f"{value:.{digits}g}"
+        if (float(text) >= value) if upper else (float(text) <= value):
+            break
+    return text
+
+
+def _number(text: str) -> Optional[float]:
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _hex(rgb: tuple[int, int, int]) -> str:
@@ -31,8 +60,10 @@ def _hex(rgb: tuple[int, int, int]) -> str:
 class PaintTool:
     """The paint widgets and stroke forwarding; ``frame`` is placed by the caller."""
 
-    def __init__(self, parent: tk.Misc, *, callbacks, master: tk.Misc, on_activate: Optional[Callable[[], None]] = None) -> None:
+    def __init__(self, parent: tk.Misc, *, callbacks, master: tk.Misc, on_activate: Optional[Callable[[bool], None]] = None) -> None:
         self._callbacks = callbacks
+        self._scan: object = None  # the scan the tool was started on
+        self._layer_name = ""
         self._on_activate = on_activate
         self._drawing = False
         self.tool = "brush"  # brush, eraser, fill or lasso while drawing is on
@@ -55,7 +86,7 @@ class PaintTool:
         self.tool_row.columnconfigure(10, weight=1)
         self._undo_btn = icon_button(self.tool_row, "undo", "Undo", self.undo)
         self._undo_btn.grid(row=0, column=11, sticky="e")
-        # row 1: brush shape and the label colour
+        # row 1: brush shape and the label color
         ttk.Label(self.frame, text="Brush").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         shape_row = ttk.Frame(self.frame)
         shape_row.grid(row=1, column=1, sticky="ew", pady=(ROW_GAP, 0))
@@ -64,7 +95,7 @@ class PaintTool:
             shape_row, values=BRUSH_SHAPES, textvariable=self.shape_var, width=7, state="readonly"
         )
         self._shape.grid(row=0, column=0)
-        ttk.Label(shape_row, text="Colour").grid(row=0, column=1, padx=(6, 2))
+        ttk.Label(shape_row, text="Color").grid(row=0, column=1, padx=(6, 2))
         self.color_button = tk.Button(shape_row, width=2, relief=tk.RAISED, command=self.choose_color, state="disabled")
         self.color_button.grid(row=0, column=2)
         # row 2: size slider and number entry (1..99)
@@ -81,31 +112,52 @@ class PaintTool:
         self._load_prefs()
         for var in (self.brush_var, self.shape_var, self.three_d_var, self.thr_var, self.low_var, self.high_var):
             var.trace_add("write", self._save_prefs)
-        # row 3: 3-D brush and threshold switches; row 4: threshold range, pick and source
+        # row 3: 3-D brush switch, under it the value range switch; row 4: the range, only while it is on
         opt_row = ttk.Frame(self.frame)
         opt_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self._three_d = ttk.Checkbutton(opt_row, text="3D brush", variable=self.three_d_var)
         self._three_d.grid(row=0, column=0, sticky="w")
-        self._thr_check = ttk.Checkbutton(opt_row, text="Threshold", variable=self.thr_var)
-        self._thr_check.grid(row=0, column=1, sticky="w", padx=(COL_GAP, 0))
-        thr_row = ttk.Frame(self.frame)
-        thr_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
-        thr_row.columnconfigure(5, weight=1)
-        ttk.Label(thr_row, text="Low").grid(row=0, column=0, padx=(0, 2))
-        self._low = ttk.Entry(thr_row, width=5, textvariable=self.low_var)
-        self._low.grid(row=0, column=1)
-        ttk.Label(thr_row, text="High").grid(row=0, column=2, padx=(6, 2))
-        self._high = ttk.Entry(thr_row, width=5, textvariable=self.high_var)
-        self._high.grid(row=0, column=3)
-        self._pick = ttk.Button(thr_row, text="Pick", width=4, command=self.pick_threshold)
-        self._pick.grid(row=0, column=4, padx=(6, 0))
-        # the source choice sits on its own row so the section stays within the panel width with larger fonts
-        src_row = ttk.Frame(self.frame)
-        src_row.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
-        src_row.columnconfigure(1, weight=1)
-        ttk.Label(src_row, text="Source").grid(row=0, column=0, padx=(0, COL_GAP))
-        self._source = ttk.Combobox(src_row, textvariable=self.source_var, width=10, state="readonly", values=("scan",))
-        self._source.grid(row=0, column=1, sticky="ew")
+        self._thr_check = ttk.Checkbutton(opt_row, text=RANGE_SWITCH, variable=self.thr_var)
+        self._thr_check.grid(row=1, column=0, sticky="w", pady=(ROW_GAP, 0))
+        # Low and High on their own lines: the entries stretch, so a picked value is read whole
+        # The box is placed in a holder that asks for the box's own size: its width can follow the visible part of
+        # a narrow panel (fit_width) without changing what the panel's contents ask for.
+        self._thr_holder = ttk.Frame(self.frame)
+        self._thr_holder.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        self._thr_box = ttk.Frame(self._thr_holder)
+        self._thr_box.place(x=0, y=0, relwidth=1.0)
+        self._thr_box.columnconfigure(1, weight=1)
+        ttk.Label(self._thr_box, text="Low").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
+        self._low = ttk.Entry(self._thr_box, width=5, textvariable=self.low_var)
+        self._low.grid(row=0, column=1, sticky="ew")
+        ttk.Label(self._thr_box, text="High").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
+        self._high = ttk.Entry(self._thr_box, width=5, textvariable=self.high_var)
+        self._high.grid(row=1, column=1, sticky="ew", pady=(ROW_GAP, 0))
+        self._pick = ttk.Button(self._thr_box, text="Pick", width=4, command=self.pick_threshold)
+        self._pick.grid(row=0, column=2, rowspan=2, padx=(COL_GAP, 0))
+        ttk.Label(self._thr_box, text="Source").grid(row=2, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
+        self._source = ttk.Combobox(
+            self._thr_box, textvariable=self.source_var, width=10, state="readonly", values=("scan",)
+        )
+        self._source.grid(row=2, column=1, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
+        for widget, tip in ((self._thr_check, RANGE_TIP), (self._low, LOW_TIP), (self._high, HIGH_TIP),
+                            (self._pick, PICK_TIP), (self._source, SOURCE_TIP)):
+            widget.tooltip = Tooltip(widget, tip)  # type: ignore[attr-defined]
+        self._visible_width: Optional[int] = None  # of the side panel; None until it says
+        self._content: Optional[tk.Misc] = None
+        self._switch_need: Optional[int] = None  # width of the switch on one line
+        self._box_width: Optional[int] = None  # limit of the range box; None = as wide as its holder
+        self._thr_box.bind("<Configure>", self._size_range_holder, add="+")
+        self._thr_box.after_idle(self._size_range_holder)
+        for widget in (self._thr_check, self._thr_holder):
+            widget.bind("<Configure>", self._fit_range, add="+")
+            widget.bind("<Map>", self._fit_range, add="+")
+        ttk.Style(self.frame).configure(BAD_ENTRY, foreground="#b00020", fieldbackground="#fde8ea")
+        self._range_bad = False
+        self._picking = False
+        for var in (self.thr_var, self.low_var, self.high_var):
+            var.trace_add("write", self._on_range_change)
+        self._on_range_change()
         # the button row of the section (Add Remove Rename, then Plot and Save label...) sits under the table
         self.bar = ttk.Frame(self.frame)
         self._save = icon_button(self.bar, "save", "Save label...", self.save)
@@ -129,11 +181,17 @@ class PaintTool:
         on = bool(on)
         if self._drawing and not on:
             self.cancel()
+        if on and not self._drawing:
+            self._scan = self._state().get("scan")
         self._drawing = on
         if tool in ("brush", "eraser", "fill", "lasso"):
             self.tool = tool
         if self.tool != "lasso" or not on:
             self.cancel_lasso()
+
+    def _state(self) -> dict:
+        getter = getattr(self._callbacks, "viewer_paint_state", None)
+        return getter() if callable(getter) else {}
 
     def prefs(self) -> dict:
         return {"shape": self.brush_shape(), "size": self.brush_size(), "three_d": bool(self.three_d_var.get()),
@@ -197,17 +255,102 @@ class PaintTool:
         except tk.TclError:
             pass
 
+    def fit_width(self, visible: int, content: tk.Misc) -> None:
+        """``visible`` pixels of ``content`` (the side panel's contents, counted from its left edge) show.
+
+        The value range stays within them: a narrower range box, and the switch on two lines.
+        """
+        self._visible_width, self._content = int(visible), content
+        self._fit_range()
+
+    def _size_range_holder(self, _event: object = None) -> None:
+        try:
+            width, height = self._thr_box.winfo_reqwidth(), self._thr_box.winfo_reqheight()
+            self._thr_holder.configure(width=width, height=height)
+        except tk.TclError:
+            pass
+
+    def _fit_range(self, _event: object = None) -> None:
+        """No loop: nothing here raises what the contents ask for, and an unchanged choice does nothing."""
+        try:
+            if self._visible_width is None or self._content is None or not self._thr_check.winfo_ismapped():
+                return
+            # the switch and the range box start at the same left edge
+            room = self._visible_width - (self._thr_check.winfo_rootx() - self._content.winfo_rootx())
+            if room <= 20:
+                return
+            text = str(self._thr_check.cget("text"))
+            if self._switch_need is None and text == RANGE_SWITCH:
+                self._switch_need = self._thr_check.winfo_reqwidth()
+            if self._switch_need is not None:
+                wanted = RANGE_SWITCH_NARROW if self._switch_need > room else RANGE_SWITCH
+                if text != wanted:
+                    self._thr_check.configure(text=wanted)
+            if not self._thr_holder.winfo_ismapped():
+                return
+            limit = None
+            if room < self._thr_holder.winfo_width():
+                limit = max(room, self._thr_box.winfo_reqwidth())
+            if limit == self._box_width:
+                return
+            self._box_width = limit
+            if limit is None:
+                self._thr_box.place_configure(relwidth=1.0, width="")
+            else:
+                self._thr_box.place_configure(relwidth=0, width=limit)
+        except tk.TclError:
+            pass
+
     def threshold(self) -> Optional[tuple]:
-        """``(low, high, source)`` when the threshold switch is on and the entries are numbers, else None."""
+        """``(low, high, source)`` when the range switch is on and the entries are right, else None."""
+        if not bool(self.thr_var.get()) or self.range_error() is not None:
+            return None
+        return (float(self.low_var.get()), float(self.high_var.get()), self.source_id())
+
+    def range_error(self) -> Optional[str]:
+        """Why the switched-on range cannot be used; None when it can or the switch is off."""
         if not bool(self.thr_var.get()):
             return None
-        try:
-            low, high = float(self.low_var.get()), float(self.high_var.get())
-        except (tk.TclError, ValueError):
-            return None
-        if not (low <= high):
-            return None
-        return (low, high, self.source_id())
+        low, high = _number(self.low_var.get()), _number(self.high_var.get())
+        if low is None:
+            return "Low is not a number"
+        if high is None:
+            return "High is not a number"
+        if low > high:
+            return "Low is above High"
+        return None
+
+    def _say(self, text: str) -> None:
+        handler = getattr(self._callbacks, "on_viewer_paint_message", None)
+        if callable(handler):
+            handler(text)
+
+    def _range_allows(self) -> bool:
+        """False, with a status line, when painting must not run because the range is wrong."""
+        error = self.range_error()
+        if error is None:
+            return True
+        self._say(f"{RANGE_SWITCH}: {error}; nothing is painted until it is right.")
+        return False
+
+    def _on_range_change(self, *_args) -> None:
+        """Show the range widgets while the switch is on and mark the wrong entries."""
+        if self._picking:
+            return
+        on = bool(self.thr_var.get())
+        if on:
+            self._thr_holder.grid()
+        else:
+            self._thr_holder.grid_remove()
+        low, high = _number(self.low_var.get()), _number(self.high_var.get())
+        reversed_ = low is not None and high is not None and low > high
+        self._low.configure(style=BAD_ENTRY if on and (low is None or reversed_) else "TEntry")
+        self._high.configure(style=BAD_ENTRY if on and (high is None or reversed_) else "TEntry")
+        was, self._range_bad = self._range_bad, self.range_error() is not None
+        if self._range_bad:
+            self._range_allows()
+        elif was:
+            self._say("Ready")
 
     def source_id(self) -> str:
         name = str(self.source_var.get())
@@ -217,25 +360,18 @@ class PaintTool:
         return "base"
 
     def pick_threshold(self) -> None:
-        """Pick-from-crosshair: the source's value at the crosshair becomes both low and high (widen by hand)."""
+        """Pick-from-crosshair: low and high become the range of the source's values around the crosshair."""
         handler = getattr(self._callbacks, "viewer_threshold_pick", None)
-        value = handler(self.source_id()) if callable(handler) else None
-        if value is None:
+        found = handler(self.source_id()) if callable(handler) else None
+        if found is None:
             return
-        text = f"{value:.6g}"
-        low, high = None, None
+        self._picking = True  # both ends first: a half-new range is not judged
         try:
-            low, high = float(self.low_var.get()), float(self.high_var.get())
-        except (tk.TclError, ValueError):
-            pass
-        if low is None or high is None or not (low <= high) or not (low <= value <= high):
-            self.low_var.set(text)
-            self.high_var.set(text)
-        else:  # a value inside the range: it becomes the new lower bound if nearer to it, else the upper
-            if value - low <= high - value:
-                self.low_var.set(text)
-            else:
-                self.high_var.set(text)
+            self.low_var.set(_bound_text(found[0], upper=False))
+            self.high_var.set(_bound_text(found[1], upper=True))
+        finally:
+            self._picking = False
+        self._on_range_change()
 
     def set_outline_sink(self, sink: Optional[Callable[[Optional[str], list, bool], None]]) -> None:
         """``sink(plane, points, closed)`` draws the lasso outline; ``plane`` None clears it."""
@@ -255,10 +391,17 @@ class PaintTool:
         getter = getattr(self._callbacks, "viewer_paint_state", None)
         state = getter() if callable(getter) else {}
         enabled = bool(state.get("enabled"))
-        if not enabled and self._drawing:
-            self.set_off()
+        target = bool(state.get("target", enabled))
+        other_scan = state.get("scan") != self._scan
+        if self._drawing and (not target or other_scan):
+            self._drawing = False  # first: dropping the stroke redraws, which comes back here
+            self.cancel()
             if self._on_activate is not None:
-                self._on_activate()
+                self._on_activate(other_scan)
+            state = self._state()
+            enabled = bool(state.get("enabled"))
+        self._layer_name = str(state.get("name") or "") if enabled else ""
+        self._show_layer_name()
         self._refresh_table(enabled)
         self._sources = list(state.get("sources") or [("base", "scan")])
         self._source.configure(values=[name for _sid, name in self._sources])
@@ -290,17 +433,17 @@ class PaintTool:
     # ----- user actions -----
 
     def choose_color(self) -> None:
-        """Open the colour dialog; a chosen colour goes to the controller, Cancel changes nothing."""
+        """Open the color dialog; a chosen color goes to the controller, Cancel changes nothing."""
         handler = getattr(self._callbacks, "on_viewer_paint_color", None)
         if not callable(handler) or self.color is None:
             return
-        rgb = colour_picker.ask_colour(self.frame, _hex(self.color), "Label colour")
+        rgb = color_picker.ask_color(self.frame, _hex(self.color), "Label color")
         if rgb is None:
             return
         try:
             handler(rgb)
         except ValueError as exc:
-            messagebox.showerror("Label colour", str(exc), parent=self.frame)
+            messagebox.showerror("Label color", str(exc), parent=self.frame)
         self.refresh()
 
     def press(self, plane: str, row: float, col: float, erase: bool = False) -> bool:
@@ -314,7 +457,10 @@ class PaintTool:
         else:
             mode = "erase" if (erase or self.tool == "eraser") else "paint"
         three_d = bool(self.three_d_var.get()) and not mode.startswith("fill")
-        thr = self.threshold() if mode == "paint" else None
+        limited = mode in ("paint", "fill")  # erasing never looks at the range
+        if limited and not self._range_allows():
+            return False
+        thr = self.threshold() if limited else None
         started = bool(handler(plane, row, col, mode, self.brush_size(), self.brush_shape(),
                                three_d=three_d, threshold=thr))
         if mode.startswith("fill"):
@@ -348,6 +494,8 @@ class PaintTool:
             lasso["pts"].append((float(row), float(col)))  # click-by-click polygon: one more vertex
             lasso["pressed"] = False
             self._lasso_draw()
+            return False
+        if not erase and not self._range_allows():
             return False
         lasso.update(plane=plane, pts=[(float(row), float(col))], poly=False, pressed=True, dragged=False, erase=bool(erase))
         self._lasso_draw()
@@ -385,7 +533,9 @@ class PaintTool:
         handler = getattr(self._callbacks, "on_viewer_paint_polygon", None)
         if plane is None or len(pts) < 3 or not callable(handler):
             return 0
-        n = int(handler(plane, pts, erase) or 0)
+        if not erase and not self._range_allows():
+            return 0
+        n = int(handler(plane, pts, erase, threshold=None if erase else self.threshold()) or 0)
         self._refresh_table(bool(self._rows))
         self.refresh_undo()
         return n
@@ -470,9 +620,13 @@ class PaintTool:
         box = ttk.Frame(self.frame)
         box.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         box.columnconfigure(0, weight=1)
+        # the layer the table, Undo, Save and Plot work on (also while another row is selected in Layers)
+        self.layer_label = ttk.Label(box, text="", width=1, anchor="w")
+        self.layer_label.grid(row=0, column=0, sticky="ew")
+        self.layer_label.bind("<Configure>", lambda _e: self._show_layer_name(), add="+")
         cols = ("index", "name", "voxels", "visible")
         self.table = ttk.Treeview(box, columns=cols, show="tree headings", height=5, selectmode="browse")
-        self.table.heading("#0", text="Colour")
+        self.table.heading("#0", text="Color")
         self.table.column("#0", width=scaled(self.table, 40), minwidth=scaled(self.table, 30), stretch=False)
         for col, text, width in (
             ("index", "Index", 40), ("name", "Name", 60), ("voxels", "Voxels", 60), ("visible", "Show", 40),
@@ -482,9 +636,9 @@ class PaintTool:
                 col, width=scaled(self.table, width), minwidth=scaled(self.table, 30),
                 anchor="w" if col == "name" else "e", stretch=(col == "name"),
             )
-        self.table.grid(row=0, column=0, sticky="ew")
+        self.table.grid(row=1, column=0, sticky="ew")
         self.empty_label = ttk.Label(box, text="No label indices", anchor="center", style=empty_hint_style(self.table))
-        self.empty_label.grid(row=0, column=0, sticky="nsew", pady=(24, 0))  # inside the empty list, under the headings
+        self.empty_label.grid(row=1, column=0, sticky="nsew", pady=(24, 0))  # inside the empty list, under the headings
         self.table.bind("<ButtonRelease-1>", self._on_table_click)
         self.table.bind("<Double-Button-1>", self._on_table_double)
         self.table.bind("<<TreeviewSelect>>", self._on_table_select)
@@ -502,6 +656,18 @@ class PaintTool:
         row.append(self._import)
         row.append(self._save)
         icon_row(self.bar, row)
+
+    def _show_layer_name(self) -> None:
+        """The name of the layer above the table, cut with "..." when the line is too short."""
+        try:
+            text = f"Layer: {self._layer_name}" if self._layer_name else ""
+            width = int(self.layer_label.winfo_width())
+            if text and width > 1:
+                name = str(self.layer_label.cget("font") or "TkDefaultFont")
+                text = ellipsize(text, tkfont.Font(root=self.layer_label, name=name, exists=True), width - 4)
+            self.layer_label.configure(text=text)
+        except tk.TclError:
+            pass
 
     def _refresh_table(self, enabled: bool) -> None:
         getter = getattr(self._callbacks, "viewer_label_rows", None)
@@ -607,7 +773,7 @@ class PaintTool:
     def recolor_index(self, index: int, rgb: Optional[tuple] = None) -> None:
         if rgb is None:
             current = next((r["rgb"] for r in self._rows if r["index"] == int(index)), (255, 0, 0))
-            rgb = colour_picker.ask_colour(self.frame, _hex(current), f"Colour of index {index}")
+            rgb = color_picker.ask_color(self.frame, _hex(current), f"Color of index {index}")
             if rgb is None:
                 return
         self._call("on_viewer_label_color", int(index), rgb)

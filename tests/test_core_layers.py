@@ -22,7 +22,7 @@ def stack():
     return s
 
 
-def test_layer_validation_and_normalisation():
+def test_layer_validation_and_normalization():
     lay = layer("a", shape=[4.0, 5, 6, 3], affine=[[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], frames="3", window=(1, 5))
     assert lay.shape == (4, 5, 6, 3) and lay.affine.dtype == np.float64 and lay.frames == 3
     assert lay.window == (1.0, 5.0)

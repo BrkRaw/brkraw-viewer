@@ -119,7 +119,7 @@ def test_other_kinds_keep_one_channel_and_their_rules():
 
 # --- rgb_rgba ----------------------------------------------------------------------------
 
-def test_rgb_rgba_colours_and_alpha():
+def test_rgb_rgba_colors_and_alpha():
     v = np.zeros((2, 3, 3))
     v[...] = (200, 100, 50)
     rgb, a = rgb_rgba(v, alpha=0.5)
@@ -158,7 +158,7 @@ def test_rgb_rgba_errors_follow_the_style_rule():
 
 # --- controller --------------------------------------------------------------------------
 
-def colour_volume(c, rgb=(200, 100, 50), channels=3, extra=None):
+def color_volume(c, rgb=(200, 100, 50), channels=3, extra=None):
     arr = np.zeros(display_shape(c) + (channels,), dtype=np.uint8)
     arr[..., :3] = rgb
     if channels == 4:
@@ -167,7 +167,7 @@ def colour_volume(c, rgb=(200, 100, 50), channels=3, extra=None):
 
 
 def test_channels_are_never_frames_and_base_frames_unchanged(ctrl):
-    arr = colour_volume(ctrl, channels=4)
+    arr = color_volume(ctrl, channels=4)
     lid = ctrl._add_array_layer(arr, ctrl._layers.base.affine, name="rgba", kind="rgb")
     lay = ctrl._layers.get(lid)
     assert lay.kind == "rgb" and lay.frames == 1 and lay.channels == 4 and lay.dtype == "uint8"
@@ -177,8 +177,8 @@ def test_channels_are_never_frames_and_base_frames_unchanged(ctrl):
     assert ctrl._layers.get(iid).frames == 4
 
 
-def test_rendered_plane_colours_and_alpha(ctrl):
-    ctrl._add_array_layer(colour_volume(ctrl), ctrl._layers.base.affine, name="c", kind="rgb", alpha=0.5)
+def test_rendered_plane_colors_and_alpha(ctrl):
+    ctrl._add_array_layer(color_volume(ctrl), ctrl._layers.base.affine, name="c", kind="rgb", alpha=0.5)
     for plane, (rgb, a) in ((p, planes(ctrl)[p][-1]) for p in ("xy", "xz", "zy")):
         np.testing.assert_array_equal(rgb[..., 0], 200)
         np.testing.assert_array_equal(rgb[..., 1], 100)
@@ -188,7 +188,7 @@ def test_rendered_plane_colours_and_alpha(ctrl):
 
 
 def test_rgba_alpha_channel_in_the_rendered_plane(ctrl):
-    ctrl._add_array_layer(colour_volume(ctrl, channels=4, extra=128), ctrl._layers.base.affine,
+    ctrl._add_array_layer(color_volume(ctrl, channels=4, extra=128), ctrl._layers.base.affine,
                           name="c", kind="rgb", alpha=1.0)
     rgb, a = planes(ctrl)["xy"][-1]
     np.testing.assert_allclose(a, 128 / 255, atol=1e-6)

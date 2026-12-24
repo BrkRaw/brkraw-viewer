@@ -10,7 +10,7 @@ from typing import Callable, Optional, Tuple, Dict, List
 import numpy as np
 from PIL import Image, ImageTk, ImageDraw
 
-from ...core.background import WHITE_HEX, text_colour
+from ...core.background import WHITE_HEX, text_color
 from ...core.composite import composite_over, window_to_index
 from ...core.window import default_window, normalize_window
 from ...utils import debug_log
@@ -64,10 +64,10 @@ class ColorbarWidget(ttk.Frame):
 
         self._canvas.bind("<Configure>", self._on_resize)
 
-    def set_background(self, colour: str) -> None:
-        """The next draw of the bar uses this background and a text colour that reads on it."""
-        self._background = colour
-        self._canvas.configure(background=colour)
+    def set_background(self, color: str) -> None:
+        """The next draw of the bar uses this background and a text color that reads on it."""
+        self._background = color
+        self._canvas.configure(background=color)
 
     def set_colorbar(
         self,
@@ -126,12 +126,12 @@ class ColorbarWidget(ttk.Frame):
             tt = float(t)
             tt = 0.0 if tt < 0.0 else 1.0 if tt > 1.0 else tt
             yy = y0 + int(round((1.0 - tt) * (bar_h - 1)))
-            self._canvas.create_line(x1 + 2, yy, x1 + 8, yy, fill=text_colour(self._background), width=1)
+            self._canvas.create_line(x1 + 2, yy, x1 + 8, yy, fill=text_color(self._background), width=1)
             tid = self._canvas.create_text(
                 x1 + 10,
                 yy,
                 anchor="w",
-                fill=text_colour(self._background),
+                fill=text_color(self._background),
                 text=str(txt),
                 font=("TkDefaultFont", 9),
             )
@@ -142,7 +142,7 @@ class ColorbarWidget(ttk.Frame):
                 x0,
                 y1 + 8,
                 anchor="nw",
-                fill=text_colour(self._background),
+                fill=text_color(self._background),
                 text=self._label,
                 font=("TkDefaultFont", 9, "bold"),
             )
@@ -212,6 +212,7 @@ class ViewportCanvas(ttk.Frame):
         self._roi_shapes: List[Tuple[str, float, float, float, float, str, str]] = []
         self._roi_shape_ids: List[int] = []
         self._click_enabled = True
+        self._lasso_outline: Optional[tuple] = None  # (points, closed, color) of the lasso / polygon drawn
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
         self._focus_rc: Optional[Tuple[int, int]] = None
@@ -287,12 +288,12 @@ class ViewportCanvas(ttk.Frame):
 
     def set_white_background(self, white: bool) -> None:
         """White or the widget's own dark background; texts drawn on it follow."""
-        colour = WHITE_HEX if white else self._dark_background
-        if colour == self._background:
+        color = WHITE_HEX if white else self._dark_background
+        if color == self._background:
             return
-        self._background = colour
-        self._canvas.configure(background=colour)
-        self._colorbar.set_background(colour)
+        self._background = color
+        self._canvas.configure(background=color)
+        self._colorbar.set_background(color)
         if self._last_base is not None:
             self._render()
 
@@ -319,7 +320,7 @@ class ViewportCanvas(ttk.Frame):
         return bool(self._capture_btn.winfo_manager())
 
     def snapshot_image(self, *, crosshair: bool = True, title: bool = True) -> Optional[Image.Image]:
-        """RGB picture of the canvas as shown (image at its shown size and place, title, crosshair)."""
+        """RGB picture of the canvas as shown (image at its shown size and place, ROI outlines, title, crosshair)."""
         state = self._render_state
         if self._last_base is None or state is None:
             return None
@@ -339,19 +340,25 @@ class ViewportCanvas(ttk.Frame):
         out = Image.new("RGB", (cw, ch), (255, 255, 255) if self._background == WHITE_HEX else (0, 0, 0))
         out.paste(pic, (int(ox), int(oy)))
         draw = ImageDraw.Draw(out)
+        for shape, r0, r1, c0, c1, color, label in self._roi_shapes:  # the persistent ROI outlines, not a preview
+            x0, x1 = ox + c0 * tw / img_w, ox + c1 * tw / img_w
+            y0, y1 = oy + (img_h - r1) * th / img_h, oy + (img_h - r0) * th / img_h
+            (draw.ellipse if shape == "ellipse" else draw.rectangle)((x0, y0, x1, y1), outline=color, width=2)
+            if label:
+                draw.text((x0 + 3, y0 - 13), label, fill=color)
         if title and self._last_title:
-            draw.text(self._title_xy, self._last_title, fill=text_colour(self._background))
+            draw.text(self._title_xy, self._last_title, fill=text_color(self._background))
         rc = self._crosshair_rc
         if crosshair and self._show_crosshair and rc is not None and 0 <= rc[0] < img_h and 0 <= rc[1] < img_w:
             x = ox + (int(rc[1]) + 0.5) * tw / img_w
             y = oy + (img_h - 1 - int(rc[0]) + 0.5) * th / img_h
             st = self._crosshair_style
-            colour = _hex(st["color"])
+            color = _hex(st["color"])
             width = int(st["width"])
             gap = float(CROSSHAIR_GAP_PX) if st["gap"] else 0.0
             for seg in ((ox, y, max(ox, x - gap), y), (min(ox + tw, x + gap), y, ox + tw, y),
                         (x, oy, x, max(oy, y - gap)), (x, min(oy + th, y + gap), x, oy + th)):
-                draw.line(seg, fill=colour, width=width)
+                draw.line(seg, fill=color, width=width)
         return out
 
     def capture_to_file(self, path: str | Path) -> bool:
@@ -612,16 +619,25 @@ class ViewportCanvas(ttk.Frame):
                 pass
 
     def clear_lasso_outline(self) -> None:
+        self._lasso_outline = None
         try:
             self._canvas.delete("lasso")
         except Exception:
             pass
 
     def set_lasso_outline(self, points, *, closed: bool = False, color: str = "#ffcc00") -> None:
-        """Draw the lasso / polygon outline; ``points`` are image (row, col) pixel centres."""
+        """Draw the lasso / polygon outline; ``points`` are image (row, col) pixel centers."""
         self.clear_lasso_outline()
+        if points:
+            self._lasso_outline = (list(points), closed, color)  # a redraw draws it again
+            self._draw_lasso_outline()
+
+    def _draw_lasso_outline(self) -> None:
+        if self._lasso_outline is None:
+            return
+        points, closed, color = self._lasso_outline
         state = self._render_state
-        if state is None or not points:
+        if state is None:
             return
         img_h, img_w, ox, oy, tw, th = state
         if img_h <= 0 or img_w <= 0:
@@ -743,7 +759,7 @@ class ViewportCanvas(ttk.Frame):
         for side, text in self._dir_labels.items():
             x, y, anchor = spots[side]
             item = self._canvas.create_text(
-                x, y, anchor=anchor, fill=text_colour(bg), text=text, font=("TkDefaultFont", 10, "bold"), tags=("dirlabel",)
+                x, y, anchor=anchor, fill=text_color(bg), text=text, font=("TkDefaultFont", 10, "bold"), tags=("dirlabel",)
             )
             self._dir_label_ids[side] = item
             box = self._canvas.bbox(item)
@@ -780,6 +796,7 @@ class ViewportCanvas(ttk.Frame):
         self._last_overlay = None
         self._last_layers = []
         self._canvas.delete("all")
+        self._lasso_outline = None
         self._tk_img = None
         self._img_id = None
         self._title_id = None
@@ -1202,7 +1219,7 @@ class ViewportCanvas(ttk.Frame):
         self._title_xy = TITLE_XY
         if self._last_title:
             self._title_id = self._canvas.create_text(
-                *TITLE_XY, anchor="nw", fill=text_colour(self._background), text=self._last_title,
+                *TITLE_XY, anchor="nw", fill=text_color(self._background), text=self._last_title,
                 font=("TkDefaultFont", 10, "bold")
             )
         self._draw_direction_labels(cw, ch)
@@ -1219,6 +1236,7 @@ class ViewportCanvas(ttk.Frame):
         for r0, c0, r1, c1, color, width in self._box_data:
             self.add_box(r0, c0, r1, c1, color=color, width=width)
         self._draw_shape()
+        self._draw_lasso_outline()
         self._raise_direction_labels()
 
     def _render_overlay_layer(self) -> None:

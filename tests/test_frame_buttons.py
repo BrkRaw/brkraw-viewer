@@ -12,7 +12,7 @@ from brkraw_viewer.ui.components.icon_button import IconButton
 from test_paint_tool_gui import N, gui  # noqa: F401  (fixture: window on a 4D phantom)
 
 
-def test_movie_icon_is_a_vector_icon_and_centred():
+def test_movie_icon_is_a_vector_icon_and_centered():
     assert "movie" in icons.ICON_NAMES
     for size in (16, 24, 32):
         img = icons.render("movie", size)

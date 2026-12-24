@@ -95,8 +95,8 @@ class PlotCanvas(ttk.Frame):
         self._invert_x: bool = False
         self._xlim: Optional[Tuple[float, float]] = None
         self._ylim: Optional[Tuple[float, float]] = None
-        self._bands: list[Tuple[Sequence[float], Sequence[float], str]] = []  # (low, high, colour)
-        # frames never acquired: (first lost x, last lost x), shaded grey and labelled "data lost"
+        self._bands: list[Tuple[Sequence[float], Sequence[float], str]] = []  # (low, high, color)
+        # frames never acquired: (first lost x, last lost x), shaded gray and labeled "data lost"
         self._lost: Optional[Tuple[float, float]] = None
         self._markers: list = []  # (start, end|None, "#rrggbb", label|None)
         self._lost_tip_text = ""
@@ -379,7 +379,7 @@ class PlotCanvas(ttk.Frame):
 
         # Layout: the margins follow the measured text, never below the margins of a small font.
         line_h = self._text_size("0g")[1]
-        # ticks under the plot start below the lowest y label (centred on the bottom edge)
+        # ticks under the plot start below the lowest y label (centered on the bottom edge)
         self._x_gap = max(X_TICK_GAP_PX, line_h // 2 + 2)
         pad_t = max(28, 6 + line_h + 2) if self._meta.title else max(16, line_h // 2 + 2)
         # under the plot: the tick row, then one row shared by the x title and the widgets placed on the canvas

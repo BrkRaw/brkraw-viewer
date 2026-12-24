@@ -6,10 +6,10 @@ from typing import Optional
 
 from brkraw_viewer.core import movie as mv
 from brkraw_viewer.core import render3d as r3d
-from brkraw_viewer.ui.components.colour_bar import ColourBar
+from brkraw_viewer.ui.components.color_bar import ColorBar
 from brkraw_viewer.ui import icons
 from brkraw_viewer.utils import debug_log
-from brkraw_viewer.core.roi import RoiDrag, plane_axis
+from brkraw_viewer.core.roi import RoiDrag, plane_axis, roi_extent
 from brkraw_viewer.ui.components.refit import Refit
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
@@ -18,7 +18,7 @@ from brkraw_viewer.core.background import normalize_background
 from brkraw_viewer.ui.tabs.viewer.movie_dialog import MovieExportDialog
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, make_icon
 from brkraw_viewer.ui.tabs.viewer.playback import DEFAULT_FPS, FramePlayer, clamp_fps
-from brkraw_viewer.ui.tabs.viewer.mosaic import ORIENTATIONS, MosaicControls, MosaicView, click_indices, tile_indices
+from brkraw_viewer.ui.tabs.viewer.mosaic import ORIENTATIONS, MosaicControls, MosaicView, click_indices
 from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 from brkraw_viewer.ui.tabs.viewer.timecourse_panel import TimecoursePanel
 from brkraw_viewer.ui.tabs.viewer.view3d import View3DPane
@@ -156,11 +156,18 @@ class ViewerRightPanel(ttk.Frame):
         # viewports on top, the collapsible Timecourse panel under them, in a resizable vertical split
         self._split = ttk.PanedWindow(self, orient=tk.VERTICAL)
         self._split.grid(row=1, column=0, sticky="nsew")
-        self.colour_bar = ColourBar(self)  # of the selected layer; hidden until switched on
-        self.colour_bar.grid(row=1, column=1, sticky="ns", padx=(4, 0))
-        self.colour_bar.grid_remove()
-        viewer_host = ttk.Frame(self._split)
-        self._split.add(viewer_host, weight=1)
+        # The upper pane holds the views and, right of them, the color bar: the bar is as high as the views,
+        # and the handle and the Timecourse panel take the full width under it.
+        view_pane = ttk.Frame(self._split)
+        view_pane.columnconfigure(0, weight=1)
+        view_pane.rowconfigure(0, weight=1)
+        self._split.add(view_pane, weight=1)
+        viewer_host = ttk.Frame(view_pane)
+        viewer_host.grid(row=0, column=0, sticky="nsew")
+        self.view_host = viewer_host
+        self.color_bar = ColorBar(view_pane)  # of the selected layer; hidden until switched on
+        self.color_bar.grid(row=0, column=1, sticky="ns", padx=(4, 0))
+        self.color_bar.grid_remove()
         viewer_host.bind("<Configure>", self._on_resize)
         self.timecourse = TimecoursePanel(
             self._split,
@@ -194,7 +201,12 @@ class ViewerRightPanel(ttk.Frame):
         self._mosaic_controls.grid_remove()
         self._layout.set_mosaic_widget(self._mosaic)
         self._stroke_tile: Optional[ViewportCanvas] = None  # the mosaic tile a stroke started on
+        self._roi_tile: Optional[tuple] = None  # (tile, slice index) of a ROI drag on a mosaic tile
+        self._rois_drawn: list = []  # the controller's ROI outlines, for the tiles
+        self._roi_slices: dict = {}  # ROI id -> (axis, first slice, last slice)
+        self._tile_voxels: list = []  # (x, y, z) of the shown scan at each shown tile's slice
         self._outline_tile: Optional[ViewportCanvas] = None  # the tile that draws the lasso outline
+        self._follow: Optional[dict] = None  # the drawing press whose release moves the crosshair
         self._last_brush: Optional[tuple] = None  # (view, event) of the last pointer move
         self._mosaic.set_tile_binder(self._bind_tile)
         self._last_set_views: Optional[dict] = None
@@ -235,8 +247,6 @@ class ViewerRightPanel(ttk.Frame):
             for n in erase_buttons:
                 vp.bind_canvas(f"<Double-ButtonPress-{n}>", lambda e, p=plane, n=n: self._on_window_reset(p, n))
             vp.bind_canvas("<Double-ButtonPress-1>", lambda e, p=plane: self._on_tool_double(p, e))
-            vp.bind_canvas("<Escape>", lambda _e: self._on_tool_escape())
-            vp.bind_canvas("<Control-z>", lambda _e: self._paint.undo())
             vp.bind_canvas("<bracketleft>", lambda _e: self._on_brush_key(-1))  # [ shrinks the brush
             vp.bind_canvas("<bracketright>", lambda _e: self._on_brush_key(1))  # ] grows it
             vp.bind_canvas("<Motion>", lambda e, p=plane: self._on_brush_cursor(p, e))
@@ -326,6 +336,10 @@ class ViewerRightPanel(ttk.Frame):
 
         self._last_indices: Optional[tuple[int, int, int]] = None
         self._suspend_callbacks = False
+        # Esc and Ctrl+Z act from anywhere in the main window (the views are part of it)
+        self.winfo_toplevel().bind("<Escape>", self._on_window_escape, add="+")
+        self.winfo_toplevel().bind("<Control-z>", self._on_window_undo, add="+")
+
         # last: the gate it runs reads the counts and rows set above
         self.set_load_state({"mode": "none"})
 
@@ -336,12 +350,19 @@ class ViewerRightPanel(ttk.Frame):
         return None
 
     def set_colorbar(self, spec: Optional[dict]) -> None:
-        """Show the colour bar right of the views for a ``core.colorbar`` spec; None hides it."""
-        self.colour_bar.set_spec(spec)
+        """Show the color bar right of the views for a ``core.colorbar`` spec; None hides it."""
+        self.color_bar.set_spec(spec)
         if spec is None:
-            self.colour_bar.grid_remove()
+            self.color_bar.grid_remove()
         else:
-            self.colour_bar.grid()
+            self.color_bar.grid()
+
+    def color_bar_size(self) -> Optional[tuple]:
+        """(width, height) of the color bar on the screen, None while it is not shown."""
+        bar = self.color_bar
+        if not bar.winfo_ismapped() or bar.winfo_height() <= 1:
+            return None
+        return int(bar.winfo_width()), int(bar.winfo_height())
 
     def _on_window_auto(self) -> None:
         handler = getattr(self._callbacks, "on_viewer_window_reset", None)
@@ -853,12 +874,12 @@ class ViewerRightPanel(ttk.Frame):
 
     def _movie_mosaic(self):
         controls = self._mosaic_controls
-        start, step, columns = controls.settings()
+        columns = controls.settings()[2]
         tiles_h = getattr(self._callbacks, "viewer_mosaic_tiles", None)
         tile_h = getattr(self._callbacks, "viewer_movie_tile", None)
         if not callable(tiles_h) or not callable(tile_h):
             return None
-        tiles = tiles_h(self._mosaic_axis(), tile_indices(controls.n, start, step))
+        tiles = tiles_h(self._mosaic_axis(), controls.indices())
         if not tiles:
             return None
         show = bool((self._last_set_views or {}).get("show_crosshair", False))
@@ -991,6 +1012,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_tool_mode(self) -> None:
         """The box changed mode or shape: one tool owns the mouse at a time."""
+        self._follow = None  # a drag dropped by another tool does not move the crosshair
         mode = self._tool_box.mode
         tool = self._tool_box.shape if mode == "selection" else "off"
         if mode != "selection" and self._roi_drag.dragging:
@@ -1002,6 +1024,8 @@ class ViewerRightPanel(ttk.Frame):
             for vp in list(self._views.values()) + list(self._mosaic.tiles):
                 vp.clear_brush_preview()
                 vp.clear_lasso_outline()
+        if tool != self._roi_drag.tool and self._roi_drag.dragging:
+            self._cancel_roi_drag()  # another shape drops a drag in progress
         self._roi_drag.set_tool(tool)
         self._roi_tool_var.set(tool)
         self._sync_click_enabled()
@@ -1021,11 +1045,13 @@ class ViewerRightPanel(ttk.Frame):
             return
         if mode == "selection":
             if button == 1:
+                self._follow_press(self._views[plane], plane, None, event, button)
                 self._on_roi_press(plane, event)
             return
         if mode != "drawing" or self._stroke_button is not None:
             return
         rc = self._roi_rc(plane, event)
+        self._follow_press(self._views[plane], plane, None, event, button)
         if rc is not None and self._paint.press(plane, rc[0], rc[1], erase=button != 1):
             self._stroke_button = button
             try:
@@ -1036,6 +1062,7 @@ class ViewerRightPanel(ttk.Frame):
     def _on_tool_double(self, plane: str, event) -> None:
         """Second press of a double-click: closes an open lasso polygon, else acts as a plain press."""
         if self._tool_box.mode == "drawing" and self._paint.tool == "lasso" and self._paint.polygon_open:
+            self._follow_press(self._views[plane], plane, None, event, 1)
             self._paint.close_lasso()
             return
         self._on_tool_press(plane, event, 1)
@@ -1058,6 +1085,7 @@ class ViewerRightPanel(ttk.Frame):
         if self._window_button(button):
             self._window_move(event)
             return
+        self._follow_move(self._views[plane], event, button)
         if mode == "selection":
             if button == 1:
                 self._on_roi_move(plane, event)
@@ -1073,13 +1101,88 @@ class ViewerRightPanel(ttk.Frame):
         if self._window_button(button):
             self._win_drag = None
             return
+        follow = self._follow_take(self._views[plane], event, button)
         if mode == "selection":
             if button == 1:
                 self._on_roi_release(plane, event)
-            return
-        if mode == "drawing" and self._stroke_button == button:
+        elif mode == "drawing" and self._stroke_button == button:
             self._stroke_button = None
             self._paint.release()
+        self._follow_move_crosshair(follow)
+
+    # ----- the crosshair goes to the release point of a drawing tool -----
+
+    def _follow_press(self, view: ViewportCanvas, plane: str, index: Optional[int], event, button: int) -> None:
+        """``index``: the tile's slice on the mosaic, None for a slice view."""
+        rc = view.canvas_to_image(int(event.x), int(event.y))
+        if rc is not None:
+            self._follow = {"view": view, "plane": plane, "index": index, "button": button, "rc": rc}
+
+    def _follow_move(self, view: ViewportCanvas, event, button: int) -> None:
+        follow = self._follow
+        if follow is None or follow["view"] is not view or follow["button"] != button:
+            return
+        x, y = int(event.x), int(event.y)
+        canvas = view._canvas
+        if not (0 <= x < canvas.winfo_width() and 0 <= y < canvas.winfo_height()):
+            return  # on another view or tile: a zoomed image would reach there
+        rc = view.canvas_to_image(x, y)
+        if rc is not None:
+            follow["rc"] = rc  # a release outside uses the last voxel inside
+
+    def _follow_take(self, view: ViewportCanvas, event, button: int) -> Optional[dict]:
+        self._follow_move(view, event, button)
+        follow = self._follow
+        if follow is None or follow["view"] is not view or follow["button"] != button:
+            return None
+        self._follow = None
+        return follow
+
+    def _follow_move_crosshair(self, follow: Optional[dict]) -> None:
+        """One move, after the stroke or the ROI is done; the slice drawn on stays."""
+        if follow is None:
+            return
+        row, col = follow["rc"]
+        if follow["index"] is None:
+            self._on_view_click(follow["plane"], row, col)
+        else:
+            self._on_mosaic_click(follow["plane"], follow["index"], row, col)
+
+    def _select_tile_slice(self, plane: str, index: int) -> None:
+        """Select a tile's slice; the crosshair keeps its place inside the slice."""
+        handler = getattr(self._callbacks, "on_viewer_jump", None)
+        if not callable(handler):
+            return
+        current = [self._x_var.get(), self._y_var.get(), self._z_var.get()]
+        wanted = list(current)
+        wanted[{"xy": 2, "xz": 1, "zy": 0}[plane]] = int(index)
+        if wanted != current:
+            handler(*wanted)
+
+    def _on_window_escape(self, event) -> None:
+        """Esc on a view acts as it did there; anywhere else it ends the tool that is on."""
+        widget = event.widget
+        if self._edits_text(widget):
+            return
+        views = [vp._canvas for vp in list(self._views.values()) + list(self._mosaic.tiles)]
+        if widget in views or self._tool_box.mode != "crosshair":
+            self._on_tool_escape()
+
+    def _on_window_undo(self, event) -> None:
+        if self._edits_text(event.widget) or not self.winfo_viewable():
+            return
+        self._follow = None  # Undo does not move the crosshair
+        self._paint.undo()
+
+    @staticmethod
+    def _edits_text(widget) -> bool:
+        """A text field (or a drop-down's list): Esc and Ctrl+Z keep their meaning there."""
+        if isinstance(widget, str):
+            return True
+        kind = widget.winfo_class()
+        if kind == "TCombobox":
+            return str(widget.cget("state")) != "readonly"
+        return kind in ("Entry", "TEntry", "Spinbox", "TSpinbox", "Text")
 
     def _focus_canvas(self, plane: str) -> None:
         """Keys ([ ] Esc Ctrl+Z) go to the view the pointer is over while a paint tool is pressed."""
@@ -1136,8 +1239,6 @@ class ViewerRightPanel(ttk.Frame):
             tile.bind_canvas(f"<B{n}-Motion>", lambda e, t=tile, n=n: self._on_tile_move(t, e, n))
             tile.bind_canvas(f"<ButtonRelease-{n}>", lambda e, t=tile, n=n: self._on_tile_release(t, e, n))
         tile.bind_canvas("<Double-ButtonPress-1>", lambda e, t=tile: self._on_tile_double(t, e))
-        tile.bind_canvas("<Escape>", lambda _e: self._on_tool_escape())
-        tile.bind_canvas("<Control-z>", lambda _e: self._paint.undo())
         tile.bind_canvas("<bracketleft>", lambda _e: self._on_brush_key(-1))
         tile.bind_canvas("<bracketright>", lambda _e: self._on_brush_key(1))
         tile.bind_canvas("<Motion>", lambda e, t=tile: self._brush_cursor_on(t, e))
@@ -1152,6 +1253,13 @@ class ViewerRightPanel(ttk.Frame):
                 pass
 
     def _on_tile_press(self, tile: ViewportCanvas, event, button: int = 1) -> None:
+        if self._tool_box.mode == "selection":
+            if button == 1:
+                self._on_tile_roi_press(tile, event)
+                index = self._mosaic.slice_of(tile)
+                if index is not None:
+                    self._follow_press(tile, self._mosaic.plane, index, event, button)
+            return
         if self._tool_box.mode != "drawing" or self._stroke_button is not None:
             return
         index = self._mosaic.slice_of(tile)
@@ -1161,8 +1269,9 @@ class ViewerRightPanel(ttk.Frame):
         plane = self._mosaic.plane
         if self._paint.tool == "lasso" and self._paint.polygon_open and tile is not self._outline_tile:
             return  # an open polygon belongs to its tile
-        # a press first selects the tile's slice (as a tile click), then the paint entry point runs
-        self._on_mosaic_click(plane, index, rc[0], rc[1])
+        # a press first selects the tile's slice, then the paint entry point runs
+        self._select_tile_slice(plane, index)
+        self._follow_press(tile, plane, index, event, button)
         if self._paint.tool == "lasso":
             self._outline_tile = tile
         if self._paint.press(plane, rc[0], rc[1], erase=button != 1):
@@ -1174,11 +1283,19 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_tile_double(self, tile: ViewportCanvas, event) -> None:
         if self._tool_box.mode == "drawing" and self._paint.tool == "lasso" and self._paint.polygon_open:
+            index = self._mosaic.slice_of(tile)
+            if index is not None and tile is self._outline_tile:
+                self._follow_press(tile, self._mosaic.plane, index, event, 1)
             self._paint.close_lasso()
             return
         self._on_tile_press(tile, event, 1)
 
     def _on_tile_move(self, tile: ViewportCanvas, event, button: int = 1) -> None:
+        self._follow_move(tile, event, button)
+        if self._tool_box.mode == "selection":
+            if button == 1:
+                self._on_tile_roi_move(tile, event)
+            return
         if self._tool_box.mode != "drawing" or self._stroke_button != button or tile is not self._stroke_tile:
             return
         rc = tile.canvas_to_image(int(event.x), int(event.y))
@@ -1186,12 +1303,92 @@ class ViewerRightPanel(ttk.Frame):
             self._paint.move(self._mosaic.plane, rc[0], rc[1])
 
     def _on_tile_release(self, tile: ViewportCanvas, event, button: int = 1) -> None:
-        if self._tool_box.mode == "drawing" and self._stroke_button == button and tile is self._stroke_tile:
+        follow = self._follow_take(tile, event, button)
+        if self._tool_box.mode == "selection":
+            if button == 1:
+                self._on_tile_roi_release(tile, event)
+        elif self._tool_box.mode == "drawing" and self._stroke_button == button and tile is self._stroke_tile:
             self._stroke_button = None
             self._stroke_tile = None
             self._paint.release()
+        self._follow_move_crosshair(follow)
+
+    # ----- ROI tool on mosaic tiles -----
+
+    def _on_tile_roi_press(self, tile: ViewportCanvas, event) -> None:
+        index = self._mosaic.slice_of(tile)
+        rc = tile.canvas_to_image(int(event.x), int(event.y))
+        if index is None or rc is None:
+            return
+        plane = self._mosaic.plane
+        self._cancel_roi_drag()
+        # as with the paint tools: the press selects the tile's slice, so the ROI is set on it
+        self._select_tile_slice(plane, index)
+        if self._roi_drag.press(plane, rc[0], rc[1]):
+            self._roi_tile = (tile, index)
+            try:
+                tile._canvas.focus_set()  # Esc goes to this tile
+            except Exception:
+                pass
+
+    def _on_tile_roi_move(self, tile: ViewportCanvas, event) -> None:
+        if self._roi_tile is None or self._roi_tile[0] is not tile:
+            return
+        rc = tile.canvas_to_image(int(event.x), int(event.y))
+        if rc is None:
+            return
+        shown = self._roi_drag.move(self._mosaic.plane, rc[0], rc[1])
+        if shown is not None:
+            self._roi_previewed = True
+            _plane, shape, (r0, r1, c0, c1) = shown
+            tile.set_shape_overlay(shape, r0, r1, c0, c1)
+
+    def _on_tile_roi_release(self, tile: ViewportCanvas, event) -> None:
+        if self._roi_tile is None or self._roi_tile[0] is not tile or not self._roi_drag.dragging:
+            return
+        index, plane = self._roi_tile[1], self._mosaic.plane
+        rc = tile.canvas_to_image(int(event.x), int(event.y))
+        done = self._roi_drag.release(plane, rc[0], rc[1]) if rc is not None else None
+        self._cancel_roi_drag()  # the preview ends here; the controller draws the ROI
+        if done is None or self._mosaic.slice_of(tile) != index:
+            return
+        if self._mosaic_selected() != index:  # the wheel moved the selected slice during the drag
+            self._select_tile_slice(plane, index)
+        axis, shape, geometry = done
+        handler = getattr(self._callbacks, "on_viewer_roi_set", None)
+        if callable(handler):
+            handler(shape, geometry, axis)
+
+    def _draw_tile_rois(self) -> None:
+        """Each shown tile gets the outlines of the ROIs that lie on its plane and slice."""
+        shown = {tile: k for k, (_i, tile) in enumerate(self._mosaic.shown)}
+        for tile in self._mosaic.tiles:
+            outlines = []
+            k = shown.get(tile)
+            voxel = self._tile_voxels[k] if k is not None and k < len(self._tile_voxels) else None
+            for roi_id, shape, geometry, axis, color, _visible in self._rois_drawn:
+                span = self._roi_slices.get(roi_id)
+                if voxel is None or span is None or plane_axis(self._mosaic.plane) != axis:
+                    continue
+                if span[1] <= voxel[span[0]] <= span[2]:
+                    r0, r1, c0, c1 = roi_extent(self._mosaic.plane, shape, geometry)
+                    outlines.append((shape, r0, r1, c0, c1, color, roi_id))
+            tile.set_roi_outlines(outlines)
+
+    def set_roi_slices(self, slices: dict) -> None:
+        """``{ROI id: (axis, first, last)}``: the slices of the shown scan each ROI covers (for the tiles)."""
+        self._roi_slices = dict(slices or {})
+
+    def mosaic_order(self) -> dict:
+        """The Order per orientation, for the saved look."""
+        return dict(self._mosaic_controls.order)
+
+    def set_mosaic_order(self, order: dict) -> None:
+        self._mosaic_controls.set_order(order)
+        self._on_mosaic_change()
 
     def _on_tool_escape(self) -> None:
+        self._follow = None  # a drag dropped by Esc does not move the crosshair
         if self._tool_box.mode == "drawing":
             self._stroke_button = None
             self._stroke_tile = None
@@ -1209,6 +1406,7 @@ class ViewerRightPanel(ttk.Frame):
         rc = self._roi_rc(plane, event)
         if rc is None:
             return
+        self._roi_tile = None
         if self._roi_drag.press(plane, rc[0], rc[1]):
             try:
                 self._views[plane].focus_set()
@@ -1242,12 +1440,13 @@ class ViewerRightPanel(ttk.Frame):
         axis, shape, geometry = done
         handler = getattr(self._callbacks, "on_viewer_roi_set", None)
         if callable(handler):
-            handler(shape, geometry, axis)  # a drag never moves the crosshair; the mode stays Selection
+            handler(shape, geometry, axis)  # the mode stays Selection; the release moves the crosshair after this
 
     def _cancel_roi_drag(self) -> None:
         self._roi_drag.cancel()
+        self._roi_tile = None
         self._roi_previewed = False
-        for vp in self._views.values():
+        for vp in list(self._views.values()) + list(self._mosaic.tiles):
             vp.clear_shape_overlay()
 
     def _on_roi_escape(self) -> None:
@@ -1261,6 +1460,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_layout_change(self, resize: bool = True) -> None:
         """Show only the sliders the layout keeps (single: the picked view's) and refit the views."""
+        self._follow = None  # a drag dropped by another layout does not move the crosshair
         shown = visible_axes(self._layout.layout, self._layout.single)
         in_mosaic = self._layout.layout == "mosaic"
         if in_mosaic:
@@ -1268,6 +1468,8 @@ class ViewerRightPanel(ttk.Frame):
             self._mosaic_controls.grid()
         else:
             self._mosaic_controls.grid_remove()
+            if self._roi_tile is not None:
+                self._cancel_roi_drag()  # leaving the mosaic drops a drag on a tile
         single = self._layout.layout == "single"
         if single:
             self._picker.grid()
@@ -1279,6 +1481,7 @@ class ViewerRightPanel(ttk.Frame):
             btn.configure(background="#3478f6" if on else self._normal_bg,
                           foreground="#ffffff" if on else self._normal_fg)
         self._place_axis_boxes()  # after the picker: its width counts
+        self._place_mosaic_controls()
         if resize:
             self._on_resize()  # first: what is drawn below waits for the new sizes
         if in_mosaic:
@@ -1301,6 +1504,17 @@ class ViewerRightPanel(ttk.Frame):
         toggles = self._layout.toggles
         taken = 0 if toggles is None else int(toggles.winfo_reqwidth()) + 12  # its padx
         return 3 * need > width - taken - 4  # 4: the frame's border
+
+    def _place_mosaic_controls(self) -> None:
+        """The mosaic row takes as many lines as the bar beside the layout icons needs."""
+        if self._layout.layout != "mosaic":
+            return
+        width = int(self._axis_boxes["x"].master.winfo_width())
+        if width > 1:
+            toggles = self._layout.toggles
+            taken = 0 if toggles is None else int(toggles.winfo_reqwidth()) + 12  # its padx
+            width = max(width - taken - 8, 2)  # 8: own padx and the frame's border
+        self._mosaic_controls.arrange(width)
 
     def _place_axis_boxes(self) -> None:
         """Grid the slice sliders the layout shows.
@@ -1355,6 +1569,9 @@ class ViewerRightPanel(ttk.Frame):
             return 1
 
     def _on_mosaic_change(self) -> None:
+        self._follow = None
+        if self._roi_tile is not None:
+            self._cancel_roi_drag()  # the tiles change: a drag on one is dropped
         self._refresh_mosaic()
 
     def _refresh_mosaic(self) -> None:
@@ -1363,11 +1580,14 @@ class ViewerRightPanel(ttk.Frame):
             return
         controls = self._mosaic_controls
         controls.set_extent(self._mosaic_extent())
-        start, step, columns = controls.settings()
+        directions = getattr(self._callbacks, "viewer_axis_directions", None)
+        labels = directions() if callable(directions) else None
+        controls.set_directions(None if labels is None else labels["xyz".index(self._mosaic_axis())])
+        columns = controls.settings()[2]
         handler = getattr(self._callbacks, "viewer_mosaic_tiles", None)
         if not callable(handler):
             return
-        indices = tile_indices(controls.n, start, step)
+        indices = controls.indices()
         try:
             tiles = handler(self._mosaic_axis(), indices)
         except Exception:
@@ -1381,6 +1601,8 @@ class ViewerRightPanel(ttk.Frame):
             show_crosshair=bool(last.get("show_crosshair", False)), zoom_scale=last.get("zoom_scale"),
             selected_index=self._mosaic_selected(),
         )
+        self._tile_voxels = [t.get("voxel") for t in tiles]
+        self._draw_tile_rois()
 
     def _mosaic_selected(self) -> Optional[int]:
         """Crosshair slice index on the mosaic axis (None when unknown)."""
@@ -1426,18 +1648,18 @@ class ViewerRightPanel(ttk.Frame):
     def set_rois(self, rois) -> None:
         """Draw the controller's ROIs as outlines with their id.
 
-        ``rois`` is a list of ``(id, shape, geometry, axis, colour, visible)``; an outline is drawn on
+        ``rois`` is a list of ``(id, shape, geometry, axis, color, visible)``; an outline is drawn on
         the plane of its axis only while ``visible`` (the ROI's slice is the shown one).
         """
-        from brkraw_viewer.core.roi import roi_extent
-
+        self._rois_drawn = list(rois or ())
         for plane, vp in self._views.items():
             outlines = []
-            for roi_id, shape, geometry, axis, colour, visible in rois or ():
+            for roi_id, shape, geometry, axis, color, visible in rois or ():
                 if visible and plane_axis(plane) == axis:
                     r0, r1, c0, c1 = roi_extent(plane, shape, geometry)
-                    outlines.append((shape, r0, r1, c0, c1, colour, roi_id))
+                    outlines.append((shape, r0, r1, c0, c1, color, roi_id))
             vp.set_roi_outlines(outlines)
+        self._draw_tile_rois()
 
     def _on_view_click(self, plane: str, row: int, col: int) -> None:
         self._last_click_plane = plane
@@ -1697,7 +1919,6 @@ class ViewerRightPanel(ttk.Frame):
             vp.set_white_background(white)
         self._mosaic.set_white_background(white)
         self.pane3d.set_white_background(white)
-        self.colour_bar.set_background(name)
 
     def set_crosshair_style(self, style: Optional[dict]) -> None:
         for vp in (self._xz, self._xy, self._zy):
@@ -1954,6 +2175,7 @@ class ViewerRightPanel(ttk.Frame):
     def _lay_out(self) -> None:
         """Refit, first part: what takes height from the views."""
         self._place_axis_boxes()
+        self._place_mosaic_controls()
         self._place_load_box()
         self.update_idletasks()
         self._bar_room.configure(height=self._bottom_bar.winfo_reqheight())

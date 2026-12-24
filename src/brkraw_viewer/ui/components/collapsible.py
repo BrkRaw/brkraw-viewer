@@ -26,6 +26,7 @@ class CollapsibleSection(ttk.LabelFrame):
     ) -> None:
         super().__init__(parent, text="", padding=(2, 0) if dense else 2)  # a bordered card: header and body inside
         self._title = str(title)
+        self._summary = ""
         self._expanded = bool(expanded)
         self._on_toggle = on_toggle
         self.columnconfigure(0, weight=1)
@@ -44,6 +45,11 @@ class CollapsibleSection(ttk.LabelFrame):
     def expanded(self) -> bool:
         return self._expanded
 
+    def set_summary(self, text: str) -> None:
+        """The present setting in short; the header shows it behind the title while the section is folded."""
+        self._summary = str(text)
+        self._apply()
+
     def toggle(self) -> None:
         self.set_expanded(not self._expanded)
 
@@ -58,7 +64,8 @@ class CollapsibleSection(ttk.LabelFrame):
 
     def _apply(self) -> None:
         glyph = self.OPEN_GLYPH if self._expanded else self.CLOSED_GLYPH
-        self.header.configure(text=f"{glyph} {self._title}")
+        shown = self._title if self._expanded or not self._summary else f"{self._title}: {self._summary}"
+        self.header.configure(text=f"{glyph} {shown}")
         if self._expanded:
             self.body.grid()
         else:

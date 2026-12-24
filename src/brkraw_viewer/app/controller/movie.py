@@ -65,14 +65,14 @@ class MovieMixin:
             return None
         show = bool(self.state.viewer.show_crosshair)
         cross = (got.get("crosshair") or {}).get(plane) if show else None
-        colour = self.drawn_crosshair_style().get("color")
-        return mv.plane_rgb(views[plane], got.get("window"), (got.get("layers") or {}).get(plane), cross, colour)
+        color = self.drawn_crosshair_style().get("color")
+        return mv.plane_rgb(views[plane], got.get("window"), (got.get("layers") or {}).get(plane), cross, color)
 
     def viewer_movie_tile(self, info: dict, *, crosshair: bool = False) -> np.ndarray:
         """One mosaic tile (a dict of ``viewer_mosaic_tiles``) as ``(h, w, 3)`` uint8."""
-        colour = self.drawn_crosshair_style().get("color")
+        color = self.drawn_crosshair_style().get("color")
         return mv.plane_rgb(info["base"], info.get("window"), info.get("layers"),
-                            info.get("crosshair") if crosshair else None, colour)
+                            info.get("crosshair") if crosshair else None, color)
 
     def _movie_capture(self) -> dict:
         self._mosaic_capture = {}

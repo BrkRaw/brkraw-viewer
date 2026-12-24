@@ -30,6 +30,11 @@ on:
         description: "Release tag to attach the installer to (empty: artifact only)"
         required: false
         type: string
+      test_arm64:
+        description: "Also run the arm64 install test (needs an Apple Silicon runner; never holds back a dmg)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -41,8 +46,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Cross-built on the Intel runner: Apple Silicon runners were not assigned in time.
           - arch: arm64
-            os: latest
+            os: 15-intel
             target: aarch64-apple-darwin
           - arch: x86_64
             os: 15-intel
@@ -184,7 +190,7 @@ jobs:
           from pathlib import Path
           wheels = sorted(p.name for p in Path("tools/macos-installer/wheels").glob("brkraw_viewer_accel-*.whl"))
           assert len(wheels) == 1, "expected one accelerator wheel, found %s" % wheels
-          # A push builds both from the branch, where the versions meet only at release preparation.
+          # The engine and the viewer of a branch carry one version; a push builds both from the branch.
           if os.environ["EVENT"] != "push":
               want = "brkraw_viewer_accel-%s-" % os.environ["VIEWER"]
               assert wheels[0].startswith(want), "%s does not match viewer %s" % (wheels[0], os.environ["VIEWER"])
@@ -195,6 +201,41 @@ jobs:
           pre=false
           if [ "${{ inputs.prerelease }}" = "true" ] || echo "$v" | grep -Eq '(a|b|rc|dev)[0-9]*$'; then pre=true; fi
           bash build.sh "${{ steps.ver.outputs.app }}" "$v" "$pre" "${{ matrix.arch }}"
+      # The arm64 dmg is attached on these checks alone, so any failure fails the leg.
+      - name: Check the app inside the dmg
+        working-directory: tools/macos-installer
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$(ls Output/BrkRaw-*-macos-$ARCH.dmg | wc -l | tr -d ' ')" = 1 ] || fail "expected one $ARCH dmg"
+          dmg="$(ls Output/BrkRaw-*-macos-$ARCH.dmg)"
+          mp="$RUNNER_TEMP/brkraw-dmg-check"
+          mkdir -p "$mp"
+          hdiutil attach "$dmg" -mountpoint "$mp" -nobrowse -readonly -quiet || fail "hdiutil attach failed"
+          mounted=1
+          trap 'if [ "$mounted" = 1 ]; then hdiutil detach "$mp" -force -quiet || true; fi' EXIT
+          app="$mp/BrkRaw.app"
+          res="$app/Contents/Resources"
+          codesign --verify --deep --strict "$app" || fail "codesign --verify failed"
+          id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+          [ "$id" = "org.brkraw.viewer" ] || fail "unexpected CFBundleIdentifier: $id"
+          for name in brkraw brkraw_viewer brkraw_viewer_accel; do
+            n="$(find "$res/wheels" -name "$name-*.whl" | wc -l | tr -d ' ')"
+            [ "$n" = 1 ] || fail "expected one $name wheel, found $n"
+          done
+          dir="$(mktemp -d)"
+          unzip -q "$res"/wheels/brkraw_viewer_accel-*.whl -d "$dir"
+          lib="$(find "$dir" -name '*.so')"
+          [ -n "$lib" ] || fail "no compiled library in the accelerator wheel"
+          for f in "$res/uv" "$lib"; do
+            got="$(lipo -archs "$f")"
+            echo "$f: $got"
+            [ "$got" = "$ARCH" ] || fail "$f is '$got', expected $ARCH"
+          done
+          hdiutil detach "$mp" -quiet || { sleep 10; hdiutil detach "$mp" -force -quiet; } || fail "hdiutil detach failed"
+          mounted=0
       - uses: actions/upload-artifact@v4
         with:
           name: BrkRaw-macOS-${{ matrix.arch }}
@@ -203,18 +244,16 @@ jobs:
 
   smoke:
     needs: build
-    # Each arch is checked on its own; a leg without a dmg fails at the download.
+    # The x86_64 dmg is attached only after this test; without a dmg it fails at the download.
     if: ${{ !cancelled() && github.repository == 'BrkRaw/brkraw-viewer' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: arm64
-            runner: macos-latest
           - arch: x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
-    steps:
+    steps: &smoke_steps
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
@@ -255,28 +294,90 @@ jobs:
           [ "$id" = "org.brkraw.viewer" ] || fail "unexpected CFBundleIdentifier: $id"
           bash "$APP/Contents/Resources/uninstall.sh"
           [ ! -e "$SUPPORT" ] || fail "$SUPPORT still exists after uninstall.sh"
-      # Only a dmg that passed the checks above is attached to the release.
+      # Marks a dmg that passed the checks above.
       - uses: actions/upload-artifact@v4
         with:
           name: BrkRaw-checked-${{ matrix.arch }}
           path: dist/BrkRaw-*-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 
+  # Optional, manual runs only. The release job does not wait for it.
+  smoke-arm64:
+    name: install test arm64
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.test_arm64 && github.repository == 'BrkRaw/brkraw-viewer' }}
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    steps: *smoke_steps
+
   release:
     needs: [build, smoke]
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.attach_tag != '' && github.repository == 'BrkRaw/brkraw-viewer' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
+      # arm64: the build and its checks decide. x86_64: the install test decides.
+      # A pattern that matches nothing is not an error, so one arch never holds up the other.
       - uses: actions/download-artifact@v4
         with:
-          pattern: BrkRaw-checked-*
+          pattern: BrkRaw-macOS-arm64
           path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: BrkRaw-checked-x86_64
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: BrkRaw-macOS-x86_64
+          path: built
           merge-multiple: true
       - name: Attach installer to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.attach_tag }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          TEST_ARM64: ${{ inputs.test_arm64 }}
         run: |
           shopt -s nullglob
-          files=(dist/BrkRaw-*-macos-*.dmg)
-          [ "${#files[@]}" -gt 0 ] || { echo "::error::no dmg artifacts to attach"; exit 1; }
-          gh release upload "${{ inputs.attach_tag }}" "${files[@]}" --clobber --repo "${{ github.repository }}"
+          # The arm64 test is not awaited: report what it has concluded by now.
+          arm64_test="not run"
+          if [ "$TEST_ARM64" = "true" ]; then
+            c="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name | startswith("install test arm64")) | .conclusion')" || c=""
+            case "$c" in
+              success) arm64_test="passed" ;;
+              failure) arm64_test="failed" ;;
+              *) arm64_test="not run (requested, no result yet; see the arm64 install test job)" ;;
+            esac
+          fi
+          x86_built=(built/BrkRaw-*-macos-x86_64.dmg)
+          x86_checked=(dist/BrkRaw-*-macos-x86_64.dmg)
+          if [ "${#x86_checked[@]}" -gt 0 ]; then x86_test="passed"
+          elif [ "${#x86_built[@]}" -gt 0 ]; then x86_test="failed"
+          else x86_test="not run"; fi
+          rc=0
+          total=0
+          echo "| dmg | attached | install test |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          for arch in arm64 x86_64; do
+            files=(dist/BrkRaw-*-macos-$arch.dmg)
+            attached="no"
+            if [ "${#files[@]}" -gt 0 ]; then
+              total=$((total + 1))
+              if gh release upload "$TAG" "${files[@]}" --clobber --repo "$REPO"; then attached="yes"
+              else echo "::error::upload of the $arch dmg failed"; rc=1; fi
+            fi
+            if [ "$arch" = arm64 ]; then result="$arm64_test"; else result="$x86_test"; fi
+            echo "| $arch | $attached | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          [ "$total" -gt 0 ] || { echo "::error::no dmg artifacts to attach"; rc=1; }
+          exit "$rc"

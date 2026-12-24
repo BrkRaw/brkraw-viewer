@@ -35,8 +35,10 @@ written to `Program Files`.
 Your own Python installations are not touched. The installer needs an internet connection: during the
 install, `uv` downloads Python 3.12 and the packages, which can take a few minutes.
 
-The installer includes the Rust engine for the 3D view. With `pip`, the same is
-`pip install "brkraw-viewer[accel]"`.
+The installer includes the Rust engine for the 3D view. With `pip`, the engine comes with
+`pip install brkraw-viewer` on CPython 3.10 or newer on Windows (64-bit Intel/AMD), macOS and Linux (x86_64,
+aarch64); no extra option is needed. Elsewhere, and with `BRKRAW_VIEWER_3D=numpy`, the 3D view is drawn with
+numpy: the same picture, but slower.
 
 ## Desktop icon and Start menu
 

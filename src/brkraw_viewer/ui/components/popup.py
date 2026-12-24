@@ -25,7 +25,7 @@ def popup_position(
     """Top-left of a pop-up of ``size`` (no Tk).
 
     With an ``anchor_box`` (x, y, w, h): right edges aligned, below the anchor, above it when there is no
-    room below. Without one: centred over ``main_box``. Always clamped inside ``screen`` (x, y, w, h).
+    room below. Without one: centered over ``main_box``. Always clamped inside ``screen`` (x, y, w, h).
     """
     w, h = size
     ox, oy, sw, sh = screen
@@ -44,9 +44,9 @@ def popup_position(
 
 
 def place_popup(dlg: tk.Toplevel, main: tk.Misc, anchor: Optional[tk.Misc] = None) -> None:
-    """Place ``dlg`` near ``anchor`` (or centred over ``main``) and make it transient to ``main``.
+    """Place ``dlg`` near ``anchor`` (or centered over ``main``) and make it transient to ``main``.
 
-    The pop-up is measured while withdrawn and shown again afterwards when it was visible.
+    The pop-up is measured while withdrawn and shown again afterward when it was visible.
     """
     top = main.winfo_toplevel()
     try:

@@ -7,7 +7,7 @@ Runs only with a display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.m
 - the Drawing mode is available only while the selected layer is an editable label layer;
 - press / motion / release changes the layer data and the rendered plane; Ctrl+Z reverts;
 - Esc cancels a stroke in progress; the right button erases (writes 0);
-- Selection and Drawing are mutually exclusive, and a paint click does not move the crosshair;
+- Selection and Drawing are mutually exclusive, and the release of a stroke moves the crosshair;
 - New label layer (in the Layers box) adds and selects a layer;
 - Save writes a .nii.gz (file dialog patched); removing a dirty layer asks (dialog patched);
 - the Tk root is destroyed in teardown.
@@ -30,6 +30,7 @@ from brkraw_viewer.app.services import memory_limit, viewer_config
 from brkraw_viewer.app.workers import convert_worker
 from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequest
 from brkraw_viewer.ui.main import MainWindow
+from tk_close import close_root as _destroy_root
 
 GB = 1024 * 1024 * 1024
 N = 3
@@ -98,7 +99,7 @@ class Gui:
         if mode == "off":
             self.box.all_tool_buttons["crosshair"].invoke()  # any non-paint tool turns painting off
         else:
-            self.box.all_tool_buttons["brush"].invoke()
+            self.box.set_tool("brush")  # a press on the pressed button would end the tool
             self.btn = 1 if mode == "paint" else 3  # the right button erases
         self.root.update()
 
@@ -150,25 +151,6 @@ class Gui:
         ctrl = self.ctrl
         planes = ctrl._layer_planes(ctrl._display_grid(), self.idx(), ctrl.state.viewer.frame_index)
         return planes["xy"][layer_pos][1]
-
-
-def _destroy_root(root):
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 def _setup_window(monkeypatch, tmp_path):
@@ -282,7 +264,7 @@ def test_stroke_changes_data_and_plane_and_ctrl_z_reverts(gui):
     assert not data.any() and not gui.plane_alpha().any()
 
     gui.stroke((5, 4), (12, 14))  # rows = y, cols = x of the axial view
-    assert gui.idx() == crosshair  # the click did not move the crosshair
+    assert gui.idx() == (14, 12, crosshair[2])  # the release moved the crosshair inside the slice
     assert data[4, 5, z] == 1 and data[14, 12, z] == 1  # both ends, data[x, y, z]
     painted = int((data != 0).sum())
     assert painted >= 11  # a gap-free line of brush size 1

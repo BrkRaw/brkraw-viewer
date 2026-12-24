@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -177,6 +178,7 @@ def test_the_start_line(tmp_path, tk_roots, caplog):
 
 def test_a_failed_test_prints_the_debug_lines_and_a_passed_one_does_not(tmp_path):
     shutil.copy(Path(__file__).with_name("conftest.py"), tmp_path / "conftest.py")
+    shutil.copy(Path(__file__).with_name("tk_close.py"), tmp_path / "tk_close.py")
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     (tmp_path / "test_two.py").write_text(
         "import logging\n"
@@ -189,6 +191,7 @@ def test_a_failed_test_prints_the_debug_lines_and_a_passed_one_does_not(tmp_path
     out = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", str(tmp_path)],
         cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        env={k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
     ).stdout
     assert "1 failed, 1 passed" in out, out
     assert "D brkraw.viewer.event: line-of-the-failed-test" in out, out

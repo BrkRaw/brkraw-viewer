@@ -1,4 +1,4 @@
-"""Colormap card, signed maps and colour bar (b4 spec E); headless, fake view."""
+"""Colormap card, signed maps and color bar (b4 spec E); headless, fake view."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -43,7 +43,7 @@ def test_three_bands_have_exact_rgba():
 def test_negative_off_makes_negative_values_transparent_and_keeps_the_single_map():
     out = _rgba(VALUES, vmin=2.0, vmax=10.0)
     assert not out[[0, 1, 2, 7], 3].any() and out[[3, 4, 5, 6], 3].all()
-    np.testing.assert_array_equal(out[4], _expect(POS, 0))  # below Low: the first colour, as before
+    np.testing.assert_array_equal(out[4], _expect(POS, 0))  # below Low: the first color, as before
     signed = _rgba(VALUES, vmin=-10.0, vmax=10.0)  # a single map over a signed window keeps negative values
     assert signed[:7, 3].all()
 
@@ -60,11 +60,11 @@ def test_ranges_in_use():
     assert effective_ranges((2.0, 9.0), True, (1.0, 5.0)) == ((2.0, 9.0), (1.0, 5.0))
 
 
-def test_colour_bar_values():
+def test_color_bar_values():
     spec = {"cmap": "reds-w", "window": (2.0, 10.0), "negative": True, "neg_cmap": "blues-w", "neg_window": (4.0, 8.0)}
     assert colorbar.bar_axis(spec) == (-10.0, 10.0)
     assert colorbar.bar_ticks(spec) == [-8.0, -4.0, 0.0, 2.0, 10.0]
-    rgb, shown = colorbar.bar_colours(spec, 21)  # one sample per unit
+    rgb, shown = colorbar.bar_colors(spec, 21)  # one sample per unit
     assert shown[:7].all() and not shown[7:12].any() and shown[12:].all()
     np.testing.assert_array_equal(rgb[0], NEG[255])
     np.testing.assert_array_equal(rgb[20], POS[255])
@@ -94,8 +94,8 @@ def _sides_volume():
     return vol
 
 
-def _colour(layer):
-    """Mean colour of the solid pixels of one 3D layer drawn alone."""
+def _color(layer):
+    """Mean color of the solid pixels of one 3D layer drawn alone."""
     rgba = r3d.NumpyRenderer().render(r3d.Scene([layer]), r3d.default_camera(), (64, 64))
     solid = rgba[..., 3] > 200
     assert solid.any()
@@ -107,7 +107,7 @@ def test_3d_signed_map_draws_both_sides_in_every_mode(mode):
     out = View3DMixin._3d_signed_layers(_sides_volume(), mode, (2.0, 10.0), {"neg_window": None, "neg_cmap": "blues-w"},
                                         cmap="reds-w", opacity=1.0, tf=None, name="m")
     assert [layer.mode for layer in out] == [mode, mode]
-    red, blue = _colour(out[0]), _colour(out[1])
+    red, blue = _color(out[0]), _color(out[1])
     assert red[0] > red[2] + 10 and blue[2] > blue[0] + 10
 
 
@@ -157,7 +157,7 @@ def test_switch_copy_range_and_off(ctrl):
     assert ctrl._layers.get(lid).negative is False
 
 
-def test_colour_bar_follows_the_switch_and_the_row(ctrl):
+def test_color_bar_follows_the_switch_and_the_row(ctrl):
     lid, _ = _signed_layer(ctrl)
     ctrl.set_display_style(lid, window=(2.0, 10.0))
     assert ctrl.viewer_colorbar_data(lid) is None
@@ -224,7 +224,7 @@ def test_a_plain_gray_base_keeps_its_raw_planes():
     assert c._styled_base_views(with_nan, (-10.0, 10.0), False) is with_nan
 
 
-def test_a_single_coloured_base_map_keeps_negative_values():
+def test_a_single_colored_base_map_keeps_negative_values():
     c = ViewerController()
     c.state.viewer.style.update(cmap="jet")
     jet = colormaps.lut("jet")
@@ -232,7 +232,7 @@ def test_a_single_coloured_base_map_keeps_negative_values():
     assert pixels == [jet[0].tolist(), jet[0].tolist(), jet[0].tolist(), jet[127].tolist(), jet[0].tolist()]
 
 
-def test_colour_bar_gap_takes_the_background_colour():
+def test_color_bar_gap_takes_the_background_color():
     spec = {"cmap": "reds-w", "window": (2.0, 10.0), "negative": True, "neg_cmap": "blues-w", "neg_window": (4.0, 8.0)}
     for gap in ((255, 255, 255), (17, 17, 17)):
         strip = colorbar.bar_image(spec, 21, 2, gap=gap)
@@ -245,7 +245,7 @@ def _signed_fields_of(look, key):
     return got["negative"], got["neg_cmap"], got["neg_window"]
 
 
-def test_session_and_preset_keep_the_negative_row_and_the_colour_bar(monkeypatch, tmp_path):
+def test_session_and_preset_keep_the_negative_row_and_the_color_bar(monkeypatch, tmp_path):
     monkeypatch.setenv("BRKRAW_CONFIG_HOME", str(tmp_path / "conf"))
     monkeypatch.setattr(viewer_module, "save_viewer_config", lambda *a, **k: None)
     first = ViewerController()

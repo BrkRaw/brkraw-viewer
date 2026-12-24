@@ -43,7 +43,7 @@ def _entries():
     for value, mean, sd, tsnr in ((1, 187548.2, 867.6731, 216.153), (2, 158728.4, 897.6984, 176.812),
                                   (3, 145123.9, 631.8461, 229.684)):
         out.append({
-            "value": value, "colour": "#ff0000", "n_voxels": 2592, "mean": [mean + i for i in range(FRAMES)],
+            "value": value, "color": "#ff0000", "n_voxels": 2592, "mean": [mean + i for i in range(FRAMES)],
             "sd": [sd] * FRAMES, "sem": [5.0] * FRAMES,
             "stats": {"mean": mean, "sd": sd, "tsnr": tsnr},
         })

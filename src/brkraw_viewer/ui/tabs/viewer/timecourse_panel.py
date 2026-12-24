@@ -2,12 +2,12 @@
 
 One shared plot area (the plot over the whole body height, and to its right one column with the statistics
 table, the Y axis control and Export CSV) under a real tab strip (a ttk.Notebook, styled like the tabs of the main window): "Voxel" (the crosshair voxel timecourse),
-a "Labels" tab while there is a label layer, one tab per ROI (colour swatch, label and a close mark inside the tab) and a last "+" tab that adds the next ROI. A
+a "Labels" tab while there is a label layer, one tab per ROI (color swatch, label and a close mark inside the tab) and a last "+" tab that adds the next ROI. A
 slim handle over the whole width at the top edge folds and unfolds the panel (like the right side panel's handle).
 
 Each tab owns a *page*: an object with the plot-like API the controller already uses for the old ROI plot
 windows (``set_message``, ``set_lines``, ``set_vline``, ``set_stats``, ``set_panel``, ``set_title``,
-``colour``). A page remembers its last drawing; only the selected page draws on the shared plot, and
+``color``). A page remembers its last drawing; only the selected page draws on the shared plot, and
 selecting a tab replays the page's last drawing. The panel never talks to the data: the controller
 registers pages and reacts to ``on_select`` / ``on_delete`` / ``on_add`` / ``on_click`` / ``on_export`` /
 ``on_capture``.
@@ -26,7 +26,7 @@ from brkraw_viewer.ui.components.yrange import YRangeColumn
 
 VOXEL = "voxel"
 LABELS = "labels"  # the label plot tab: its own widgets instead of the shared plot
-VOXEL_COLOUR = "#3b6ea5"
+VOXEL_COLOR = "#3b6ea5"
 STATS_WRAP = 190  # px; wrap of a free text line in the statistics column
 MORE_WIDTH = 5  # characters of the "hidden tabs" button
 MORE_GAP = 2  # pixels between that button and the statistics column under it
@@ -116,14 +116,14 @@ class TimecoursePage:
         key: str,
         *,
         label: str,
-        colour: str,
+        color: str,
         on_export: Optional[Callable[[], None]] = None,
         on_capture: Optional[Callable[[PlotCanvas], None]] = None,
     ) -> None:
         self.panel = panel
         self.key = key
         self.label = label
-        self._colour = colour
+        self._color = color
         self.on_export = on_export
         self.on_capture = on_capture
         self.title = label
@@ -132,16 +132,16 @@ class TimecoursePage:
         self._panel_text = ""
         self._alive = True
 
-    # ----- colour -----
+    # ----- color -----
 
     @property
-    def colour(self) -> str:
-        return self._colour
+    def color(self) -> str:
+        return self._color
 
-    @colour.setter
-    def colour(self, value: str) -> None:
-        self._colour = str(value)
-        self.panel._recolour(self)
+    @color.setter
+    def color(self, value: str) -> None:
+        self._color = str(value)
+        self.panel._recolor(self)
 
     # ----- plot-like API used by the controller -----
 
@@ -159,7 +159,7 @@ class TimecoursePage:
             self.panel._render(self)
 
     def set_lines(self, x, ys, meta=None, y_fmt=None, band=None, xlim=None, lost=None) -> None:
-        """Mean line; ``band`` = (low, high) series drawn as a translucent band in the page colour."""
+        """Mean line; ``band`` = (low, high) series drawn as a translucent band in the page color."""
         self._draw = ("lines", (x, ys, meta, y_fmt, band, xlim, lost), {})
         if self._shown():
             self.panel._render(self)
@@ -341,7 +341,7 @@ class TimecoursePanel(ttk.Frame):
         self._more_choice = tk.StringVar(master=self, value=VOXEL)
         self._hidden = 0
 
-        self.voxel = self._make_page(VOXEL, label="Voxel", colour=VOXEL_COLOUR)
+        self.voxel = self._make_page(VOXEL, label="Voxel", color=VOXEL_COLOR)
         self.tabs.add(self._plus_frame, text="+")
         self._place_body(self._tabs[VOXEL]["frame"])
         self._sync_fold()
@@ -390,15 +390,15 @@ class TimecoursePanel(ttk.Frame):
             return page.label
         return f"{page.label}  {CLOSE_MARK_HOT if hot else CLOSE_MARK}"
 
-    def _make_page(self, key: str, *, label: str, colour: str, on_export=None, on_capture=None) -> TimecoursePage:
-        page = TimecoursePage(self, key, label=label, colour=colour, on_export=on_export, on_capture=on_capture)
+    def _make_page(self, key: str, *, label: str, color: str, on_export=None, on_capture=None) -> TimecoursePage:
+        page = TimecoursePage(self, key, label=label, color=color, on_export=on_export, on_capture=on_capture)
         self.pages[key] = page
         frame = ttk.Frame(self.tabs, width=1, height=1)
         entry: dict[str, Any] = {"frame": frame}
         self._tabs[key] = entry
         kw: dict[str, Any] = {"text": self._tab_text(key)}
         if key not in (VOXEL, LABELS):
-            kw.update(image=self._swatch(colour), compound="left")
+            kw.update(image=self._swatch(color), compound="left")
         if key == VOXEL or not self.tabs.tabs():
             self.tabs.add(frame, **kw)
         elif key == LABELS:
@@ -407,12 +407,12 @@ class TimecoursePanel(ttk.Frame):
             self.tabs.insert(str(self._plus_frame), frame, **kw)
         return page
 
-    def _swatch(self, colour: str) -> tk.PhotoImage:
-        img = self._swatches.get(colour)
+    def _swatch(self, color: str) -> tk.PhotoImage:
+        img = self._swatches.get(color)
         if img is None:
             img = tk.PhotoImage(master=self, width=12, height=10)
-            img.put(colour, to=(0, 0, 12, 10))
-            self._swatches[colour] = img
+            img.put(color, to=(0, 0, 12, 10))
+            self._swatches[color] = img
         return img
 
     def _place_body(self, frame: tk.Misc) -> None:
@@ -584,7 +584,7 @@ class TimecoursePanel(ttk.Frame):
         return self._hidden
 
     def _rebuild_more(self) -> None:
-        """The menu of every tab (Voxel and the ROIs in order, with their colour); the present one is marked."""
+        """The menu of every tab (Voxel and the ROIs in order, with their color); the present one is marked."""
         menu = self.more_menu
         menu.delete(0, "end")
         self._more_choice.set(self.current)
@@ -597,7 +597,7 @@ class TimecoursePanel(ttk.Frame):
             page = self.pages[key]
             kw: dict[str, Any] = {}
             if key not in (VOXEL, LABELS):
-                kw.update(image=self._swatch(page.colour), compound="left")
+                kw.update(image=self._swatch(page.color), compound="left")
             if n and n % per_column == 0:
                 kw["columnbreak"] = 1
             menu.add_radiobutton(
@@ -612,10 +612,10 @@ class TimecoursePanel(ttk.Frame):
         finally:
             self.more_menu.grab_release()
 
-    def _recolour(self, page: TimecoursePage) -> None:
+    def _recolor(self, page: TimecoursePage) -> None:
         entry = self._tabs.get(page.key)
         if entry is not None and page.key not in (VOXEL, LABELS):
-            self.tabs.tab(entry["frame"], image=self._swatch(page.colour))
+            self.tabs.tab(entry["frame"], image=self._swatch(page.color))
         if page.key == self.current:
             self._render(page)
 
@@ -624,7 +624,7 @@ class TimecoursePanel(ttk.Frame):
         key: str,
         *,
         label: str,
-        colour: str,
+        color: str,
         on_export: Optional[Callable[[], None]] = None,
         on_capture: Optional[Callable[[PlotCanvas], None]] = None,
     ) -> TimecoursePage:
@@ -632,7 +632,7 @@ class TimecoursePanel(ttk.Frame):
         if key in self.pages:
             return self.pages[key]
         first = not self.roi_keys()
-        page = self._make_page(key, label=label, colour=colour, on_export=on_export, on_capture=on_capture)
+        page = self._make_page(key, label=label, color=color, on_export=on_export, on_capture=on_capture)
         if first:
             self.unfold()  # the first ROI unfolds the panel; a panel the user folded stays folded
         self._fit_later()
@@ -641,7 +641,7 @@ class TimecoursePanel(ttk.Frame):
     def add_labels(self, make_view: Callable[[tk.Misc, Callable[[], bool]], tk.Widget]) -> tk.Widget:
         """The "Labels" tab; ``make_view(parent, is_shown)`` builds its content once. Returns the content."""
         if LABELS not in self.pages:
-            self._make_page(LABELS, label="Labels", colour=VOXEL_COLOUR)
+            self._make_page(LABELS, label="Labels", color=VOXEL_COLOR)
             entry = self._tabs[LABELS]
             view = make_view(entry["frame"], lambda: not self.folded and self.current == LABELS)
             view.place(x=0, y=0, relwidth=1, relheight=1)
@@ -740,8 +740,8 @@ class TimecoursePanel(ttk.Frame):
                 x_label=str(getattr(meta, "x_label", "")),
                 y_label=str(getattr(meta, "y_label", "")),
             )
-        styles = [LineStyle(color=page.colour, width=2)]
-        bands = None if band is None else [(band[0], band[1], page.colour)]
+        styles = [LineStyle(color=page.color, width=2)]
+        bands = None if band is None else [(band[0], band[1], page.color)]
         self.plot.set_lines(
             x=x, ys=ys, styles=styles, meta=meta, y_fmt=y_fmt, bands=bands, ylim=self.yrange.ylim, xlim=xlim, lost=lost
         )

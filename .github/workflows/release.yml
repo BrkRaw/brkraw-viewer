@@ -145,24 +145,5 @@ jobs:
         run: |
           target="${{ steps.prerelease.outputs.value == 'true' && 'testpypi' || 'pypi' }}"
           tag="${{ steps.tag.outputs.value }}"
-          gh workflow run publish.yml --ref "$tag" -f target="$target" -f tag="$tag"
-
-      - name: Trigger Windows installer workflow
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${{ steps.tag.outputs.value }}"
-          gh workflow run windows-installer.yml --ref "$tag" \
-            -f viewer_version="$tag" \
-            -f prerelease="${{ steps.prerelease.outputs.value }}" \
-            -f attach_tag="$tag"
-
-      - name: Trigger macOS installer workflow
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${{ steps.tag.outputs.value }}"
-          gh workflow run macos-installer.yml --ref "$tag" \
-            -f viewer_version="$tag" \
-            -f prerelease="${{ steps.prerelease.outputs.value }}" \
-            -f attach_tag="$tag"
+          # publish.yml starts the installers once the viewer upload has succeeded.
+          gh workflow run publish.yml --ref "$tag" -f target="$target" -f tag="$tag" -f installers=true

@@ -163,7 +163,7 @@ jobs:
           from pathlib import Path
           wheels = sorted(p.name for p in Path("tools/windows-installer/wheels").glob("brkraw_viewer_accel-*.whl"))
           assert len(wheels) == 1, "expected one accelerator wheel, found %s" % wheels
-          # A push builds both from the branch, where the versions meet only at release preparation.
+          # The engine and the viewer of a branch carry one version; a push builds both from the branch.
           if os.environ["EVENT"] != "push":
               want = "brkraw_viewer_accel-%s-" % os.environ["VIEWER"]
               assert wheels[0].startswith(want), "%s does not match viewer %s" % (wheels[0], os.environ["VIEWER"])

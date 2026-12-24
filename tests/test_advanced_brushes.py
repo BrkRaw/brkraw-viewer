@@ -146,11 +146,10 @@ def test_polygon_erase_mode_and_clipping_and_axes():
     assert ed.fill_polygon(0, 99, [(1, 1), (1, 3), (3, 3)]) == 0  # slice outside the volume
 
 
-def test_polygon_ignores_brush_threshold_and_three_d():
+def test_polygon_ignores_brush_size_and_three_d():
     ed = _editor((12, 12, 4))
     ed.set_three_d(True)
     ed.set_brush(9)
-    ed.set_threshold(0, 1, np.full(ed.data.shape, 50.0))
     ed.fill_polygon(2, 1, [(2, 2), (2, 5), (5, 5), (5, 2)])
     assert int(ed.data.sum()) == 16 and set(np.nonzero(ed.data.any(axis=(0, 1)))[0]) == {1}
 
@@ -200,17 +199,17 @@ def test_threshold_brush_through_the_gui_paints_only_in_range(gui):
     assert int((data != 0).sum()) == 81
 
 
-def test_threshold_pick_takes_the_crosshair_value_and_source_list(gui):
+def test_threshold_pick_takes_the_range_at_the_crosshair_and_source_list(gui):
     ctrl = gui.ctrl
     _new_layer(gui)
     src, _ = ctrl._source_volume("base")
     gui.paint.low_var.set("-1")
     gui.paint.high_var.set("-1")  # a range no scan value lies in: the pick replaces both ends
     st = ctrl.state.viewer
-    want = float(src[st.x_index, st.y_index, st.z_index])
+    box = src[tuple(slice(max(0, i - 1), i + 2) for i in (st.x_index, st.y_index, st.z_index))]
     gui.paint.pick_threshold()
-    assert float(gui.paint.low_var.get()) == pytest.approx(want, rel=1e-5)
-    assert float(gui.paint.high_var.get()) == pytest.approx(want, rel=1e-5)
+    assert float(gui.paint.low_var.get()) == pytest.approx(float(box.min()), rel=1e-5)
+    assert float(gui.paint.high_var.get()) == pytest.approx(float(box.max()), rel=1e-5)
     grid = ctrl._display_grid()
     ctrl._add_array_layer(np.full(grid.shape, 7.0, np.float32), grid.affine, name="img2")
     gui.root.update()

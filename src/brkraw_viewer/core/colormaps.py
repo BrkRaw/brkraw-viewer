@@ -1,12 +1,15 @@
-"""Colour tables of the display model (own LUT code, no matplotlib).
+"""Color tables of the display model (own LUT code, no matplotlib).
 
 ``lut(name)`` is a (256, 3) uint8 table. The smooth maps below are piecewise-linear through a few
-anchor colours; ``labels`` is the automatic discrete table for integer maps (``labels_rgba``): distinct
-colours from the label palette, 0 transparent.
+anchor colors; ``labels`` is the automatic discrete table for integer maps (``labels_rgba``): distinct
+colors from the label palette, 0 transparent.
 
-Saved maps (made in the colour map editor) are definitions ``{"stops", "low", "steps"}`` kept in a
+Saved maps (made in the colormap editor) are definitions ``{"stops", "low", "steps"}`` kept in a
 registry (:func:`set_saved`, :func:`register`); they are listed after the built-in maps. Reading and
 writing their files is ``app.services.colormap_store``.
+
+A saved map of kind ``"labels"`` is ``{"kind": "labels", "n", "seed", "colors"}``: N colors in index
+order for integer images (:func:`saved_labels_rgba`: the v-th label present takes the v-th color).
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 import numpy as np
 
 from . import labeltable
+from .randomcolors import MAX_N as MAX_LABELS, MIN_N as MIN_LABELS
 
 #: Colormap names offered for an image layer (the order of the combo).
 CMAPS = (
@@ -31,14 +35,14 @@ CMAPS = (
 LABELS_CMAP = "labels"
 ALL_CMAPS = CMAPS + (LABELS_CMAP,)
 
-#: What a saved map shows at Low: its own colour, white, or nothing.
+#: What a saved map shows at Low: its own color, white, or nothing.
 LOW_MODES = ("map", "white", "transparent")
 MIN_STOPS, MAX_STOPS = 2, 32
 MIN_STEPS, MAX_STEPS = 2, 64
 _NAME = re.compile(r"[\w \-().+]{1,64}")
 _HEX = re.compile(r"#[0-9a-fA-F]{6}")
 
-#: name -> (definition, (256, 3) colours, (256,) alpha in 0..1 or None when opaque)
+#: name -> (definition, (256, 3) colors, (256,) alpha in 0..1 or None when opaque)
 _SAVED: Dict[str, tuple] = {}
 _revision = 0
 
@@ -96,25 +100,53 @@ def check_name(name: Any) -> str:
     return text
 
 
+#: The kind of a map of N colors; a map without a kind has stops.
+LABELS_KIND = "labels"
+
+
+def _check_labels(doc: Mapping) -> dict:
+    n, seed, raw = doc.get("n"), doc.get("seed"), doc.get("colors")
+    if isinstance(n, bool) or not isinstance(n, int) or not MIN_LABELS <= n <= MAX_LABELS:
+        raise ValueError(f"n: got {n!r}, expected {MIN_LABELS} to {MAX_LABELS}")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError(f"seed: got {seed!r}, expected a whole number of 0 or more")
+    if not isinstance(raw, (list, tuple)) or len(raw) != n:
+        raise ValueError(f"colors: expected a list of {n} colors")
+    for color in raw:
+        if not isinstance(color, str) or not _HEX.fullmatch(color):
+            raise ValueError(f"color: got {color!r}, expected #rrggbb")
+    return {"kind": LABELS_KIND, "n": n, "seed": seed, "colors": tuple(c.lower() for c in raw)}
+
+
+def _rgb_list(colors) -> np.ndarray:
+    return np.asarray([[int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in colors], dtype=np.uint8)
+
+
 def check_definition(doc: Mapping) -> dict:
-    """``{"stops": ((position, "#rrggbb"), ...) by position, "low", "steps"}``; ValueError names the field."""
+    """``{"stops": ((position, "#rrggbb"), ...) by position, "low", "steps"}``, or for ``"kind": "labels"``
+    ``{"kind", "n", "seed", "colors"}``; ValueError names the field."""
     if not isinstance(doc, Mapping):
         raise ValueError(f"map: got {type(doc).__name__}, expected an object")
+    kind = doc.get("kind")
+    if kind == LABELS_KIND:
+        return _check_labels(doc)
+    if kind not in (None, "stops"):
+        raise ValueError(f"kind: got {kind!r}, expected 'stops' or {LABELS_KIND!r}")
     raw = doc.get("stops")
     if not isinstance(raw, (list, tuple)) or not MIN_STOPS <= len(raw) <= MAX_STOPS:
-        raise ValueError(f"stops: got {raw!r}, expected {MIN_STOPS} to {MAX_STOPS} [position, colour] pairs")
+        raise ValueError(f"stops: got {raw!r}, expected {MIN_STOPS} to {MAX_STOPS} [position, color] pairs")
     stops = []
     for item in raw:
         try:
-            pos, colour = item
+            pos, color = item
             pos = float(pos)
         except (TypeError, ValueError):
-            raise ValueError(f"stops: got {item!r}, expected [position, colour]") from None
+            raise ValueError(f"stops: got {item!r}, expected [position, color]") from None
         if not 0.0 <= pos <= 1.0:  # NaN fails here too
             raise ValueError(f"position: got {pos!r}, expected 0.0 to 1.0")
-        if not isinstance(colour, str) or not _HEX.fullmatch(colour):
-            raise ValueError(f"colour: got {colour!r}, expected #rrggbb")
-        stops.append((pos, colour.lower()))
+        if not isinstance(color, str) or not _HEX.fullmatch(color):
+            raise ValueError(f"color: got {color!r}, expected #rrggbb")
+        stops.append((pos, color.lower()))
     low = doc.get("low", "map")
     if low not in LOW_MODES:
         raise ValueError(f"low: got {low!r}, expected one of {list(LOW_MODES)}")
@@ -126,13 +158,15 @@ def check_definition(doc: Mapping) -> dict:
 
 
 def build_table(definition: Mapping) -> Tuple[np.ndarray, Optional[np.ndarray]]:
-    """Colours (256, 3) uint8 and alpha (256,) in 0..1 (None when opaque) of a definition.
+    """Colors (256, 3) uint8 and alpha (256,) in 0..1 (None when opaque) of a definition.
 
     Smooth: piecewise-linear through the stops; white or transparent sits at Low and runs into the
-    first stop. N steps: N equal bands, each the smooth colour at its centre; with white or transparent
+    first stop. N steps: N equal bands, each the smooth color at its center; with white or transparent
     the first band is that.
     """
     d = check_definition(definition)
+    if d.get("kind") == LABELS_KIND:  # N equal bands in index order, where only a ramp can be drawn
+        return _rgb_list(d["colors"])[np.arange(256) * d["n"] // 256], None
     pos = [p for p, _c in d["stops"]]
     rgbs = [[int(c[i:i + 2], 16) for i in (1, 3, 5)] for _p, c in d["stops"]]
     alphas = [1.0] * len(pos)
@@ -145,8 +179,8 @@ def build_table(definition: Mapping) -> Tuple[np.ndarray, Optional[np.ndarray]]:
         t = (band + 0.5) / steps
     elif low != "map" and pos[0] > 0.0:
         pos, rgbs, alphas = [0.0, *pos], [low_rgb, *rgbs], [low_alpha, *alphas]
-    colours = np.asarray(rgbs, dtype=np.float64)
-    rgb = np.round(np.stack([np.interp(t, pos, colours[:, c]) for c in range(3)], axis=1))
+    colors = np.asarray(rgbs, dtype=np.float64)
+    rgb = np.round(np.stack([np.interp(t, pos, colors[:, c]) for c in range(3)], axis=1))
     alpha = np.interp(t, pos, alphas)
     if low != "map":
         first = np.arange(256) < (1 if steps is None else int(np.sum(band == 0)))
@@ -181,9 +215,29 @@ def saved_names() -> Tuple[str, ...]:
     return tuple(sorted(_SAVED, key=str.casefold))
 
 
+def is_labels(name: str) -> bool:
+    """True for a saved map of N colors."""
+    saved = _SAVED.get(str(name))
+    return saved is not None and saved[0].get("kind") == LABELS_KIND
+
+
+def is_discrete(name: str) -> bool:
+    """True for a map of integer values: it has no display range."""
+    return name == LABELS_CMAP or is_labels(name)
+
+
+def label_list(name: str) -> Optional[np.ndarray]:
+    """(N, 3) uint8 colors of a saved map of N colors in index order, else None."""
+    return _rgb_list(_SAVED[str(name)][0]["colors"]) if is_labels(name) else None
+
+
+def label_map_names() -> Tuple[str, ...]:
+    return tuple(n for n in saved_names() if is_labels(n))
+
+
 def image_names() -> Tuple[str, ...]:
-    """The maps of a side of the Colormap card: built-in, then saved."""
-    return CMAPS + saved_names()
+    """The maps of a side of the Colormap card: built-in, then the saved ones with stops."""
+    return CMAPS + tuple(n for n in saved_names() if not is_labels(n))
 
 
 def all_names() -> Tuple[str, ...]:
@@ -200,7 +254,7 @@ _BREAKS = {
 
 
 def definition(name: str) -> dict:
-    """The definition of a saved map, or colour stops that reproduce a built-in map."""
+    """The definition of a saved map (of either kind), or color stops that reproduce a built-in map."""
     if name in _SAVED:
         return dict(_SAVED[name][0])
     if name in _ANCHORS:
@@ -228,7 +282,7 @@ def alpha(name: str) -> Optional[np.ndarray]:
 
 
 def lut(name: str) -> np.ndarray:
-    """(256, 3) uint8 colour table for a ``cmap`` name; unknown names give grey."""
+    """(256, 3) uint8 color table for a ``cmap`` name; unknown names give gray."""
     if str(name) in _SAVED:
         return _SAVED[str(name)][1].copy()
     ramp = np.arange(256, dtype=np.float64)
@@ -269,8 +323,8 @@ def lut(name: str) -> np.ndarray:
     return table.astype(np.uint8)
 
 
-def label_colour_table(n: int) -> np.ndarray:
-    """(n, 3) uint8: colour of index i is the label palette colour of i (row 0 is unused black)."""
+def label_color_table(n: int) -> np.ndarray:
+    """(n, 3) uint8: color of index i is the label palette color of i (row 0 is unused black)."""
     pal = np.asarray(labeltable.PALETTE, dtype=np.uint8)
     idx = np.arange(max(int(n), 1))
     out = pal[(idx - 1) % len(pal)]
@@ -279,7 +333,7 @@ def label_colour_table(n: int) -> np.ndarray:
 
 
 def labels_rgba(values, *, alpha: float = 1.0, visible: bool = True, rules=None):
-    """Colour and alpha of an integer-valued plane with the automatic table: 0, negative and NaN are
+    """Color and alpha of an integer-valued plane with the automatic table: 0, negative and NaN are
     transparent. Returns ``(rgb float32 (h, w, 3), a float32 (h, w))`` like the other ``*_rgba``."""
     from .composite import transparency_mask
 
@@ -293,3 +347,52 @@ def labels_rgba(values, *, alpha: float = 1.0, visible: bool = True, rules=None)
         shown &= ~transparency_mask(v, rules)
     a = np.where(shown, float(alpha) * (1.0 if visible else 0.0), 0.0).astype(np.float32)
     return rgb.astype(np.float32), a
+
+
+def is_integer_data(data) -> bool:
+    """True for an integer array, or one whose finite values are all whole numbers."""
+    a = np.asarray(data)
+    if a.dtype.kind in "iub":
+        return True
+    flat = a.reshape(-1)
+    for start in range(0, flat.size, 1 << 20):  # an ordinary image ends at the first part
+        part = flat[start:start + (1 << 20)]
+        part = part[np.isfinite(part)]
+        if not np.array_equal(part, np.rint(part)):
+            return False
+    return True
+
+
+def present_labels(data) -> np.ndarray:
+    """The label numbers above 0 found in ``data`` (rounded), ascending."""
+    a = np.asarray(data)
+    if a.dtype.kind not in "iub":
+        a = np.rint(a[np.isfinite(a)])
+    values = np.unique(a)
+    return values[values > 0].astype(np.int64)
+
+
+def saved_labels_rgba(name: str, values, present: np.ndarray, *, alpha: float = 1.0, rules=None):
+    """:func:`labels_rgba` with a saved map of N colors: value v takes the color of the place of v in
+    ``present`` (the labels of the whole layer), starting over after the N-th."""
+    from .composite import transparency_mask
+
+    colors = label_list(name).astype(np.float32)
+    v = np.asarray(values, dtype=np.float64)
+    finite = np.isfinite(v)
+    idx = np.where(finite, np.rint(np.where(finite, v, 0.0)), 0).astype(np.int64)
+    rank = np.searchsorted(np.asarray(present, dtype=np.int64), idx)
+    shown = finite & (idx > 0)
+    if rules:
+        shown &= ~transparency_mask(v, rules)
+    a = np.where(shown, float(alpha), 0.0).astype(np.float32)
+    return colors[rank % len(colors)], a
+
+
+def saved_labels_table(name: str, present: np.ndarray) -> np.ndarray:
+    """(top label + 1, 3) uint8 table of a saved map of N colors, indexed by label number: each label of
+    ``present`` has the color :func:`saved_labels_rgba` gives it (row 0 is unused black)."""
+    top = int(present[-1]) if len(present) else 0
+    out = saved_labels_rgba(name, np.arange(top + 1), present)[0].astype(np.uint8)
+    out[0] = (0, 0, 0)
+    return out

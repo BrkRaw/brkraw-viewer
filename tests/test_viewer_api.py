@@ -57,7 +57,7 @@ def test_entry_point_and_version(env):
     api = env.viewer_api
     assert isinstance(api, ViewerAPI)
     assert env.viewer_api is api
-    assert api.api_version == "1.2" and isinstance(api.api_version, str)
+    assert api.api_version == "1.3" and isinstance(api.api_version, str)
     assert getattr(env, "viewer_api", None) is api
 
 
@@ -85,9 +85,9 @@ def test_rois_add_list_remove_clear(env, api):
     assert (a, b) == ("R1", "R2")
     rows = api.rois.list()
     assert [r["id"] for r in rows] == ["R1", "R2"]
-    assert set(rows[0]) == {"id", "shape", "axis", "index", "thickness", "n", "colour", "geometry"}
+    assert set(rows[0]) == {"id", "shape", "axis", "index", "thickness", "n", "color", "geometry"}
     assert rows[0]["shape"] == "rect" and rows[0]["axis"] == 2 and rows[0]["index"] == 1 and rows[0]["n"] == 4
-    assert rows[0]["colour"] != rows[1]["colour"]
+    assert rows[0]["color"] != rows[1]["color"]
     api.rois.remove("R1")
     assert [r["id"] for r in api.rois.list()] == ["R2"]
     api.rois.clear()
@@ -285,7 +285,7 @@ def test_roi_events(env, api):
     assert ("roi_added", {"id": a}) in seen and ("roi_added", {"id": b}) in seen
     assert ("roi_changed", {"id": a}) in seen  # its timecourse answer arrived
     del seen[:]
-    env.set_roi_colour(a, "#123456")
+    env.set_roi_color(a, "#123456")
     assert seen == [("roi_changed", {"id": a})]
     del seen[:]
     api.rois.remove(a)

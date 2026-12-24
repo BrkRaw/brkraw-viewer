@@ -102,8 +102,10 @@ Plugins can also be installed from the viewer; see [Plugin manager](docs/user/pl
 
 ## Installation
 
-The 3D view has an optional Rust engine: `pip install "brkraw-viewer[accel]"`. The Windows and macOS installers
-include it.
+The Rust engine of the 3D view comes with `pip install brkraw-viewer` on CPython 3.10 or newer on Windows
+(64-bit Intel/AMD), macOS and Linux (x86_64, aarch64); no extra option is needed (`[accel]` is still accepted).
+Elsewhere, and with `BRKRAW_VIEWER_3D=numpy`, the 3D view is drawn with numpy: the same picture, but slower.
+The Windows and macOS installers include the engine.
 
 On Windows, use the installer wizard; see [Install on Windows](docs/install-windows.md).
 On macOS, use the `.dmg` installer (Apple silicon and Intel; the app is not
@@ -211,10 +213,10 @@ archives using `Load` (folder or archive file).
 ## Known limitations
 
 - The Viewer tab shows one image volume at a time; other images are added as
-  layers or as an underlay. The underlay itself is always drawn in grey (inverted on a
-  white background); the scan drawn over it can take any colour map.
+  layers or as an underlay. The underlay itself is always drawn in gray (inverted on a
+  white background); the scan drawn over it can take any colormap.
 - The default brightness range is one per frame (1st to 99th percentile of the whole
-  frame), the same on every slice; change it in the Layer frame of the Layers box.
+  frame), the same on every slice; change it in the Layer frame of the Control box.
 - When a whole scan has been read, the worker process keeps that one copy so frames
   and timecourses are fast, and frees it when another scan is selected. It keeps the
   loader of every dataset opened earlier until the viewer is closed.

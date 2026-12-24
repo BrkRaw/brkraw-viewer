@@ -1,4 +1,4 @@
-"""Saved colour maps (b4 spec F): files, loading, rendering; headless, fake view."""
+"""Saved colormaps (b4 spec F): files, loading, rendering; headless, fake view."""
 from __future__ import annotations
 
 import json
@@ -94,7 +94,7 @@ def test_unusable_names_write_nothing(home, name):
 def test_stepped_and_white_tables(home):
     rgb, alpha = colormaps.build_table({**RAMP, "steps": 4})
     assert alpha is None
-    assert np.unique(rgb[:, 0]).tolist() == [32, 96, 159, 223]  # the colour at each band's centre
+    assert np.unique(rgb[:, 0]).tolist() == [32, 96, 159, 223]  # the color at each band's center
     rgb, alpha = colormaps.build_table({**RAMP, "steps": 4, "low": "white"})
     assert alpha is None and rgb[:64].tolist() == [[255, 255, 255]] * 64 and rgb[64].tolist() == [96, 0, 0]
     half = {"stops": [[0.5, "#000000"], [1.0, "#ff0000"]], "low": "white", "steps": None}
@@ -135,7 +135,7 @@ def test_a_layer_draws_a_saved_map_in_2d_and_3d(home):
     ctrl.on_viewer_layer_3d(lid, mode="MIP")
     key = ctrl.viewer_3d_key()
     assert key and key[0]
-    ctrl.on_viewer_save_colormap("mine", RAMP)  # the same name, other colours: the 3D scene is made again
+    ctrl.on_viewer_save_colormap("mine", RAMP)  # the same name, other colors: the 3D scene is made again
     assert key != ctrl.viewer_3d_key()
 
 
@@ -165,7 +165,7 @@ def test_a_look_keeps_a_saved_map_that_is_here(home):
     assert other.state.viewer.style.cmap == "mine"
 
 
-def test_editor_start_from_a_built_in_map_gives_its_colours(home):
+def test_editor_start_from_a_built_in_map_gives_its_colors(home):
     for name in ("reds-w", "hot", "gray_r", "viridis", "copper"):
         rgb, alpha = colormaps.build_table(colormaps.definition(name))
         assert alpha is None

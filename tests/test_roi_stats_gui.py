@@ -23,9 +23,9 @@ def test_window_shows_sd_band_statistics_panel_and_exports_csv(gui, monkeypatch,
     win = ctrl._roi["win"]
     assert gui.pump(lambda: win.plot._mode == "lines")
     assert len(win.plot._bands) == 1
-    lo, hi, colour = win.plot._bands[0]
+    lo, hi, color = win.plot._bands[0]
     tc = ctrl.roi_timecourse()
-    assert colour == ctrl._roi["colour"]
+    assert color == ctrl._roi["color"]
     assert np.allclose(np.asarray(hi) - np.asarray(lo), 2 * np.asarray(tc["sd"]) / np.sqrt(np.asarray(tc["n_per_frame"], dtype=float)))
     assert gui.pump(lambda: bool(win.panel_var.get()))
     text = win.panel_var.get()
@@ -58,7 +58,7 @@ def test_roi_list_rows_show_n_and_current_frame_mean(gui):
 
 
 def test_stats_mode_hides_the_panel_and_plot_mode_restores_it(gui):
-    win = RoiPlotWindow(gui.root, title="R1", colour="#ff0000", on_close=lambda: None)
+    win = RoiPlotWindow(gui.root, title="R1", color="#ff0000", on_close=lambda: None)
     try:
         gui.root.update()
         win.set_panel("n voxels: 3")

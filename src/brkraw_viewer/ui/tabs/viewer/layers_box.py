@@ -18,22 +18,31 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
 from brkraw_viewer.core import colormaps
-from brkraw_viewer.core.colormaps import ALL_CMAPS, LABELS_CMAP, label_colour_table, table as colormap_table
+from brkraw_viewer.core.colormaps import ALL_CMAPS, LABELS_CMAP, label_color_table, table as colormap_table
 
 from brkraw_viewer.core.window import WINDOW_PRESETS
 from brkraw_viewer.core import render3d as r3d
+from brkraw_viewer.ui.components.column_fit import CELL_PAD, ellipsize, style_font
 from brkraw_viewer.ui.components.label_checklist import LabelChecklist
 from brkraw_viewer.ui.components.opacity_curve import OpacityCurve
 from brkraw_viewer.ui.components.popup import place_popup
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.ui import icons
-from brkraw_viewer.ui.components.tooltip import Tooltip
+from brkraw_viewer.ui.components.tooltip import CellTip, Tooltip
 from brkraw_viewer.ui.tabs.viewer.colormap_card import ColormapCard
+from brkraw_viewer.ui.windows.color_bar_save import open_save_window
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, compact
 
 CMAPS = ALL_CMAPS
 _BOX = 13
 _BOX_PAD = 4  # fixed padding on each side of the box image in the narrow check column
+_VALUE_WIDTH = 64  # px; the Value column is wider when a number needs it, and Name gives the room
+_NAME_WIDTH, _NAME_MIN = 100, 60  # px
+_KIND_WIDTH = 44  # px; the nominal width the Name column is sized against
+_KINDS = ("image", "label", "rgb", "underlay")
+_WIDEST_NUMBER = "-1.234e+05"  # the longest text of a value with 4 significant digits
+_BASE_MARK, _MARK_3D = " (base)", " [3D]"  # after the name in the list
+_AUTO_GRAY = "#767676"  # Min and Max that show the automatic range
 
 
 def check_column_width(image_width: int = _BOX) -> int:
@@ -78,7 +87,7 @@ def _make_box_image(master: tk.Misc, checked: bool) -> tk.PhotoImage:
 
 
 def _make_disabled_box_image(master: tk.Misc) -> tk.PhotoImage:
-    """A greyed checked box: the base row's check box, which does nothing."""
+    """A grayed checked box: the base row's check box, which does nothing."""
     img = tk.PhotoImage(master=master, width=_BOX, height=_BOX)
     img.put("#ececec", to=(0, 0, _BOX, _BOX))
     edge = "#b0b0b0"
@@ -111,7 +120,7 @@ def _fmt(value: float) -> str:
 class LayersBox(ttk.LabelFrame):
     def __init__(
         self, parent: tk.Misc, *, callbacks, on_changed: Optional[Callable[[], None]] = None,
-        style_parent: Optional[tk.Misc] = None,
+        style_parent: Optional[tk.Misc] = None, card_parent: Optional[tk.Misc] = None,
     ) -> None:
         dense = compact(parent)
         super().__init__(parent, text="Layers", padding=(FRAME_PAD[0], 1) if dense else FRAME_PAD)
@@ -138,8 +147,12 @@ class LayersBox(ttk.LabelFrame):
             [("Treeitem.padding", {"sticky": "nswe", "children": [("Treeitem.image", {"side": "left", "sticky": ""})]})],
         )
         tree_style.configure("Layers.Treeview.Item", padding=(_BOX_PAD, 0, _BOX_PAD, 0))
+        # The list is placed in a holder with a width of its own: the columns never ask the side panel for room
+        # (the Name column takes what the tree is given).
+        holder = ttk.Frame(list_frame)
+        holder.grid(row=0, column=0, sticky="nsew")
         self.tree = ttk.Treeview(
-            list_frame,
+            holder,
             style="Layers.Treeview",
             columns=("name", "kind", "value"),
             show="tree headings",
@@ -154,20 +167,29 @@ class LayersBox(ttk.LabelFrame):
         self.tree.heading("#0", text="", anchor="w")
         self.tree.column("#0", width=check_column_width(), minwidth=check_column_width(), stretch=False, anchor="w")
         self.tree.heading("name", text="Name", anchor="w")
-        self.tree.column("name", width=100, minwidth=60, stretch=True, anchor="w")
+        self.tree.column("name", width=_NAME_WIDTH, minwidth=_NAME_MIN, stretch=True, anchor="w")
         self.tree.heading("kind", text="Kind")
-        self.tree.column("kind", width=44, minwidth=40, stretch=False)
+        self.tree.column("kind", width=_KIND_WIDTH, minwidth=40, stretch=False)
         self.tree.heading("value", text="Value")
-        self.tree.column("value", width=64, minwidth=40, stretch=False, anchor="e")
-        self.tree.grid(row=0, column=0, sticky="nsew")
+        self.tree.column("value", width=_VALUE_WIDTH, minwidth=40, stretch=False, anchor="e")
+        self._kind_width = 0
+        self._fit_kind_column()
+        self._fit_value_column()
+        self.tree.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        floor = check_column_width() + _NAME_MIN + self._kind_width + _VALUE_WIDTH
+        holder.configure(width=floor, height=self.tree.winfo_reqheight())
         scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        # a column border dragged by the user, or a new tree width: the texts are cut again for the new width
+        self.tree.bind("<ButtonRelease-1>", lambda _e: self._show_values(), add="+")
+        self.tree.bind("<Configure>", lambda _e: self.after_idle(self._refit), add="+")
         self.tree.bind("<Button-1>", self._on_click, add="+")
         self.tree.bind("<Motion>", self._on_motion, add="+")
         self.tree.bind("<Leave>", self._hide_base_tip, add="+")
         self.tree.bind("<ButtonPress>", self._hide_base_tip, add="+")
+        self.name_tip = CellTip(self.tree, self.cut_name_at)
 
         buttons = ttk.Frame(self)
         buttons.grid(row=1, column=0, sticky="ew", pady=(ROW_GAP, 0))
@@ -207,7 +229,11 @@ class LayersBox(ttk.LabelFrame):
         style = ttk.Frame(style_parent)
         style.grid(row=1, column=0, sticky="ew")
         style.columnconfigure(1, weight=1)
-        ttk.Label(style, text="Colormap").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.cmap_title = ttk.Label(style, text="Colormap")
+        self.cmap_title.grid(row=0, column=0, sticky="w", padx=(0, 4))
+        title_font = style_font(self.cmap_title, "TLabel", "TkDefaultFont")
+        # room for the "(+)" of a signed layer at all times: the panel keeps its width
+        style.columnconfigure(0, minsize=title_font.measure("Colormap (+)") + 6)
         cmap_row = ttk.Frame(style)
         cmap_row.grid(row=0, column=1, sticky="ew")
         cmap_row.columnconfigure(1, weight=1)
@@ -227,28 +253,18 @@ class LayersBox(ttk.LabelFrame):
         self.lut_button = ttk.Button(cmap_row, text="Load table...", command=self.import_lut)
         self.lut_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
         self.lut_button.grid_remove()
-        # Folds and opens the Colormap card (positive / negative maps, colour bar) of an image row.
-        self.card_button = ttk.Button(cmap_row, text="Card \u25b8", width=6, padding=0, command=self.toggle_colormap_card)
-        self.card_button.grid(row=0, column=3, sticky="e", padx=(4, 0))
-        self.card_button.grid_remove()
-        self.card_open = True  # open by default; the button folds it
         #: set by the Viewer tab: receives the ``core.colorbar`` spec of the selected layer, or None
         self.colorbar_sink: Optional[Callable] = None
-        self.colormap_card = ColormapCard(style_parent, callbacks=callbacks, on_changed=self._after_change)
-        self.colormap_card.grid(row=4, column=0, sticky="ew", pady=(gap, 0))
-        self.colormap_card.grid_remove()
-        self.cmap_preview = tk.Canvas(style, width=1, height=10, highlightthickness=0, background="#f4f4f4")
-        self.cmap_preview.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
-        self._preview_img: Optional[tk.PhotoImage] = None
-        self._preview_big: Optional[tk.PhotoImage] = None
-        self.cmap_preview.bind("<Configure>", lambda e: self._rescale_preview(int(e.width)))
-        self._preview_name: Optional[str] = None
-        self._preview_revision = -1  # colormaps.revision() of the drawn strip
-
+        #: set by the Viewer tab: returns the (width, height) of the bar on the screen, or None
+        self.colorbar_size_source: Optional[Callable] = None
+        self._bar_row: Optional[dict] = None  # the row whose bar is on the main window
+        self._build_colormap(card_parent, callbacks, gap)
         self.range_frame = ttk.Frame(style)
         self.range_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         self.range_frame.columnconfigure(0, weight=1)
-        ttk.Label(self.range_frame, text="Range").grid(row=0, column=0, sticky="w")
+        self.range_title = ttk.Label(self.range_frame, text="Range")
+        self.range_title.grid(row=0, column=0, sticky="w")
+        self.range_frame.columnconfigure(0, minsize=title_font.measure("Range (+)") + 2)
         # Span and histogram of the shown volume or of the whole scan (per layer).
         scope_row = ttk.Frame(self.range_frame)
         scope_row.grid(row=0, column=1, sticky="e")
@@ -294,6 +310,9 @@ class LayersBox(ttk.LabelFrame):
             row=3, column=0, columnspan=2, sticky="w"
         )
         self._typed: tuple = ("", "")
+        self._auto: Optional[tuple] = None  # (texts, values) of Min and Max while they show the automatic range
+        for var in (self.min_var, self.max_var):
+            var.trace_add("write", lambda *_a: self._tint_range())
         self._hist_key: Optional[tuple] = None
 
         # Opacity curve of the Composite 3D mode: under the Range histogram, only for that mode.
@@ -360,6 +379,81 @@ class LayersBox(ttk.LabelFrame):
         self.row3d.grid_remove()
 
         self.refresh()
+
+    def _build_colormap(self, card_parent: Optional[tk.Misc], callbacks, gap: int) -> None:
+        """The Colormap section's content: the layer's name, then the card, or why there is nothing to set
+        with the strip of the layer's colors (a label table, an underlay, the "labels" map).
+
+        Built into ``card_parent`` (the side panel's Colormap section), else under the style controls.
+        """
+        holder = ttk.Frame(self._style_parent if card_parent is None else card_parent)
+        holder.grid(row=4 if card_parent is None else 0, column=0, sticky="ew", pady=(gap, 0))
+        holder.columnconfigure(0, weight=1)
+        self.colormap_holder = holder
+        self._colormap_name = ""
+        # Both labels ask for one character only: a long name never makes the side panel wider.
+        self.colormap_layer_label = ttk.Label(holder, width=1, anchor="w", padding=(4, 0))
+        self.colormap_layer_label.grid(row=0, column=0, sticky="ew")
+        self.colormap_layer_label.bind("<Configure>", lambda _e: self._fit_colormap_name(), add="+")
+        self.colormap_alone = ttk.Frame(holder)
+        self.colormap_alone.grid(row=1, column=0, sticky="new")
+        self.colormap_alone.columnconfigure(0, weight=1)
+        self.colormap_reason = ttk.Label(self.colormap_alone, width=1, anchor="nw", justify=tk.LEFT, padding=(4, 2))
+        self.colormap_reason.grid(row=0, column=0, sticky="ew")
+        self.colormap_reason.bind("<Configure>", lambda e: self.colormap_reason.configure(
+            wraplength=max(int(e.width) - 8, 1)), add="+")
+        self.cmap_preview = tk.Canvas(self.colormap_alone, width=1, height=10, highlightthickness=0,
+                                      background="#f4f4f4")
+        self.cmap_preview.grid(row=1, column=0, sticky="ew", padx=4, pady=(gap, 0))
+        self.cmap_preview.grid_remove()
+        self.random_button = ttk.Button(self.colormap_alone, text="Random colors...",
+                                        command=self._on_random_colors)
+        self.random_button.grid(row=2, column=0, sticky="w", padx=4, pady=(gap, 0))
+        self.random_button.grid_remove()
+        self._preview_img: Optional[tk.PhotoImage] = None
+        self._preview_big: Optional[tk.PhotoImage] = None
+        self.cmap_preview.bind("<Configure>", lambda e: self._rescale_preview(int(e.width)))
+        self._preview_name: Optional[str] = None
+        self._preview_revision = -1  # colormaps.revision() of the drawn strip
+        self._preview_colors: tuple = ()  # the layer's own label colors in the drawn strip
+        self.colormap_card = ColormapCard(holder, callbacks=callbacks, on_changed=self._after_change,
+                                          on_save=self.save_selected_color_bar,
+                                          on_resized=lambda: self.after_idle(self._hold_card_height))
+        self.colormap_card.grid(row=1, column=0, sticky="ew")
+        self.colormap_card.grid_remove()
+        self.after_idle(self._hold_card_height)
+
+    def _fit_colormap_name(self) -> None:
+        label = self.colormap_layer_label
+        room = int(label.winfo_width()) - 8
+        if room > 1:
+            text = ellipsize(self._colormap_name, style_font(label, "TLabel", "TkDefaultFont"), room)
+        else:
+            text = self._colormap_name
+        label.configure(text=text)
+
+    def _hold_card_height(self) -> None:
+        """The section keeps the card's height while a line stands in for it: nothing below jumps."""
+        try:
+            self.colormap_holder.rowconfigure(1, minsize=self.colormap_card.winfo_reqheight())
+        except tk.TclError:
+            pass
+
+    def _on_random_colors(self) -> None:
+        row = self._row(self._selected)
+        if row is not None and row["kind"] == "label":
+            self.colormap_card.open_editor(layer_id=row["id"])
+
+    def _no_maps_reason(self, row: Optional[dict]) -> str:
+        if not self._rows:
+            return "No scan is open."
+        if row is None:
+            return "No layer is selected."
+        return {
+            "label": "Label layer: uses its label table.",
+            "rgb": "RGB layer: it has its own colors.",
+            "underlay": "Underlay: no signed colormaps.",
+        }.get(row["kind"], "No colormaps for this layer now.")
 
     def _icon_button(self, parent: tk.Misc, name: str, tip: str, command) -> ttk.Button:
         normal, disabled = self._icons[name]
@@ -452,9 +546,27 @@ class LayersBox(ttk.LabelFrame):
         return self._selected
 
     @staticmethod
-    def _display_name(row: dict) -> str:
-        name = f"{row['name']} (base)" if row["base"] else str(row["name"])
-        return f"{name} [3D]" if row.get("in3d") else name  # the cube mark: this layer is drawn in 3D
+    def _marks(row: dict) -> str:
+        base = _BASE_MARK if row["base"] else ""
+        return base + _MARK_3D if row.get("in3d") else base  # the cube mark: this layer is drawn in 3D
+
+    @classmethod
+    def _display_name(cls, row: dict) -> str:
+        return f"{row['name']}{cls._marks(row)}"
+
+    def _cut_name(self, row: dict, font, room: int) -> str:
+        """The name for ``room`` px, the first that fits: the whole name; the name part cut with "..." before the
+        marks, down to the dots alone; the marks alone; the last mark alone."""
+        full = self._display_name(row)
+        if font.measure(full) <= room:
+            return full
+        name, marks = str(row["name"]), self._marks(row)
+        left = room - font.measure(marks)
+        if not marks or font.measure("...") <= left:
+            return ellipsize(name, font, left) + marks
+        if font.measure(marks.lstrip()) <= room:
+            return marks.lstrip()
+        return (_MARK_3D if row.get("in3d") else marks).lstrip()
 
     def _row(self, layer_id: Optional[str]) -> Optional[dict]:
         for row in self._rows:
@@ -488,6 +600,8 @@ class LayersBox(ttk.LabelFrame):
                     image=self.img_base if row["base"] else (self.img_on if row["visible"] else self.img_off),
                     values=(name, row["kind"], row.get("value", "")),
                 )
+            self._fit_value_column()
+            self._refit()
             if self._selected is not None:
                 self.tree.selection_set(self._selected)
                 self.tree.see(self._selected)
@@ -497,6 +611,81 @@ class LayersBox(ttk.LabelFrame):
         self._refresh_style()
         self._refresh_underlay()
         self._refresh_3d()
+
+    def _refit(self) -> None:
+        """The Kind column for the rows and the tree's width, then the texts cut for their columns."""
+        try:
+            self._fit_kind_column()
+        except tk.TclError:
+            return  # the box was closed before the idle call ran
+        self._show_values()
+
+    def _fit_kind_column(self) -> None:
+        """Every kind is shown whole. The column is wide enough for any kind; where the Name column would then
+        have no room for "..." and a row's marks, only as wide as the kinds in the list. Name takes the room."""
+        font = style_font(self.tree, "Treeview", "TkDefaultFont")
+        head = style_font(self.tree, "Treeview.Heading", "TkHeadingFont")
+        value = int(self.tree.column("value", "width"))
+        shown = int(self.tree.winfo_width())
+
+        def need(kinds) -> int:
+            return max([head.measure("Kind"), *(font.measure(kind) for kind in kinds)]) + CELL_PAD
+
+        def name_width(kind: int) -> int:
+            if shown > 1:
+                return shown - int(self.tree.column("#0", "width")) - kind - value - 2
+            return _NAME_WIDTH - (kind - _KIND_WIDTH) - (value - _VALUE_WIDTH)
+
+        width = need(_KINDS)
+        marked = [font.measure("..." + self._marks(row)) + CELL_PAD for row in self._rows if self._marks(row)]
+        if marked and name_width(width) < max(marked):
+            width = need(row["kind"] for row in self._rows)
+        if width == self._kind_width:
+            return
+        self._kind_width = width
+        self.tree.column("kind", width=width, minwidth=width)
+        self.tree.column("name", width=max(name_width(width), _NAME_MIN))
+
+    # ----- the Value column -----
+
+    def _fit_value_column(self) -> None:
+        """Wide enough that no number is cut; the Name column gives the room."""
+        font = style_font(self.tree, "Treeview", "TkDefaultFont")
+        numbers = [str(row.get("value", "")) for row in self._rows if row["kind"] != "label"]
+        width = max(_VALUE_WIDTH, max(font.measure(t) for t in (_WIDEST_NUMBER, *numbers)) + CELL_PAD + 4)
+        if width <= int(self.tree.column("value", "width")):  # a column dragged wider stays
+            return
+        self.tree.column("value", width=width, minwidth=width)
+        shown = int(self.tree.winfo_width())
+        if shown > 1:
+            name = shown - int(self.tree.column("#0", "width")) - self._kind_width - width - 2
+        else:
+            name = _NAME_WIDTH - (self._kind_width - _KIND_WIDTH) - (width - _VALUE_WIDTH)
+        self.tree.column("name", width=max(name, _NAME_MIN))
+
+    def _show_values(self) -> None:
+        """A layer name or a label name too long for its column ends in "..."."""
+        try:
+            font = style_font(self.tree, "Treeview", "TkDefaultFont")
+            name_room = int(self.tree.column("name", "width")) - CELL_PAD
+            value_room = int(self.tree.column("value", "width")) - CELL_PAD
+            for row in self._rows:
+                if not self.tree.exists(row["id"]):
+                    continue
+                self.tree.set(row["id"], "name", self._cut_name(row, font, name_room))
+                if row["kind"] == "label":
+                    self.tree.set(row["id"], "value", ellipsize(str(row.get("value", "")), font, value_room))
+        except tk.TclError:
+            pass  # the box was closed before the idle call ran
+
+    def cut_name_at(self, x: int, y: int) -> str:
+        """The whole name of the Name cell at (x, y) when it is shown cut, else an empty string."""
+        iid = self.tree.identify_row(y)
+        row = self._row(iid)
+        if row is None or self.tree.identify_column(x) != "#1":
+            return ""
+        full = self._display_name(row)
+        return full if str(self.tree.set(iid, "name")) != full else ""
 
     # ----- 3D options -----
 
@@ -719,36 +908,66 @@ class LayersBox(ttk.LabelFrame):
         self._after_change()
 
     def open_card_for_measure(self) -> list:
-        """Show the card and its button, as with an image layer selected, so that the side panel can count
-        their width. Returns the widgets that were hidden; the caller hides them again."""
-        hidden = [w for w in (self.card_button, self.colormap_card) if not w.winfo_manager()]
+        """Show the card, as with an image layer selected, so that the side panel can count its width.
+        Returns the widgets that were hidden; the caller hides them again."""
+        hidden = [] if self.colormap_card.winfo_manager() else [self.colormap_card]
         for widget in hidden:
             widget.grid()
         return hidden
 
-    def toggle_colormap_card(self) -> None:
-        self.card_open = not self.card_open
-        self._refresh_card()
-
     def _refresh_card(self) -> None:
-        """The Colormap card and the colour bar of the selected row (the bar falls back to the base row)."""
+        """The Colormap section and the color bar of the selected row (the bar falls back to the base row)."""
         row = self._row(self._selected)
         info = self._card_query("viewer_colormap_info", row)
+        self._colormap_name = "Layer: none" if row is None else f"Layer: {self._display_name(row)}"
+        self._fit_colormap_name()
+        self._hold_card_height()
         if info is None:
-            self.card_button.grid_remove()
             self.colormap_card.grid_remove()
+            self.colormap_reason.configure(text=self._no_maps_reason(row))
+            self.colormap_alone.grid()
         else:
-            self.card_button.configure(text="Card \u25be" if self.card_open else "Card \u25b8")
-            self.card_button.grid()
-            if self.card_open:
-                self.colormap_card.grid()
-            else:
-                self.colormap_card.grid_remove()
+            self.colormap_alone.grid_remove()
+            self.colormap_card.grid()
+        usable = callable(getattr(self._callbacks, "on_viewer_apply_label_colors", None))
+        if usable and self._card_query("viewer_has_label_table", row):
+            self.random_button.grid()
+        else:
+            self.random_button.grid_remove()
+        signed = bool(info and info["negative"])  # the Layer box then holds the positive side
+        self.cmap_title.configure(text="Colormap (+)" if signed else "Colormap")
+        self.range_title.configure(text="Range (+)" if signed else "Range")
         enabled = getattr(self._callbacks, "viewer_colorbar_enabled", None)
         self.colormap_card.show(info, bool(enabled()) if callable(enabled) else False)
+        self.after_idle(self._hold_card_height)  # after the card's rows are laid out again
         if self.colorbar_sink is not None:
             target = row if row is not None else next((r for r in self._rows if r["base"]), None)
+            self._bar_row = target
             self.colorbar_sink(self._card_query("viewer_colorbar_data", target))
+
+    def save_selected_color_bar(self) -> None:
+        """"Save color bar..." of the Colormap section: the bar of the selected row."""
+        self._save_color_bar(self._row(self._selected))
+
+    def save_shown_color_bar(self) -> None:
+        """The icon at the bar on the main window: the row that bar belongs to."""
+        self._save_color_bar(self._bar_row)
+
+    def _save_color_bar(self, row: Optional[dict]) -> None:
+        if row is None or self._card_query("viewer_colormap_info", row) is None:
+            return
+        row_id = row["id"]
+
+        def spec() -> Optional[dict]:
+            try:
+                info = self._card_query("viewer_colormap_info", {"id": row_id})
+            except KeyError:  # the layer was removed
+                return None
+            return None if info is None else {k: info[k] for k in ("cmap", "window", "negative", "neg_cmap",
+                                                                  "neg_window")}
+
+        size = None if self.colorbar_size_source is None else self.colorbar_size_source()
+        open_save_window(self, spec_source=spec, layer=str(row["name"]), screen_size=size)
 
     def _card_query(self, name: str, row: Optional[dict]) -> Optional[dict]:
         getter = getattr(self._callbacks, name, None)
@@ -780,6 +999,7 @@ class LayersBox(ttk.LabelFrame):
                         "presets": tuple(WINDOW_PRESETS), "kind": row["kind"]}
         if info is None:
             self._synced = None
+            self._auto = None
             self.cmap_var.set("gray")
             self.min_var.set("")
             self.max_var.set("")
@@ -795,9 +1015,10 @@ class LayersBox(ttk.LabelFrame):
             self.cmap_source_label.grid_remove()
             self.lut_button.grid_remove()
             self.range_frame.grid()
-            self._draw_preview("gray")
+            self.cmap_preview.grid_remove()
             self.error_var.set("")
             return
+        self.cmap_preview.grid()  # seen only while the card is hidden
         label = info.get("source") is not None
         if label:  # a label layer follows its index table: no colormap combo, no range
             self.cmap_combo.grid_remove()
@@ -806,17 +1027,17 @@ class LayersBox(ttk.LabelFrame):
             self.cmap_source_label.grid()
             self.lut_button.grid()
             self.range_frame.grid_remove()
-            self._draw_preview("labels")
+            self._draw_alone_preview("labels", info.get("label_colors"))
         else:
             self.cmap_source_label.grid_remove()
             self.lut_button.grid_remove()
             self.cmap_combo.grid()
             self.cmap_combo.configure(state="readonly", values=tuple(info["cmaps"]))
-            if info["cmap"] == LABELS_CMAP:
+            if colormaps.is_discrete(info["cmap"]):
                 self.range_frame.grid_remove()
             else:
                 self.range_frame.grid()
-            self._draw_preview(str(info["cmap"]))
+            self._draw_alone_preview(str(info["cmap"]))
         self.min_entry.configure(state="normal")
         self.max_entry.configure(state="normal")
         self.preset_combo.configure(state="readonly")
@@ -826,12 +1047,11 @@ class LayersBox(ttk.LabelFrame):
         used = info.get("used")
         key = (row["id"], info["cmap"], info["window"], used)
         if key != self._synced:  # do not overwrite what the user is typing on unrelated redraws
+            window = info["window"]
+            same = self._synced is not None and (self._synced[0], self._synced[2]) == (row["id"], window)
             self._synced = key
             self.cmap_var.set(info["cmap"])
-            window = info["window"]
-            self.min_var.set("" if window is None else _fmt(window[0]))
-            self.max_var.set("" if window is None else _fmt(window[1]))
-            self._typed = (self.min_var.get(), self.max_var.get())
+            self._show_range(window, used, same)
             if window is None:
                 self.preset_var.set(next(iter(WINDOW_PRESETS)))
             self.error_var.set("")
@@ -839,6 +1059,31 @@ class LayersBox(ttk.LabelFrame):
                 self.histogram.set_window(used[0], used[1])
         if not label:
             self._refresh_histogram(row["id"], used, info.get("range"), bool(info.get("computing")))
+
+    def _show_range(self, window, used, same: bool) -> None:
+        """Min and Max show the range in use: the typed window, else the automatic one (gray).
+
+        ``same``: the row and its window are as shown before (only the automatic range moved); a number
+        the user is typing is then kept.
+        """
+        shown = window if window is not None else used
+        texts = ("", "") if shown is None else (_fmt(shown[0]), _fmt(shown[1]))
+        self._auto = (texts, (float(used[0]), float(used[1]))) if window is None and used is not None else None
+        try:
+            focus = self.focus_get()
+        except (KeyError, tk.TclError):
+            focus = None
+        typing = same and focus in (self.min_entry, self.max_entry)
+        for var, text, before in zip((self.min_var, self.max_var), texts, self._typed):
+            if not (typing and var.get() != before):
+                var.set(text)
+        self._typed = texts
+        self._tint_range()
+
+    def _tint_range(self) -> None:
+        for index, (var, entry) in enumerate(((self.min_var, self.min_entry), (self.max_var, self.max_entry))):
+            auto = self._auto is not None and var.get() == self._auto[0][index]
+            entry.configure(foreground=_AUTO_GRAY if auto else "")
 
     def _sync_scope(self, info: Optional[dict]) -> None:
         usable = callable(getattr(self._callbacks, "on_viewer_style_scope", None))
@@ -885,13 +1130,24 @@ class LayersBox(ttk.LabelFrame):
         if used is not None:
             self.histogram.set_window(used[0], used[1])
 
-    def _draw_preview(self, name: str) -> None:
+    def _draw_alone_preview(self, name: str, label_colors: Optional[list] = None) -> None:
+        """The strip in the Colormap section, for a row whose card (with its own strip) is hidden."""
+        if not self.colormap_card.winfo_manager():
+            self._draw_preview(name, label_colors)
+
+    def _draw_preview(self, name: str, label_colors: Optional[list] = None) -> None:
+        """The strip of a colormap; for "labels" the layer's own colors when it has them."""
+        own = tuple(tuple(int(c) for c in rgb) for rgb in label_colors or ())
         revision = colormaps.revision()  # a saved map may change under the same name
-        if (self._preview_name, self._preview_revision) == (name, revision) and self._preview_img is not None:
+        key = (name, revision, own)
+        if (self._preview_name, self._preview_revision, self._preview_colors) == key and self._preview_img is not None:
             return
-        n = 128
-        if name == LABELS_CMAP:
-            table = label_colour_table(13)[1:]
+        n = max(128, len(own))
+        listed = colormaps.label_list(name)
+        if listed is not None:  # N colors in index order, each at least one pixel wide
+            own, n = tuple(tuple(int(c) for c in rgb) for rgb in listed), max(128, len(listed))
+        if name == LABELS_CMAP or listed is not None:
+            table = own or label_color_table(13)[1:]
             cols = [tuple(int(c) for c in table[min(i * len(table) // n, len(table) - 1)]) for i in range(n)]
         else:
             lut = colormap_table(name)
@@ -907,6 +1163,7 @@ class LayersBox(ttk.LabelFrame):
         self._preview_img = img
         self._preview_name = name
         self._preview_revision = revision
+        self._preview_colors = key[2]
         self._rescale_preview(int(self.cmap_preview.winfo_width()))
 
     def _rescale_preview(self, width: int) -> None:
@@ -938,6 +1195,13 @@ class LayersBox(ttk.LabelFrame):
         layer_id = chosen[0] if chosen else None
         if layer_id == self._selected:
             return  # the echo of a refresh
+        self._choose(layer_id)
+
+    def select_base(self) -> None:
+        """Select the scan's row, as a click on it does."""
+        self._choose(next((r["id"] for r in self._rows if r["base"]), None))
+
+    def _choose(self, layer_id: Optional[str]) -> None:
         self._end_opacity_drag()  # a pending value goes to the OLD layer
         self._apply_opacity_text(self._opacity_owner)  # so does a typed value, if the old layer still exists
         self._opacity_owner = None  # the field is filled for the new layer
@@ -1078,6 +1342,7 @@ class LayersBox(ttk.LabelFrame):
 
     def _on_auto(self) -> None:
         self.preset_var.set(next(iter(WINDOW_PRESETS)))
+        self._synced = None  # the fields show the automatic values again
         self._apply(window=None)
 
     def _on_hist_change(self, vmin: float, vmax: float) -> None:
@@ -1089,13 +1354,13 @@ class LayersBox(ttk.LabelFrame):
             self.apply_style()
 
     def import_lut(self) -> None:
-        """Choose a colour table file for the selected label layer (ITK-SNAP, FreeSurfer, dseg.tsv, .ctbl)."""
+        """Choose a color table file for the selected label layer (ITK-SNAP, FreeSurfer, dseg.tsv, .ctbl)."""
         row = self._row(self._selected)
         if row is None or row["kind"] != "label":
             return
         path = filedialog.askopenfilename(
-            parent=self, title="Colour table",
-            filetypes=[("Colour tables", "*.txt *.tsv *.ctbl *.json *.lut"), ("All files", "*")],
+            parent=self, title="Color table",
+            filetypes=[("Color tables", "*.txt *.tsv *.ctbl *.json *.lut"), ("All files", "*")],
         )
         if not path:
             return
@@ -1108,15 +1373,18 @@ class LayersBox(ttk.LabelFrame):
         self._after_change()
 
     def apply_style(self) -> None:
-        """Send the colormap and range; empty Min and Max mean the automatic window."""
+        """Send the colormap and range; empty or untouched automatic Min and Max mean the automatic window."""
         row = self._style_row()
         if row is None:
             return
         lo_text, hi_text = self.min_var.get().strip(), self.max_var.get().strip()
-        window = None
-        if lo_text or hi_text:
+        auto = self._auto if self._synced is not None and self._synced[0] == row["id"] else None
+        window = None  # both empty, or both as the automatic range shows them: Auto stays
+        if (lo_text or hi_text) and (auto is None or (lo_text, hi_text) != auto[0]):
             try:
-                lo, hi = float(lo_text), float(hi_text)
+                # a field left as Auto filled it keeps the exact value, not its shortened text
+                lo, hi = (auto[1][i] if auto is not None and text == auto[0][i] else float(text)
+                          for i, text in enumerate((lo_text, hi_text)))
             except ValueError:
                 self.error_var.set(f"Min and Max: got {lo_text!r} and {hi_text!r}, expected two numbers or both empty")
                 return
@@ -1128,4 +1396,6 @@ class LayersBox(ttk.LabelFrame):
         if row["kind"] != "label":
             fields["cmap"] = str(self.cmap_var.get())
         self._typed = (self.min_var.get(), self.max_var.get())
+        if window is None:
+            self._synced = None  # filled again with the automatic range
         self._apply(**fields)

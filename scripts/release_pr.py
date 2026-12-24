@@ -449,7 +449,7 @@ def main() -> int:
     if not args.allow_dirty and not args.dry_run:
         require_clean_worktree()
     else:
-        logger.warning("⚠️  Dirty working tree allowed (dry-run or --allow-dirty).")
+        logger.warning("Dirty working tree allowed (dry-run or --allow-dirty).")
 
     branch = get_current_branch()
     upstream_owner, upstream_repo = parse_owner_repo(get_remote_url(args.remote_upstream))

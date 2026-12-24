@@ -1,4 +1,4 @@
-"""One real click on Play starts playback (ButtonPress-1 / ButtonRelease-1 at the button's centre).
+"""One real click on Play starts playback (ButtonPress-1 / ButtonRelease-1 at the button's center).
 
 Xvfb, BRKRAW_VIEWER_SMOKE=1; the 4D phantom window of test_paint_tool_gui.py (every frame loaded).
 """

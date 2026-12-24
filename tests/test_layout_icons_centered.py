@@ -1,4 +1,4 @@
-"""The three layout icons are centred in equal-sized buttons (WI-0658)."""
+"""The three layout icons are centered in equal-sized buttons (WI-0658)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def toggles(gui_gate):
     root.destroy()
 
 
-def test_icons_centred_and_sizes_stable(toggles):
+def test_icons_centered_and_sizes_stable(toggles):
     base = None
     for sel in vl.LAYOUTS + (vl.LAYOUT_2X2,):
         toggles.select(sel)

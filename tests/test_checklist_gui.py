@@ -40,6 +40,7 @@ from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequ
 from brkraw_viewer.core.roi import RoiDrag, roi_mask
 from brkraw_viewer.ui.main import MainWindow
 from brkraw_viewer.utils.orientation import reorient_to_ras
+from tk_close import close_root as _destroy_root
 
 GB = 1024 * 1024 * 1024
 N = 5
@@ -100,7 +101,7 @@ class Gui:
         self.root.update()
 
     def xy_of(self, plane, row, col):
-        """Canvas pixel at the centre of image pixel (row, col) of a view."""
+        """Canvas pixel at the center of image pixel (row, col) of a view."""
         img_h, img_w, ox, oy, tw, th = self.views[plane]._render_state
         return (int(ox + (col + 0.5) * tw / img_w), int(oy + (img_h - 1 - row + 0.5) * th / img_h))
 
@@ -164,30 +165,6 @@ def find_roi_radio(right, text):
     found.append(box.all_tool_buttons[tools[text]])
     assert len(found) == 1, f"ROI button {text!r}: found {len(found)}"
     return found[0]
-
-
-def _destroy_root(root):
-    """Cancel pending callbacks one by one, then always destroy the root.
-
-    A root left alive stays tkinter's default root; ImageTk.PhotoImage (no master) would bind the next
-    test's icons to it and the next window fails with 'image "pyimageN" does not exist'.
-    """
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)  # pending resize/poll callbacks would outlive the root
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 @pytest.fixture
@@ -284,8 +261,9 @@ def test_s3_roi_buttons_decide_whether_a_click_moves_the_crosshair(gui):
         before = gui.idx()
         assert gui.right._roi_tool_var.get() == tool  # the new choice replaced the old one
         assert gui.right._roi_drag.tool == tool
-        gui.click("xy", (row + 3) % SHAPE[1], (col + 4) % SHAPE[0])
-        assert gui.idx() == before, tool
+        there = ((row + 3) % SHAPE[1], (col + 4) % SHAPE[0])
+        gui.click("xy", *there)
+        assert gui.idx() == (there[1], there[0], before[2]), tool  # the release moves the crosshair
     gui.choose("Off")
     assert gui.right._roi_drag.tool == "off"
     gui.click("xy", 2, 3)

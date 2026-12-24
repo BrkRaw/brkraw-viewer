@@ -102,7 +102,7 @@ def select_inputs(inputs: Sequence[str], task_index: Optional[int]) -> List[Tupl
 
 
 def fixed_indices(shape: Sequence[int]) -> List[Tuple[int, int, int]]:
-    """Deterministic voxel indices: corners, centre and quarter points of the first three axes."""
+    """Deterministic voxel indices: corners, center and quarter points of the first three axes."""
     dims = [int(n) for n in shape[:3]]
     out: List[Tuple[int, int, int]] = []
     for fi in _FRACTIONS:

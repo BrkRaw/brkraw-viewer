@@ -52,7 +52,7 @@ by extensions; they are not a versioned API:
 - Temporary ROIs (**provisional**, may change; the stage-4 handle is separate):
   - `app.set_roi(shape, geometry, axis=2, index=None)`: `shape` is `"rect"`
     (`geometry = (u0, u1, v0, v1)`, inclusive pixels) or `"ellipse"`
-    (`(cu, cv, ru, rv)`: centre and radii). Pixels are those of display slice
+    (`(cu, cv, ru, rv)`: center and radii). Pixels are those of display slice
     `index` (default: the shown one) on `axis` (0, 1 or 2 of the RAS-reoriented
     grid), laid out like `volume.take(index, axis)`. A ROI past the slice edge is
     clipped. Raises `ValueError` for a bad shape, geometry or index, or with no

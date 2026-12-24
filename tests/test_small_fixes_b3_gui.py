@@ -44,7 +44,7 @@ def test_s2_status_after_each_added_roi_is_drawn(gui):
 def test_s3_voxel_tab_always_shown_and_button_clear_of_the_statistics(tk_root, width):
     panel, _page = _filled(tk_root, width=width)
     for n in range(1, 13):
-        panel.add_roi(f"R{n}", label=f"ROI{n}", colour="#ff0000")
+        panel.add_roi(f"R{n}", label=f"ROI{n}", color="#ff0000")
     for key in ("R12", "R6", "voxel", "R1"):
         panel.select(key, notify=False)
         tk_root.update()

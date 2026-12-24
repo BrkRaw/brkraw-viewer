@@ -20,7 +20,7 @@ def _brute_rect(shape, u0, u1, v0, v1):
 
 @pytest.mark.parametrize("shape", [(5, 5), (6, 4), (7, 8)])
 @pytest.mark.parametrize("box", [(1, 2.5, 0, 1), (2.5, 1, 1, 0), (0.5, 0.5, 0, 3), (-1, 10, -1, 10), (1.2, 3.8, 0.9, 2.1)])
-def test_rect_centre_rule_odd_and_even(shape, box):
+def test_rect_center_rule_odd_and_even(shape, box):
     m = roi.rect_mask(shape, *box)
     assert m.dtype == bool and m.shape == shape
     np.testing.assert_array_equal(m, _brute_rect(shape, *box))
@@ -35,7 +35,7 @@ def test_rect_examples_from_spec():
 @pytest.mark.parametrize("shape, c, r, expect", [
     ((5, 5), (2, 2), (1, 1), 5),
     ((5, 5), (2, 2), (2, 2), 13),
-    ((6, 6), (2.5, 2.5), (1, 1), 4),       # even size, centre between voxels
+    ((6, 6), (2.5, 2.5), (1, 1), 4),       # even size, center between voxels
     ((6, 6), (2.5, 2.5), (1.5, 1.5), 4),       # 0.25 + 2.25 = 2.5 > 1.5**2: the 8 side voxels are out
     ((6, 6), (2.5, 2.5), (1.6, 1.6), 12),      # 2.5 <= 2.56: they are in
     ((7, 5), (3, 2), (3, 1), 9),

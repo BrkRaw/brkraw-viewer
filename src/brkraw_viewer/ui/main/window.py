@@ -13,12 +13,26 @@ from .top import TopBar
 from .subject_bar import SubjectBar
 from .sidebar import Sidebar
 from .nifti_navigator import NiftiNavigator
+from .orientation import OrientationSection
 from .tabs import TabsArea
 from .status import StatusBar
 from brkraw_viewer.ui.windows.task_progress import TaskProgressWindow
 from brkraw_viewer.ui.windows.worker_log import WorkerLogWindow
 from brkraw_viewer.ui.windows.study_info import StudyInfoWindow
 from brkraw_viewer.ui.windows.registry_window import RegistryWindow
+from brkraw_viewer.ui.windows.pv_session import PvSessionWindow
+
+
+def _cancel_delayed_calls(interp: Any) -> None:
+    """Drop every pending after/after_idle call of a destroyed window: its Tcl command is gone with the widget.
+
+    ``after cancel`` is called directly: ``after_cancel`` would also delete commands their widgets own.
+    """
+    try:
+        for job in interp.splitlist(interp.call("after", "info")):
+            interp.call("after", "cancel", job)
+    except tk.TclError:
+        pass
 
 
 class MainWindow(ttk.Frame):
@@ -36,6 +50,7 @@ class MainWindow(ttk.Frame):
         self._registry_window: Optional[RegistryWindow] = None
         self._task_window: Optional[TaskProgressWindow] = None
         self._worker_log_window: Optional[WorkerLogWindow] = None
+        self._pv_window: Optional[PvSessionWindow] = None
 
         self._build()
         self.pack(fill="both", expand=True)
@@ -58,6 +73,7 @@ class MainWindow(ttk.Frame):
             on_open_registry=self._cb.on_open_registry,
             on_open_nifti_folder=getattr(self._cb, "on_open_nifti_folder", None),
             on_open_nifti_file=getattr(self._cb, "on_open_nifti_file", None),
+            on_open_pv_session=getattr(self._cb, "on_open_pv_session", None),
             preset_callbacks=self._cb if hasattr(self._cb, "viewer_preset_names") else None,
         )
         self.top.pack(side="top", fill="x")
@@ -97,15 +113,19 @@ class MainWindow(ttk.Frame):
         self._left = ttk.Frame(paned)
         self._left.columnconfigure(0, weight=1)
         self._left.columnconfigure(1, weight=0)
-        self._left.rowconfigure(0, weight=1)
+        self._left.rowconfigure(1, weight=1)  # the list takes, and gives, the height
         self._left_open = True
         self._left_width: Optional[int] = None  # remembered open width
         self._left_applied = False
         self._auto_width: int | None = None
         self._last_sash: int | None = None
         self._left_handle = ttk.Button(self._left, text="\u25c2", width=2, command=self.toggle_left_panel)
-        self._left_handle.grid(row=0, column=1, sticky="ns", padx=(2, 0))
+        self._left_handle.grid(row=0, column=1, rowspan=2, sticky="ns", padx=(2, 0))
         self._left_tip = Tooltip(self._left_handle, "Show or hide the file panel")
+
+        # Above the list (created first: the Tab order follows the screen).
+        self.orientation = OrientationSection(self._left, callbacks=self._cb)
+        self.orientation.grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
         self.sidebar = Sidebar(
             self._left,
@@ -125,7 +145,7 @@ class MainWindow(ttk.Frame):
             self.tabs.register_tab(title, lambda parent, b=builder: b(parent, self._cb))
         self.tabs.build_tabs()
 
-        self.sidebar.grid(row=0, column=0, sticky="nsew", in_=self._left)
+        self.sidebar.grid(row=1, column=0, sticky="nsew", in_=self._left)
         paned.add(self._left, weight=0)
         paned.add(self.tabs, weight=1)
         self._paned = paned
@@ -201,9 +221,11 @@ class MainWindow(ttk.Frame):
     def _apply_left_state(self) -> None:
         panel = self._left_panel()
         if self._left_open:
+            self.orientation.grid()
             panel.grid()
             self._left_handle.configure(text="\u25c2")
         else:
+            self.orientation.grid_remove()
             panel.grid_remove()
             self._left_handle.configure(text="\u25b8")
 
@@ -290,10 +312,12 @@ class MainWindow(ttk.Frame):
                 self._cb.on_close()
         except Exception:
             pass
+        interp = self.tk
         try:
             self.winfo_toplevel().destroy()
         except Exception:
             pass
+        _cancel_delayed_calls(interp)
 
     def _required_width(self) -> int:
         """Width at which the side panel and a minimum viewport width fit (0 when unknown)."""
@@ -339,8 +363,12 @@ class MainWindow(ttk.Frame):
     def _viewer_tab(self):
         return getattr(self.tabs.get_tab("Viewer"), "_tab_instance", None)
 
+    def _look_sections(self, top) -> dict:
+        """The sections a saved look remembers: the side panel's and Orientation of the left panel."""
+        return {**top.sections, "Orientation": self.orientation.section}
+
     def capture_window_look(self) -> dict:
-        """Window size, panels, sections and 3D quality as shown."""
+        """Window size, panels, sections, 3D quality and axis guide as shown."""
         root = self.winfo_toplevel()
         root.update_idletasks()
         look: dict = {}
@@ -356,10 +384,11 @@ class MainWindow(ttk.Frame):
         top, right = tab.top, tab.right
         look["side_panel"] = {
             "open": top.panel_open, "width": top.chosen_width, "layers_height": top.chosen_layers_height,
-            "sections": {title: sec.expanded for title, sec in top.sections.items()},
+            "sections": {title: sec.expanded for title, sec in self._look_sections(top).items()},
         }
         look["timecourse"] = right.timecourse_look()
-        look["view3d"] = {"quality": right.pane3d.quality}
+        look["view3d"] = {"quality": right.pane3d.quality, "axis_guide": bool(right.pane3d.guide_var.get())}
+        look["mosaic_order"] = right.mosaic_order()
         return look
 
     def apply_window_look(self, look: dict) -> None:
@@ -382,7 +411,7 @@ class MainWindow(ttk.Frame):
         top, right = tab.top, tab.right
         side = look.get("side_panel", {})
         for title, expanded in side.get("sections", {}).items():
-            section = top.sections.get(title)
+            section = self._look_sections(top).get(title)
             if section is not None:
                 section.set_expanded(expanded)
         if "width" in side:
@@ -401,12 +430,16 @@ class MainWindow(ttk.Frame):
             right.apply_timecourse_look(look["timecourse"])
         if "fps" in look:
             right.set_fps(look["fps"])
+        if "mosaic_order" in look:
+            right.set_mosaic_order(look["mosaic_order"])
         if "quality" in look.get("view3d", {}):
             right.pane3d.set_quality(look["view3d"]["quality"])
+        if "axis_guide" in look.get("view3d", {}):
+            right.pane3d.set_axis_guide(look["view3d"]["axis_guide"])
         state = getattr(self._cb, "state", None)
         if "orientation" in look and state is not None:  # what is in effect (a locked space keeps its own)
-            top.set_flip_values(state.viewer.flip_x, state.viewer.flip_y, state.viewer.flip_z)
-            top.set_space(state.viewer.space)
+            self.orientation.set_flip_values(state.viewer.flip_x, state.viewer.flip_y, state.viewer.flip_z)
+            self.orientation.set_space(state.viewer.space)
         cross = look.get("crosshair", {})
         if cross:
             top.set_crosshair(cross.get("show"), cross.get("style"))
@@ -509,6 +542,15 @@ class MainWindow(ttk.Frame):
         if self._registry_window is not None and self._registry_window.winfo_exists():
             self._registry_window.set_status(text)
 
+    def show_pv_sessions(self, datasets: Sequence[Any], on_open: Any) -> None:
+        self.close_pv_sessions()
+        self._pv_window = PvSessionWindow(self.winfo_toplevel(), datasets, on_open)
+
+    def close_pv_sessions(self) -> None:
+        if self._pv_window is not None:
+            self._pv_window.destroy()
+            self._pv_window = None
+
     def prompt_open_folder(self) -> Optional[Path]:
         path_str = filedialog.askdirectory(title="Select dataset folder")
         return Path(path_str) if path_str else None
@@ -571,7 +613,7 @@ class MainWindow(ttk.Frame):
             )
             self.sidebar.cancel_pending_open()
             self.sidebar.grid_remove()
-            self.nifti_nav.grid(row=0, column=0, sticky="nsew", in_=self._left)
+            self.nifti_nav.grid(row=1, column=0, sticky="nsew", in_=self._left)
         self.nifti_nav.set_tree(tree, select)
         self.unfold_left_panel()
 
@@ -581,7 +623,7 @@ class MainWindow(ttk.Frame):
         self.nifti_nav.grid_forget()
         self.nifti_nav.destroy()
         self.nifti_nav = None
-        self.sidebar.grid(row=0, column=0, sticky="nsew", in_=self._left)
+        self.sidebar.grid(row=1, column=0, sticky="nsew", in_=self._left)
         self._apply_left_state()
 
     def nifti_navigator_active(self) -> bool:
@@ -592,16 +634,10 @@ class MainWindow(ttk.Frame):
             self.nifti_nav.select_path(path, notify=False)
 
     def set_viewer_space(self, space: str) -> None:
-        tab = self.tabs.get_tab("Viewer")
-        target = getattr(tab, "_tab_instance", None)
-        if target is not None and hasattr(target, "set_space"):
-            target.set_space(space)
+        self.orientation.set_space(space)
 
     def set_viewer_space_locked(self, locked: bool, tooltip: str = "") -> None:
-        tab = self.tabs.get_tab("Viewer")
-        target = getattr(tab, "_tab_instance", None)
-        if target is not None and hasattr(target, "set_space_locked"):
-            target.set_space_locked(locked, tooltip)
+        self.orientation.set_space_locked(locked, tooltip)
 
     def set_scan_list(self, scan_ids: Sequence[Any]) -> None:
         self.sidebar.set_scan_list(list(scan_ids))
@@ -728,11 +764,18 @@ class MainWindow(ttk.Frame):
             target.set_3d(provider, key)
 
     def set_viewer_rois(self, rois: list | None) -> None:
-        """Draw the ROI outlines: ``(id, shape, geometry, axis, colour, visible)`` each."""
+        """Draw the ROI outlines: ``(id, shape, geometry, axis, color, visible)`` each."""
         tab = self.tabs.get_tab("Viewer")
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "right"):
             target.right.set_rois(rois or [])
+
+    def set_viewer_roi_slices(self, slices: dict | None) -> None:
+        """``{ROI id: (axis, first, last)}``: the slices each ROI covers, for the mosaic tiles."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "right"):
+            target.right.set_roi_slices(slices or {})
 
     def viewer_timecourse_panel(self):
         """The Timecourse panel under the viewports of the Viewer tab, or None."""
@@ -764,17 +807,14 @@ class MainWindow(ttk.Frame):
             top.tool_box.set_tool("square")
 
     def set_viewer_roi_list(self, entries: list | None, active: str | None) -> None:
-        """Fill the ROI list of the ROI tool box: ``(id, colour, shape, n_voxels)`` each."""
+        """Fill the ROI list of the ROI tool box: ``(id, color, shape, n_voxels)`` each."""
         tab = self.tabs.get_tab("Viewer")
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "top"):
             target.top.tool_box.set_roi_list(entries or [], active)
 
     def set_viewer_subject_enabled(self, enabled: bool) -> None:
-        tab = self.tabs.get_tab("Viewer")
-        target = getattr(tab, "_tab_instance", None)
-        if target is not None and hasattr(target, "set_subject_enabled"):
-            target.set_subject_enabled(enabled)
+        self.orientation.set_subject_enabled(enabled)
 
     def set_viewer_status(self, text: str) -> None:
         tab = self.tabs.get_tab("Viewer")
@@ -783,10 +823,7 @@ class MainWindow(ttk.Frame):
             target.set_status(text)
 
     def set_viewer_subject_values(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
-        tab = self.tabs.get_tab("Viewer")
-        target = getattr(tab, "_tab_instance", None)
-        if target is not None and hasattr(target, "set_subject_values"):
-            target.set_subject_values(subject_type, pose_primary, pose_secondary)
+        self.orientation.set_subject_values(subject_type, pose_primary, pose_secondary)
 
     def set_viewer_rgb_state(self, *, enabled: bool, active: bool) -> None:
         tab = self.tabs.get_tab("Viewer")
@@ -832,6 +869,7 @@ class MainWindow(ttk.Frame):
             target.set_flatten(enabled)
 
     def set_viewer_controls_enabled(self, enabled: bool) -> None:
+        self.orientation.set_controls_enabled(enabled)
         tab = self.tabs.get_tab("Viewer")
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "set_controls_enabled"):

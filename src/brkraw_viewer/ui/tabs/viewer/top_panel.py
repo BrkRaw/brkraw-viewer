@@ -9,7 +9,6 @@ from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 from brkraw_viewer.ui.tabs.viewer.layers_box import LayersBox
 from brkraw_viewer.ui.tabs.viewer.layout import (
-    BUTTON_WIDTH,
     COL_GAP,
     FRAME_PAD,
     DEFAULT_PANEL_WIDTH,
@@ -126,7 +125,7 @@ class ViewerTopPanel(ttk.Frame):
 
         def section(title: str, expanded: bool) -> CollapsibleSection:
             sec = CollapsibleSection(self._inner, title, expanded=expanded, dense=dense,
-                                     on_toggle=lambda _o: self._after_fold())
+                                     on_toggle=lambda o, t=title: self._on_section_toggle(t, o))
             sec.grid(row=len(self._sections), column=0, sticky="ew", pady=(0, section_gap))
             sec.body.columnconfigure(0, weight=1)
             self._sections[title] = sec
@@ -134,111 +133,15 @@ class ViewerTopPanel(ttk.Frame):
 
         # Created in screen order, so the Tab order follows the order on the screen.
         sec_control = section("Control", True)
-        sec_orientation = section("Orientation", False)
+        sec_colormap = section("Colormap", False)
         sec_tool = section("ROI tool", True)
         sec_segment = section("Segment tool", False)
-
-        self.orientation_frame = ttk.Frame(sec_orientation.body, padding=FRAME_PAD)
-        self.orientation_frame.grid(row=0, column=0, sticky="nsew")
-        two_columns(self.orientation_frame)
-
-        ttk.Label(self.orientation_frame, text="Space").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
-        space_radio_frame = ttk.Frame(self.orientation_frame)
-        space_radio_frame.grid(row=0, column=1, sticky="ew")
-        self._space_var = tk.StringVar(master=self, value="scanner")
-        self._space_radios: dict = {}
-        for idx, (label, value) in enumerate((("raw", "raw"), ("scanner", "scanner"), ("subject_ras", "subject_ras"))):
-            radio = ttk.Radiobutton(
-                space_radio_frame,
-                text=label,
-                value=value,
-                command=lambda v=value: self._on_space(callbacks, v),
-                variable=self._space_var,
-            )
-            # Two rows keep the section within the default width with wide fonts.
-            if idx < 2:
-                radio.grid(row=0, column=idx, sticky="w", padx=(0, 4))
-            else:
-                radio.grid(row=1, column=0, columnspan=2, sticky="w")
-            self._space_radios[value] = radio
-        self.space_lock_tip = ""
-
-        ttk.Label(self.orientation_frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
-        self._subject_type_var = tk.StringVar(master=self, value="Biped")
-        self._subject_type_combo = ttk.Combobox(
-            self.orientation_frame,
-            textvariable=self._subject_type_var,
-            state="readonly",
-            values=("Biped", "Quadruped", "Phantom", "Other", "OtherAnimal"),
-            width=7,
-        )
-        self._subject_type_combo.grid(row=1, column=1, sticky="ew", pady=(ROW_GAP, 0))
-        self._subject_type_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
-
-        ttk.Label(self.orientation_frame, text="Pose").grid(row=2, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
-        pose_row = ttk.Frame(self.orientation_frame)
-        pose_row.grid(row=2, column=1, sticky="ew", pady=(ROW_GAP, 0))
-        pose_row.columnconfigure(0, weight=1, uniform="viewer_pose_cols")
-        pose_row.columnconfigure(1, weight=1, uniform="viewer_pose_cols")
-        self._pose_primary_var = tk.StringVar(master=self, value="Head")
-        self._pose_secondary_var = tk.StringVar(master=self, value="Supine")
-        self._pose_primary_combo = ttk.Combobox(
-            pose_row,
-            textvariable=self._pose_primary_var,
-            state="readonly",
-            values=("Head", "Foot"),
-            width=7,
-        )
-        self._pose_primary_combo.grid(row=0, column=0, sticky="ew", padx=(0, COL_GAP))
-        self._pose_primary_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
-        self._pose_secondary_combo = ttk.Combobox(
-            pose_row,
-            textvariable=self._pose_secondary_var,
-            state="readonly",
-            values=("Supine", "Prone", "Left", "Right"),
-            width=7,
-        )
-        self._pose_secondary_combo.grid(row=0, column=1, sticky="ew", padx=(COL_GAP, 0))
-        self._pose_secondary_combo.bind("<<ComboboxSelected>>", lambda *_: self._on_subject_change(callbacks))
-
-        ttk.Label(self.orientation_frame, text="Flip").grid(row=3, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
-        flip_row = ttk.Frame(self.orientation_frame)
-        flip_row.grid(row=3, column=1, sticky="ew", pady=(ROW_GAP, 0))
-        self._flip_x_var = tk.BooleanVar(master=self, value=False)
-        self._flip_y_var = tk.BooleanVar(master=self, value=False)
-        self._flip_z_var = tk.BooleanVar(master=self, value=False)
-        ttk.Checkbutton(
-            flip_row,
-            text="X",
-            variable=self._flip_x_var,
-            command=lambda: self._on_flip(callbacks, "x"),
-        ).grid(row=0, column=0, sticky="w", padx=(0, 2))
-        ttk.Checkbutton(
-            flip_row,
-            text="Y",
-            variable=self._flip_y_var,
-            command=lambda: self._on_flip(callbacks, "y"),
-        ).grid(row=0, column=1, sticky="w", padx=(0, 2))
-        ttk.Checkbutton(
-            flip_row,
-            text="Z",
-            variable=self._flip_z_var,
-            command=lambda: self._on_flip(callbacks, "z"),
-        ).grid(row=0, column=2, sticky="w")
-
-        self._reset_button = ttk.Button(
-            flip_row,
-            text="RESET",
-            width=BUTTON_WIDTH,
-            command=lambda: self._on_subject_reset(callbacks),
-        )
-        flip_row.columnconfigure(3, weight=1)
-        self._reset_button.grid(row=0, column=4, sticky="e", padx=(2, 0))
 
         self.segment_box = SegmentToolBox(sec_segment.body, callbacks=callbacks)
         self.segment_box.grid(row=0, column=0, sticky="nsew")
         self.tool_box = RoiToolBox(sec_tool.body, callbacks=callbacks, segment=self.segment_box)
         self.tool_box.grid(row=0, column=0, sticky="nsew")
+        self.segment_box.set_scan_selector(lambda: self.layers_box.select_base())
 
         self.control_frame = ttk.Frame(sec_control.body, padding=frame_pad)
         self.control_frame.grid(row=0, column=0, sticky="nsew")
@@ -254,7 +157,7 @@ class ViewerTopPanel(ttk.Frame):
         checks_row = ttk.Frame(self.control_frame)
         checks_row.grid(row=0, column=0, columnspan=2, sticky="w")
         self._checks_row = checks_row
-        # Crosshair line: check, colour, line style, width, Gap. Nothing is stretched; the comboboxes are
+        # Crosshair line: check, color, line style, width, Gap. Nothing is stretched; the comboboxes are
         # only as wide as their longest value. Gap drops to a second line when the first does not fit.
         self._ch_check = ttk.Checkbutton(
             checks_row,
@@ -277,7 +180,7 @@ class ViewerTopPanel(ttk.Frame):
         self._ch_pixel = tk.PhotoImage(master=self, width=1, height=1)
         self._ch_swatch = tk.Button(
             checks_row, image=self._ch_pixel, width=side - 2, height=side - 2, relief=tk.SUNKEN, bd=1,
-            command=lambda: self._pick_crosshair_colour(callbacks),
+            command=lambda: self._pick_crosshair_color(callbacks),
             bg="#%02x%02x%02x" % self._ch_color, activebackground="#%02x%02x%02x" % self._ch_color,
         )
         self._ch_swatch.grid(row=0, column=1, padx=(0, 4))
@@ -291,10 +194,10 @@ class ViewerTopPanel(ttk.Frame):
         self._ch_width.bind("<<ComboboxSelected>>", lambda _e: self._on_crosshair_style(callbacks))
         self._ch_style.bind("<<ComboboxSelected>>", lambda _e: self._on_crosshair_style(callbacks))
         self._ch_tips = [
-            Tooltip(self._ch_swatch, "Crosshair colour"),
+            Tooltip(self._ch_swatch, "Crosshair color"),
             Tooltip(self._ch_style, "Line style"),
             Tooltip(self._ch_width, "Line width in pixels"),
-            Tooltip(self._ch_gap, "Leave the centre of the crosshair open"),
+            Tooltip(self._ch_gap, "Leave the center of the crosshair open"),
         ]
         self._crosshair_var.trace_add("write", lambda *_a: self._sync_crosshair_state())
         self._sync_crosshair_state()
@@ -373,7 +276,7 @@ class ViewerTopPanel(ttk.Frame):
         self.layers_frame.rowconfigure(0, weight=1)
         self.layers_box = LayersBox(
             self.layers_frame, callbacks=callbacks, on_changed=self.tool_box.refresh,
-            style_parent=self.layer_style_frame,
+            style_parent=self.layer_style_frame, card_parent=sec_colormap.body,
         )
         self.layers_box.grid(row=0, column=0, sticky="nsew")
         # The Zoom and Opacity sliders end at the same x: the Layer frame insets its row, so the Zoom row
@@ -413,8 +316,8 @@ class ViewerTopPanel(ttk.Frame):
 
     def _all_open_width(self) -> int:
         """Width that fits every section expanded: handle, sash, vertical scrollbar and the widest section
-        (or the Layers box) with the crosshair line unwrapped. Measured with the bodies and the Colormap card
-        of an image layer shown for a moment."""
+        (or the Layers box) with the crosshair line unwrapped. Measured with the bodies and the Colormap section's
+        controls of an image layer shown for a moment."""
         hidden = [sec for sec in self._sections.values() if not sec.expanded]
         card: list = []
         try:
@@ -663,6 +566,7 @@ class ViewerTopPanel(ttk.Frame):
             canvas_width = int(self._canvas.winfo_width())
         canvas_width = max(canvas_width, 1)
         self._place_gap(canvas_width)
+        self.segment_box.paint.fit_width(canvas_width, self._inner)
         need = int(self._inner.winfo_reqwidth())
         width = max(canvas_width, need)
         self._canvas.itemconfigure(self._window, width=width)
@@ -748,7 +652,7 @@ class ViewerTopPanel(ttk.Frame):
         return self.panel_width() + self.MIN_VIEWPORT_WIDTH
 
     def _sync_crosshair_state(self) -> None:
-        """Colour, style, width and Gap follow the Crosshair check (their values stay)."""
+        """Color, style, width and Gap follow the Crosshair check (their values stay)."""
         on = bool(self._crosshair_var.get())
         try:
             self._ch_swatch.configure(state="normal" if on else "disabled")
@@ -759,7 +663,7 @@ class ViewerTopPanel(ttk.Frame):
             pass
 
     def _place_gap(self, canvas_width: int | None = None) -> None:
-        """Gap goes to a second line (under the colour button) when the first does not fit; no loop:
+        """Gap goes to a second line (under the color button) when the first does not fit; no loop:
         the choice depends only on the widths, and an unchanged choice does nothing."""
         try:
             if canvas_width is None:
@@ -828,9 +732,9 @@ class ViewerTopPanel(ttk.Frame):
         if callable(handler):
             handler(self.crosshair_style())
 
-    def _pick_crosshair_colour(self, callbacks) -> None:
-        from brkraw_viewer.ui.components import colour_picker
-        rgb = colour_picker.ask_colour(self, "#%02x%02x%02x" % self._ch_color, "Crosshair colour")
+    def _pick_crosshair_color(self, callbacks) -> None:
+        from brkraw_viewer.ui.components import color_picker
+        rgb = color_picker.ask_color(self, "#%02x%02x%02x" % self._ch_color, "Crosshair color")
         if rgb is None:
             return
         self._ch_color = tuple(int(c) for c in rgb)
@@ -896,100 +800,14 @@ class ViewerTopPanel(ttk.Frame):
         if callable(handler):
             handler(bool(self._dir_labels_var.get()))
 
-    def _on_flip(self, callbacks, axis: str) -> None:
-        var = getattr(self, f"_flip_{axis}_var", None)
-        if var is None:
-            return
-        handler = getattr(callbacks, "on_viewer_flip_change", None)
-        if callable(handler):
-            handler(axis, var.get())
-
-    def set_flip_values(self, x: bool, y: bool, z: bool) -> None:
-        self._flip_x_var.set(bool(x))
-        self._flip_y_var.set(bool(y))
-        self._flip_z_var.set(bool(z))
-
-    def _on_space(self, callbacks, value: str) -> None:
-        handler = getattr(callbacks, "on_viewer_space_change", None)
-        if callable(handler):
-            handler(value)
-
-    def _on_subject_reset(self, callbacks) -> None:
-        handler = getattr(callbacks, "on_viewer_subject_reset", None)
-        if callable(handler):
-            handler()
-
-    def _on_subject_change(self, callbacks) -> None:
-        handler = getattr(callbacks, "on_viewer_subject_change", None)
-        if callable(handler):
-            handler(
-                self._subject_type_var.get(),
-                self._pose_primary_var.get(),
-                self._pose_secondary_var.get(),
-            )
-
-    def set_space(self, space: str) -> None:
-        """Show the space in use on the buttons; the variable is set only, no change handler runs."""
-        if space in self._space_radios and str(self._space_var.get()) != space:
-            self._space_var.set(space)
-
-    def set_space_locked(self, locked: bool, tooltip: str = "") -> None:
-        """Fix the Space choice to subject_ras (raw and scanner disabled) while a NIfTI is part of the view."""
-        for value in ("raw", "scanner"):
-            radio = self._space_radios.get(value)
-            if radio is not None:
-                radio.configure(state="disabled" if locked else "normal")
-        self.space_lock_tip = tooltip if locked else ""
-        if locked:
-            self._space_var.set("subject_ras")
-        self._bind_space_tip(locked, tooltip)
-
-    def _bind_space_tip(self, locked: bool, text: str) -> None:
-        tip = getattr(self, "_space_tip", None)
-        if tip is None:
-            self._space_tip = {"win": None, "after": None}
-            for radio in self._space_radios.values():
-                radio.bind("<Enter>", lambda e: self._show_space_tip(e), add="+")
-                radio.bind("<Leave>", lambda e: self._hide_space_tip(), add="+")
-        if not locked:
-            self._hide_space_tip()
-
-    def _show_space_tip(self, event) -> None:
-        text = self.space_lock_tip
-        self._hide_space_tip()
-        if not text:
-            return
-        try:
-            win = tk.Toplevel(self)
-            win.wm_overrideredirect(True)
-            win.wm_geometry(f"+{event.x_root + 12}+{event.y_root + 14}")
-            tk.Label(win, text=text, background="#ffffe0", relief="solid", borderwidth=1, padx=4).pack()
-            self._space_tip["win"] = win
-        except tk.TclError:
-            self._space_tip["win"] = None
-
-    def _hide_space_tip(self) -> None:
-        tip = getattr(self, "_space_tip", None)
-        if tip and tip.get("win") is not None:
-            try:
-                tip["win"].destroy()
-            except tk.TclError:
-                pass
-            tip["win"] = None
-
-    def set_subject_enabled(self, enabled: bool) -> None:
-        state = "readonly" if enabled else "disabled"
-        self._subject_type_combo.configure(state=state)
-        self._pose_primary_combo.configure(state=state)
-        self._pose_secondary_combo.configure(state=state)
-
-    def set_subject_values(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
-        if subject_type:
-            self._subject_type_var.set(subject_type)
-        if pose_primary:
-            self._pose_primary_var.set(pose_primary)
-        if pose_secondary:
-            self._pose_secondary_var.set(pose_secondary)
+    def _on_section_toggle(self, title: str, expanded: bool) -> None:
+        """Folding a tool's section ends its tool: none stays on out of sight."""
+        if not expanded:
+            if title == "Segment tool" and self.segment_box.painting:
+                self.tool_box.set_tool("crosshair")
+            elif title == "ROI tool" and self.tool_box.radio_mode == "selection":
+                self.tool_box.set_tool("crosshair")
+        self._after_fold()
 
     def set_rgb_state(self, *, enabled: bool, active: bool) -> None:
         """The RGB indicator: hidden for data that is not RGB, else shown with the current state."""
@@ -1017,13 +835,12 @@ class ViewerTopPanel(ttk.Frame):
             except Exception: pass
             for child in widget.winfo_children():
                 _recursive_set(child)
-        if hasattr(self, "orientation_frame"):
-            _recursive_set(self.orientation_frame)
         if hasattr(self, "control_frame"):
             _recursive_set(self.control_frame)
             self._sync_crosshair_state()  # the settings still follow the Crosshair check
             try:
                 self.layers_box._refresh_opacity()  # the Opacity field follows the layer, not this switch
+                _recursive_set(self.layers_box.colormap_card)
                 if enabled:
                     self.layers_box.colormap_card.sync_states()  # the negative row follows its switch
             except Exception:

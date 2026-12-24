@@ -42,7 +42,7 @@ class LayersAPI:
             self._ctl._sync_base_layer(grid)
 
     def list_colormaps(self) -> Tuple[str, ...]:
-        """The colour map names a layer takes: the built-in ones, then the maps saved in the editor."""
+        """The colormap names a layer takes: the built-in ones, then the maps saved in the editor."""
         _main_thread()
         return colormaps.all_names()
 
@@ -82,6 +82,7 @@ class LayersAPI:
         if not fields:
             self._ctl._layer_label_colors.pop(layer_id, None)
             self._ctl._forget_scan_histogram(layer_id)
+            self._ctl.__dict__.get("_label_values_cache", {}).pop(layer_id, None)
             for key in [k for k in self._ctl._layer_windows if k[0] == layer_id]:
                 self._ctl._layer_windows.pop(key, None)
         # one call: the stack checks every field (style, name, visibility, frames...) before it applies any,
@@ -167,6 +168,6 @@ class LayersAPI:
         self._ctl.set_label_name(layer_id, index, name)
 
     def set_label_color(self, layer_id: str, index: int, rgb) -> None:
-        """Recolour an index with three ints in 0..255; ValueError otherwise."""
+        """Recolor an index with three ints in 0..255; ValueError otherwise."""
         _main_thread()
         self._ctl.set_label_color(layer_id, index, rgb)

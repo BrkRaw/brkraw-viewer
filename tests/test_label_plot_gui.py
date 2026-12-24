@@ -5,7 +5,7 @@ Same set-up as tests/test_paint_tool_gui.py; runs only with a display and ``BRKR
 - the tab appears when a label layer exists and goes with the last one; there is no separate window
 - F1 Plot in Drawing mode selects the Labels tab; the value read-out stays the crosshair value
 - F2 entering Drawing keeps the ROIs and their tabs
-- F3 one trace per label > 0, colour from the layer's colour table
+- F3 one trace per label > 0, color from the layer's color table
 - F4 Overlay / Stack toggle, kept across refreshes
 - F5 per-label on/off list; labels on the image stay
 - F6 statistics table (label, n, mean, SD, tSNR) and CSV of the checked labels
@@ -78,7 +78,7 @@ def test_plot_in_drawing_selects_the_labels_tab_with_a_trace_per_label(gui):
     assert win.winfo_toplevel() is gui.win.winfo_toplevel()  # in the main window, no window of its own
     assert [r["value"] for r in win.list_rows()] == [1, 2]
     assert [r["n"] for r in win.list_rows()] == [int((data == 1).sum()), int((data == 2).sum())]
-    assert [r["colour"] for r in win.list_rows()] == [_hex(_LABEL_PALETTE[0]), _hex(_LABEL_PALETTE[1])]  # F3
+    assert [r["color"] for r in win.list_rows()] == [_hex(_LABEL_PALETTE[0]), _hex(_LABEL_PALETTE[1])]  # F3
     assert len(win.plots()) == 1 and len(win.plots()[0]._ys) == 2
     assert [tuple(r)[0] for r in win.table_rows()] == ["1", "2"]
     assert [win.table.heading(c, "text") for c in win.table["columns"]] == ["Label", "n voxels", "Mean", "SD", "tSNR"]
@@ -104,14 +104,14 @@ def test_selecting_the_tab_draws_it(gui):
     assert [r["value"] for r in gui.ctrl.label_window().list_rows()] == [1]
 
 
-def test_custom_colour_of_a_label_is_used(gui):
+def test_custom_color_of_a_label_is_used(gui):
     lid, data = _new_layer(gui)
     data[0:4, 0:4, 0:2] = 1
     assert gui.ctrl.on_viewer_paint_color((10, 20, 30))
     gui.box.all_tool_buttons["brush"].invoke()
     gui.box.segment.plot_button.invoke()
     gui.root.update()
-    assert gui.ctrl.label_window().list_rows()[0]["colour"] == "#0a141e"
+    assert gui.ctrl.label_window().list_rows()[0]["color"] == "#0a141e"
 
 
 def test_entering_drawing_keeps_the_rois_and_their_timecourse_tabs(gui):
@@ -273,7 +273,7 @@ def _entries(n):
     out = []
     for value in range(1, n + 1):
         mean = [168000.0 + 900.0 * value + 9.0 * i for i in range(90)]
-        out.append({"value": value, "colour": "#ff0000", "n_voxels": 10, "mean": mean, "sem": [5.0] * 90, "stats": {}})
+        out.append({"value": value, "color": "#ff0000", "n_voxels": 10, "mean": mean, "sem": [5.0] * 90, "stats": {}})
     return out
 
 

@@ -65,11 +65,11 @@ def test_t1_handle_spans_the_width_and_folded_keeps_only_the_handle(tk_root):
 
 def test_t1_a_panel_folded_by_hand_stays_folded_when_a_roi_is_added(tk_root):
     panel = _panel(tk_root)
-    panel.add_roi("R1", label="ROI1", colour="#ff0000")
+    panel.add_roi("R1", label="ROI1", color="#ff0000")
     tk_root.update()
     assert not panel.folded  # the first ROI unfolds a folded panel
     panel.fold_handle.invoke()
-    panel.add_roi("R2", label="ROI2", colour="#00ff00")
+    panel.add_roi("R2", label="ROI2", color="#00ff00")
     tk_root.update()
     assert panel.folded and panel.roi_keys() == ["R1", "R2"]
 
@@ -84,7 +84,7 @@ def test_t1_the_old_header_click_is_gone(tk_root):
 
 def test_t2_tabs_are_a_notebook_and_the_body_hangs_in_it(tk_root):
     panel = _panel(tk_root)
-    panel.add_roi("R1", label="ROI1", colour="#ff0000")
+    panel.add_roi("R1", label="ROI1", color="#ff0000")
     tk_root.update()
     assert isinstance(panel.tabs, ttk.Notebook) and panel.body.master is panel.tabs
     titles = [panel.tabs.tab(t, "text") for t in panel.tabs.tabs()]
@@ -95,8 +95,8 @@ def test_t2_tabs_are_a_notebook_and_the_body_hangs_in_it(tk_root):
 def test_t2_click_on_the_label_selects_and_the_mark_deletes(tk_root):
     deleted, selected = [], []
     panel = _panel(tk_root, on_delete=deleted.append, on_select=selected.append)
-    panel.add_roi("R1", label="ROI1", colour="#ff0000")
-    panel.add_roi("R2", label="ROI2", colour="#00ff00")
+    panel.add_roi("R1", label="ROI1", color="#ff0000")
+    panel.add_roi("R2", label="ROI2", color="#00ff00")
     panel.select("R2", notify=False)
     g = _Gui(tk_root, panel)
     click_tab(g, "R1")  # anywhere but the mark
@@ -114,7 +114,7 @@ def test_t2_click_on_the_label_selects_and_the_mark_deletes(tk_root):
 
 def test_t2_the_mark_shows_when_the_pointer_is_over_it(tk_root):
     panel = _panel(tk_root)
-    panel.add_roi("R1", label="ROI1", colour="#ff0000")
+    panel.add_roi("R1", label="ROI1", color="#ff0000")
     tk_root.update()
     frame = panel._tabs["R1"]["frame"]
     before = panel.tabs.tab(frame, "text")
@@ -130,20 +130,20 @@ def test_t2_the_mark_shows_when_the_pointer_is_over_it(tk_root):
 def test_t2_the_plus_tab_adds_and_never_stays_selected(tk_root):
     added = []
     panel = _panel(tk_root, on_add=lambda: added.append(1))
-    panel.add_roi("R1", label="ROI1", colour="#ff0000")
+    panel.add_roi("R1", label="ROI1", color="#ff0000")
     panel.select("R1", notify=False)
     click_tab(_Gui(tk_root, panel), "+")
     assert added == [1] and panel.current == "R1"
     assert panel.tabs.select() == str(panel._tabs["R1"]["frame"])
     # a tab added by the controller lands before "+"
-    panel.add_roi("R2", label="ROI2", colour="#00ff00")
+    panel.add_roi("R2", label="ROI2", color="#00ff00")
     assert panel.tabs.tabs()[-1] == str(panel._plus_frame)
 
 
 def test_t2_many_tabs_stay_reachable_and_the_window_does_not_grow(tk_root):
     panel = _panel(tk_root, width=420)
     for n in range(1, 21):
-        panel.add_roi(f"R{n}", label=f"ROI{n}", colour="#ff0000")
+        panel.add_roi(f"R{n}", label=f"ROI{n}", color="#ff0000")
     tk_root.update()
     panel.select("R10", notify=False)
     tk_root.update()
@@ -167,7 +167,7 @@ def test_t2_voxel_and_labels_stay_in_the_row_among_many_tabs(tk_root):
     panel = _panel(tk_root, width=420)
     panel.add_labels(lambda parent, is_shown: ttk.Frame(parent))
     for n in range(1, 21):
-        panel.add_roi(f"R{n}", label=f"ROI{n}", colour="#ff0000")
+        panel.add_roi(f"R{n}", label=f"ROI{n}", color="#ff0000")
     for chosen in ("R10", "voxel", "R20", "labels"):
         panel.select(chosen, notify=False)
         tk_root.update()
@@ -181,7 +181,7 @@ def test_t2_voxel_and_labels_stay_in_the_row_among_many_tabs(tk_root):
 
 def test_t2_the_caption_is_not_shown_twice(tk_root):
     panel = _panel(tk_root)
-    page = panel.add_roi("R1", label="ROI1", colour="#ff0000")
+    page = panel.add_roi("R1", label="ROI1", color="#ff0000")
     page.set_title("R1 - rect - z=3 - 84 voxels")
     panel.select("R1", notify=False)
     tk_root.update()
@@ -203,7 +203,7 @@ def test_t3_the_controller_interface_keeps_its_meaning(tk_root):
     panel.unfold()
     panel.fold()
     assert folds == [False, True]
-    panel.add_roi("R1", label="ROI1", colour="#ff0000")
+    panel.add_roi("R1", label="ROI1", color="#ff0000")
     panel.remove_page("R1")
     assert panel.roi_keys() == [] and panel.current == "voxel"
 

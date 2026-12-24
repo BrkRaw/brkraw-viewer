@@ -166,7 +166,9 @@ def _col0_width(frame) -> int:
 def test_one_shared_label_column(gui):
     panel = _panel(gui)
     _expand_all(gui, panel)
-    frames = [panel.orientation_frame, panel.tool_box, panel.segment_box.paint.frame, panel.control_frame]
+    gui.win.orientation.set_expanded(True)
+    _settle(gui)
+    frames = [gui.win.orientation.frame, panel.tool_box, panel.segment_box.paint.frame, panel.control_frame]
     widths = [_col0_width(f) for f in frames]
     assert len(set(widths)) == 1 and widths[0] > 20, widths
 
@@ -195,7 +197,9 @@ def test_segment_buttons_one_right_aligned_row_of_equal_width(gui):
 def test_roi_and_orientation_buttons_right_aligned(gui):
     panel = _panel(gui)
     _expand_all(gui, panel)
-    for button in (panel.tool_box.delete_button, panel._reset_button):
+    gui.win.orientation.set_expanded(True)
+    _settle(gui)
+    for button in (panel.tool_box.delete_button, gui.win.orientation._reset_button):
         row = button.master
         assert row.winfo_width() - (button.winfo_x() + button.winfo_width()) <= 1, button
     assert not hasattr(panel.tool_box, "plot_button")
@@ -214,15 +218,16 @@ def test_roi_tools_and_plot_share_one_row(gui):
 def test_reset_sits_on_the_flip_row(gui):
     panel = _panel(gui)
     _expand_all(gui, panel)
+    gui.win.orientation.set_expanded(True)
     _settle(gui)
-    reset = panel._reset_button
+    reset = gui.win.orientation._reset_button
     flips = [w for w in reset.master.winfo_children() if isinstance(w, ttk.Checkbutton)]
     assert [str(w.cget("text")) for w in flips] == ["X", "Y", "Z"]
     assert reset.master is flips[0].master  # the Flip row holds the three checks and RESET
     assert reset.winfo_rootx() > max(w.winfo_rootx() for w in flips)  # RESET at the right end
     assert abs(reset.winfo_rooty() - flips[0].winfo_rooty()) <= 8
     assert int(reset.master.grid_info()["row"]) == 3  # no separate button row below Flip
-    assert panel.orientation_frame.grid_slaves(row=4) == []  # Direction labels moved to Control (WI-0673)
+    assert gui.win.orientation.frame.grid_slaves(row=4) == []  # Direction labels moved to Control (WI-0673)
     assert panel.direction_labels_check.master is panel.control_frame
     assert int(panel.direction_labels_check.grid_info()["row"]) == 1
     assert int(panel._zoom_entry.master.grid_info()["row"]) == 2
@@ -298,7 +303,7 @@ def test_each_section_requests_no_more_than_the_default_width(gui):
     assert panel.layers_box.winfo_reqwidth() <= panel.default_width()
 
 
-def test_saved_width_is_honoured_and_an_overwide_one_is_replaced(gui, monkeypatch):
+def test_saved_width_is_honored_and_an_overwide_one_is_replaced(gui, monkeypatch):
     saved = []
     monkeypatch.setattr(viewer_module, "save_viewer_config", lambda cfg, root=None: saved.append(cfg))
     panel = _panel(gui)
@@ -337,10 +342,10 @@ def test_tool_buttons_are_icons_with_tooltips(gui):
 
 
 def test_reset_button_still_calls_the_subject_reset(gui, monkeypatch):
-    panel = _panel(gui)
+    _panel(gui)
     calls = []
     monkeypatch.setattr(gui.ctrl, "on_viewer_subject_reset", lambda: calls.append(1), raising=False)
-    panel._reset_button.invoke()
+    gui.win.orientation._reset_button.invoke()
     assert calls == [1]
 
 

@@ -29,9 +29,19 @@ from brkraw_viewer.app.controller import viewer as viewer_module
 from brkraw_viewer.app.controller.viewer import ViewerController
 from brkraw_viewer.app.services import memory_limit, viewer_config
 from brkraw_viewer.app.workers import convert_worker
-from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequest
+from brkraw_viewer.app.workers.protocol import (
+    FullLoadProgress,
+    FullLoadRequest,
+    FullLoadResult,
+    LoadVolumeRequest,
+    LoadVolumeResult,
+    ReloadDatasetRequest,
+    TimecourseRequest,
+    TimecourseResult,
+)
 from brkraw_viewer.ui.main import MainWindow
 from test_checklist_gui import find_roi_radio
+from tk_close import close_root as _destroy_root
 
 pytestmark = pytest.mark.realdata
 
@@ -134,30 +144,11 @@ class Gui:
         return self.ctrl.roi_timecourse() is not None
 
     def drag_box(self):
-        """Start and end pixel (row, col) of a drag around the centre of the axial image."""
+        """Start and end pixel (row, col) of a drag around the center of the axial image."""
         img_h, img_w = self.views["xy"]._render_state[:2]
         r0, r1 = int(img_h * 0.35), int(img_h * 0.65)
         c0, c1 = int(img_w * 0.35), int(img_w * 0.65)
         return (r0, c0), (r1, c1)
-
-
-def _destroy_root(root):
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 @pytest.fixture
@@ -169,9 +160,12 @@ def real(monkeypatch, tmp_path, gui_gate_strict):
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     monkeypatch.setattr(memory_limit, "installed_memory", lambda: (64 * GB, False))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(viewer_config, "resolve_cache_dir", lambda: tmp_path / "cache")  # scan cache
+    monkeypatch.setattr(viewer_module, "resolve_cache_dir", lambda: tmp_path / "cache")  # its own imported name
     monkeypatch.setattr(viewer_module.brkapi.hook, "resolve_hook", lambda name: {})
     stores = (convert_worker._meta_cache, convert_worker._held_recos, convert_worker._held_scans,
-              convert_worker._held_hook_keys, convert_worker._held_hook_data, convert_worker._loader_cache)
+              convert_worker._held_hook_keys, convert_worker._held_hook_data, convert_worker._loader_cache,
+              convert_worker._full_scans, convert_worker._held_partial)
     for store in stores:
         store.clear()
     from brkraw_viewer.ui import assets as _assets
@@ -182,14 +176,31 @@ def real(monkeypatch, tmp_path, gui_gate_strict):
         root.geometry("1280x900+0+0")
         ctrl = ViewerController()
 
+        submitted = []
+        unknown = []  # request types the stand-in does not know
+
         def submit(req):  # the real worker functions answer at once, in this process
+            submitted.append(req)
             out = _Queue()
             if isinstance(req, LoadVolumeRequest):
                 convert_worker._process_load_volume(req, out)
-                ctrl._on_volume_result(out.items[0])
+            elif isinstance(req, FullLoadRequest):
+                convert_worker._process_full_load(req, out)
             elif isinstance(req, TimecourseRequest):
                 convert_worker._process_timecourse(req, out)
-                ctrl._on_timecourse_result(out.items[0])
+            elif isinstance(req, ReloadDatasetRequest):
+                convert_worker._reload_dataset(req.path)
+            else:
+                unknown.append(type(req).__name__)  # the controller catches some errors
+                raise AssertionError(f"unexpected worker request: {type(req).__name__}")
+            handlers = {
+                LoadVolumeResult: ctrl._on_volume_result,
+                FullLoadProgress: ctrl._on_full_load_progress,
+                FullLoadResult: ctrl._on_full_load_result,
+                TimecourseResult: ctrl._on_timecourse_result,
+            }
+            for item in out.items:  # every message, in the order the worker put it
+                handlers[type(item)](item)
 
         ctrl._worker = SimpleNamespace(submit=submit, log_queue=None, check_results=lambda: None)
         win = MainWindow(root, ctrl)
@@ -197,11 +208,13 @@ def real(monkeypatch, tmp_path, gui_gate_strict):
         root.update()
         g = Gui(root, win, ctrl)
         g.study, g.nrep = study, nrep
+        g.submitted = submitted
         yield g
     finally:
         _destroy_root(root)
     for store in stores:
         store.clear()
+    assert not unknown, f"unexpected worker requests: {unknown}"
 
 
 def _open_scan(g):
@@ -230,7 +243,7 @@ def _assert_mask_in_drag_bounds(g, tool, mask):
     """The mask's nonzero bounding box lies inside the dragged bounds (1 pixel slack) and the image."""
     (r0, c0), (r1, c1) = g.drag_box()  # axial image (row, col); the mask is laid out (u=col, v=row)
     u_lo, u_hi, v_lo, v_hi = min(c0, c1), max(c0, c1), min(r0, r1), max(r0, r1)
-    if tool == "Circle":  # the circle is centred on the drag with radius half the drag diagonal
+    if tool == "Circle":  # the circle is centered on the drag with radius half the drag diagonal
         cu, cv = (u_lo + u_hi) / 2, (v_lo + v_hi) / 2
         rad = float(np.hypot(u_hi - u_lo, v_hi - v_lo)) / 2
         u_lo, u_hi, v_lo, v_hi = cu - rad, cu + rad, cv - rad, cv + rad
@@ -284,8 +297,17 @@ def _check_roi_and_plot(g, tool, shape):
     assert ctrl._roi is None
 
 
+def _full_loads(g):
+    return [r for r in g.submitted if isinstance(r, FullLoadRequest)]
+
+
 def test_s4_s5_square_roi_drag_and_timecourse_plot(real):
     _open_scan(real)
-    _check_roi_and_plot(real, "Square", "rect")
+    loading = real.ctrl.viewer_api.loading
+    assert loading.state["mode"] == "preview"
+    assert not _full_loads(real)
+    _check_roi_and_plot(real, "Square", "rect")  # the drag alone: no Full load is asked for here
+    assert len(_full_loads(real)) == 1, "the hand-drawn ROI did not start one Full load"
+    assert loading.state["mode"] == "none"
 
 

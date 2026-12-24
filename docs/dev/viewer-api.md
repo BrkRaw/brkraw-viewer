@@ -1,4 +1,4 @@
-# Viewer API for extensions (`viewer_api`, version 1.2)
+# Viewer API for extensions (`viewer_api`, version 1.3)
 
 `viewer_api` is the supported way for an extension or hook to read and drive the core Viewer tab.
 It replaces the private-field route of [howto.md](howto.md) section 3-2 and implements the draft of
@@ -13,10 +13,14 @@ if api is None:
 ```
 
 - `app.viewer_api` (also `ViewerController.viewer_api`) returns one `ViewerAPI`; it is created on first use.
-- `api.api_version` is the string `"1.2"`. Additive changes keep the major number; a breaking change bumps it.
+- `api.api_version` is the string `"1.3"`. Additive changes keep the major number; a breaking change bumps it.
   Test the version before using calls newer than 1.0. Version 1.1 first shipped with brkraw-viewer 0.6.0b3;
-  an extension that needs it checks `api.api_version` (the viewer 0.6.0b2 has 1.0). Version 1.2 adds signed colour
-  maps to the layer style and first ships with brkraw-viewer 0.6.0b4.
+  an extension that needs it checks `api.api_version` (the viewer 0.6.0b2 has 1.0). Version 1.2 adds signed colormaps
+  to the layer style and first ships with brkraw-viewer 0.6.0b4.
+  Version 1.3 spells the key `color` in `rois.list()` and `plots.show` and first ships with brkraw-viewer 0.6.0rc1:
+  `rois.list()` gives `color` (it was `"colour"` up to 1.2, so an extension that reads it changes the key);
+  `plots.show` takes `color` in markers and entries. The old key `"colour"` is still read there, with a
+  `DeprecationWarning`; with both keys `color` counts.
 - `api.layers`, `api.rois`, `api.view`, `api.timecourse`, `api.loading`, `api.movie`, `api.events` and
   `api.overlays` are the sub-APIs below (`api.timecourse`, `api.loading` and `api.movie` are new in 1.1).
 
@@ -35,7 +39,7 @@ Added in 1.2:
 
 | Call | Result |
 |---|---|
-| `list_colormaps()` | tuple of the colour map names a layer takes: the built-in ones, then the maps saved in the colour map editor |
+| `list_colormaps()` | tuple of the colormap names a layer takes: the built-in ones, then the maps saved in the colormap editor |
 | `get_style(layer_id)` | `{cmap, window, alpha, interpolation, negative, neg_cmap, neg_window}` of a layer; `"base"` is the shown scan |
 | `set_style(layer_id, **fields)` | changes any of these fields; a bad field raises `ValueError` and changes nothing |
 
@@ -57,10 +61,10 @@ Temporary ROIs of the shown scan.
 
 | Call | Result |
 |---|---|
-| `list()` | list of `{id, shape, geometry, axis, index, thickness, n, colour}`; `geometry` is a list of floats in the same form `add` takes (rect `(u0, u1, v0, v1)`, inclusive pixels); `thickness` (1.1) is the number of slices the ROI covers; `n` counts the voxels of all its slices |
+| `list()` | list of `{id, shape, geometry, axis, index, thickness, n, color}`; `geometry` is a list of floats in the same form `add` takes (rect `(u0, u1, v0, v1)`, inclusive pixels); `thickness` (1.1) is the number of slices the ROI covers; `n` counts the voxels of all its slices |
 | `add(shape, geometry, axis=2, index=None, thickness=1)` | new ROI id (string). `thickness` (1.1) is odd, 1 or more: the number of slices along `axis` the ROI covers (3 is the "±1 slice" checkbox: the drawn slice and one on each side, fewer at the edge of the volume) |
 | `selected` (1.1) | read: the id of the selected ROI, or `None` (the Voxel tab). Set an id or `None` like clicking that ROI tab; an unknown id raises `ValueError` |
-| `update(roi_id, *, geometry=None, axis=None, index=None, thickness=None)` (1.1) | redraws the ROI in place (id, colour and tab stay); an argument left `None` keeps its value. Fires `roi_changed` for the redraw and again when the new timecourse is in. `ValueError` (nothing changes) for an unknown id, a ROI without a drawing yet (use `add`), a ROI drawn on the underlay, or bad geometry, axis, index or thickness |
+| `update(roi_id, *, geometry=None, axis=None, index=None, thickness=None)` (1.1) | redraws the ROI in place (id, color and tab stay); an argument left `None` keeps its value. Fires `roi_changed` for the redraw and again when the new timecourse is in. `ValueError` (nothing changes) for an unknown id, a ROI without a drawing yet (use `add`), a ROI drawn on the underlay, or bad geometry, axis, index or thickness |
 | `remove(roi_id)` | removes one ROI; unknown id raises `ValueError` |
 | `clear()` | removes all ROIs |
 | `timecourse(roi_id, *, wait=False, timeout=None)` | `{mean, sd, sem, n}` lists, one value per frame; `None` while the answer is pending unless `wait=True` |
@@ -186,9 +190,9 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
 
 `viewer_api.plots.show(title, x, entries, *, x_label="time (s)", y_label="signal", window="extension") -> str` draws curves in a plot window (one window per `window` key) and returns the key.
 
-- `x`: sequence of numbers. `entries`: sequence of dicts with `value` (integer label value) and `mean` (numbers, same length as `x`) required, and `name` (str), `colour` ((r, g, b), 0-255; default from the label palette) and `sem` (same length as `x`; the band is mean -/+ sem) optional.
+- `x`: sequence of numbers. `entries`: sequence of dicts with `value` (integer label value) and `mean` (numbers, same length as `x`) required, and `name` (str), `color` ((r, g, b), 0-255; default from the label palette) and `sem` (same length as `x`; the band is mean -/+ sem) optional.
 - Showing an existing `window` key replaces its data. The window offers a CSV export of the visible curves.
-- Raises `ValueError` on bad input (non-numeric values, length mismatch, bad colour) or when no display is available.
+- Raises `ValueError` on bad input (non-numeric values, length mismatch, bad color) or when no display is available.
 
 `viewer_api.plots.close(key)` closes the window of `key`; it is a no-op when none is open.
 
@@ -350,7 +354,7 @@ While an underlay is shown, painting and extension overlays are off.
 
 ## Markers in `plots.show`
 
-`plots.show(..., markers=None)` accepts a list of dicts: `start` (x units, required), `end` (None draws a dashed vertical line at `start`; a number greater than `start` draws a light band), `label` (str or None) and `colour` ((r, g, b) 0-255 or None; default one colour per label). A legend lists the labels. Display only: the CSV export is unchanged. Bad input raises `ValueError`.
+`plots.show(..., markers=None)` accepts a list of dicts: `start` (x units, required), `end` (None draws a dashed vertical line at `start`; a number greater than `start` draws a light band), `label` (str or None) and `color` ((r, g, b) 0-255 or None; default one color per label). A legend lists the labels. Display only: the CSV export is unchanged. Bad input raises `ValueError`.
 
 ```python
 viewer_api.plots.show("Task", x, entries, markers=[

@@ -140,7 +140,7 @@ def test_exported_frames_equal_the_replicated_frames(tmp_path, fmt):
     assert not list(tmp_path.glob("*.part"))
 
 
-def test_gif_with_more_than_256_colours_is_reported_lossy(tmp_path):
+def test_gif_with_more_than_256_colors_is_reported_lossy(tmp_path):
     rng = np.random.default_rng(1)
     frames = [rng.integers(0, 256, size=(16, 16, 3), dtype=np.uint8) for _ in range(2)]
     info = {}
@@ -202,7 +202,7 @@ def test_plane_rgb_window_layers_and_crosshair():
     assert rgb.shape == (2, 2, 3) and rgb[1, 0, 0] == 0 and rgb[0, 0, 0] == 255  # rows flipped like the viewport
     layer = (np.full((2, 2, 3), 200, np.uint8), np.ones((2, 2), np.float32))
     assert mv.plane_rgb(base, (0.0, 10.0), [layer]).min() == 200
-    cross = mv.plane_rgb(base, (0.0, 10.0), crosshair=(0, 1), colour="#ff0000")
+    cross = mv.plane_rgb(base, (0.0, 10.0), crosshair=(0, 1), color="#ff0000")
     assert tuple(cross[1, 1]) == (255, 0, 0)
     tiles = mv.mosaic_rgb([rgb, rgb, rgb], 2)
     assert tiles.shape == (4, 4, 3)

@@ -1,6 +1,6 @@
 """Controller side of the saved look: the last session and the named presets.
 
-``LookMixin`` gathers what the controller knows about the look (colour maps, windows, 3D, orientation,
+``LookMixin`` gathers what the controller knows about the look (colormaps, windows, 3D, orientation,
 crosshair) and asks the window for the rest (window size, panels, layout, speed), applies a look again,
 and writes it through ``services.look_store``. Data is never part of a look.
 """
@@ -163,7 +163,7 @@ class LookMixin:
                     self._layers.update(lay.id, **use)
 
     def _apply_look_chosen(self, key: str, chosen: Any) -> None:
-        """Whether the user chose the colour map of the ``key`` style; None leaves it as it is."""
+        """Whether the user chose the colormap of the ``key`` style; None leaves it as it is."""
         if chosen is None:
             return
         keys = self.__dict__.setdefault("_cmap_chosen", set())
@@ -220,7 +220,7 @@ class LookMixin:
             self.on_viewer_playback_fps_change(look["fps"])
 
     def _apply_look_background(self, look: dict) -> None:
-        # after the styles: unchosen colour maps turn into the default of the background, the views follow
+        # after the styles: unchosen colormaps turn into the default of the background, the views follow
         if "background" in look:
             self.__dict__["_background"] = look["background"]
         self._push_background()

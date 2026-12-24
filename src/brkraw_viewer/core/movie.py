@@ -1,7 +1,7 @@
 """Movie export of the viewer frames: APNG (lossless, default) or GIF, written with Pillow only.
 
 Frames come in as ``uint8`` RGB arrays at the native grid of the view (one data pixel = one image
-pixel). They are enlarged by an integer factor with nearest-neighbour replication (``upscale``), never
+pixel). They are enlarged by an integer factor with nearest-neighbor replication (``upscale``), never
 by smooth resampling. Nothing here reads the screen. No video encoder is used or looked up.
 
 ``write_movie`` is synchronous (the unit under test); ``MovieJob`` runs it on a worker thread, fed by a
@@ -28,7 +28,7 @@ FORMAT_SUFFIX = {"apng": ".png", "gif": ".gif"}
 MIN_SCALE = 1
 MAX_SCALE = 8
 MIN_SIDE_PX = 256  # the default scale makes the image at least this wide and tall
-GIF_WARNING = "GIF reduces colours; use APNG for lossless"
+GIF_WARNING = "GIF reduces colors; use APNG for lossless"
 NO_INTERPOLATION_NOTE = (
     "Frames are rendered from the data at its native pixel grid and enlarged by whole-pixel "
     "replication only. The smooth display option does not apply to the export."
@@ -93,7 +93,7 @@ def default_scale(width: int, height: int) -> int:
 
 
 def upscale(rgb: np.ndarray, scale: int) -> np.ndarray:
-    """Integer nearest-neighbour replication: every pixel becomes a ``scale`` x ``scale`` block."""
+    """Integer nearest-neighbor replication: every pixel becomes a ``scale`` x ``scale`` block."""
     arr = np.asarray(rgb)
     s = clamp_scale(scale)
     if s == 1:
@@ -105,8 +105,8 @@ def frame_duration_ms(fps: float) -> int:
     return max(int(round(1000.0 / max(float(fps), 0.001))), 1)
 
 
-def colour_count(frames: Iterable[np.ndarray], limit: int = 257) -> int:
-    """Distinct RGB colours over all frames (stops counting at ``limit``)."""
+def color_count(frames: Iterable[np.ndarray], limit: int = 257) -> int:
+    """Distinct RGB colors over all frames (stops counting at ``limit``)."""
     seen: set = set()
     for f in frames:
         a = np.asarray(f, dtype=np.uint32)
@@ -118,24 +118,24 @@ def colour_count(frames: Iterable[np.ndarray], limit: int = 257) -> int:
 
 
 def gif_is_lossless(frames: Iterable[np.ndarray]) -> bool:
-    return colour_count(frames) <= 256
+    return color_count(frames) <= 256
 
 
 def _indexed_frames(frames: List[np.ndarray]) -> List[Image.Image]:
-    """Palette images sharing one palette; exact because the colours number at most 256."""
+    """Palette images sharing one palette; exact because the colors number at most 256."""
     packed = [
         (np.asarray(f, dtype=np.uint32)[..., 0] << 16) | (np.asarray(f, dtype=np.uint32)[..., 1] << 8)
         | np.asarray(f, dtype=np.uint32)[..., 2]
         for f in frames
     ]
-    colours = np.unique(np.concatenate([p.ravel() for p in packed]))
+    colors = np.unique(np.concatenate([p.ravel() for p in packed]))
     palette = np.zeros((256, 3), dtype=np.uint8)
-    palette[: colours.size, 0] = (colours >> 16) & 255
-    palette[: colours.size, 1] = (colours >> 8) & 255
-    palette[: colours.size, 2] = colours & 255
+    palette[: colors.size, 0] = (colors >> 16) & 255
+    palette[: colors.size, 1] = (colors >> 8) & 255
+    palette[: colors.size, 2] = colors & 255
     out: List[Image.Image] = []
     for p in packed:
-        idx = np.searchsorted(colours, p).astype(np.uint8)
+        idx = np.searchsorted(colors, p).astype(np.uint8)
         im = Image.fromarray(idx, mode="P")
         im.putpalette(palette.reshape(-1).tolist())
         out.append(im)
@@ -143,7 +143,7 @@ def _indexed_frames(frames: List[np.ndarray]) -> List[Image.Image]:
 
 
 def _quantized_frames(frames: List[np.ndarray]) -> List[Image.Image]:
-    """More than 256 colours: reduce each frame with Pillow, no dithering."""
+    """More than 256 colors: reduce each frame with Pillow, no dithering."""
     out: List[Image.Image] = []
     for f in frames:
         im = Image.fromarray(np.asarray(f, dtype=np.uint8), mode="RGB")
@@ -299,8 +299,8 @@ class MovieJob:
         self._thread.join(timeout)
 
 
-def _hex_rgb(colour: Any) -> Tuple[int, int, int]:
-    text = str(colour or "#ffff00").lstrip("#")
+def _hex_rgb(color: Any) -> Tuple[int, int, int]:
+    text = str(color or "#ffff00").lstrip("#")
     if len(text) == 3:
         text = "".join(c * 2 for c in text)
     try:
@@ -314,12 +314,12 @@ def plane_rgb(
     window: Optional[Tuple[float, float]] = None,
     layers: Optional[Iterable[Tuple[np.ndarray, np.ndarray]]] = None,
     crosshair: Optional[Tuple[int, int]] = None,
-    colour: Any = None,
+    color: Any = None,
 ) -> np.ndarray:
     """One plane as the viewport draws it at its native grid: ``(h, w, 3)`` uint8, rows top-down.
 
     ``base`` is the plane as the controller hands it to a viewport (raw values mapped through
-    ``window``, or already colour), ``layers`` the ``(rgb, alpha)`` pairs over it. ``crosshair`` is the
+    ``window``, or already color), ``layers`` the ``(rgb, alpha)`` pairs over it. ``crosshair`` is the
     ``(row, col)`` of the viewport (row 0 at the bottom); it is burned in one data pixel wide.
     """
     arr = np.asarray(base)
@@ -346,7 +346,7 @@ def plane_rgb(
     if crosshair is not None:
         r, c = int(crosshair[0]), int(crosshair[1])
         if 0 <= r < h and 0 <= c < w:
-            line = _hex_rgb(colour)
+            line = _hex_rgb(color)
             out[h - 1 - r, :, :] = line
             out[:, c, :] = line
     return out

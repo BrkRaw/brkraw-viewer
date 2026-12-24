@@ -31,7 +31,7 @@ def test_hook_controls_sit_right_of_study_date_in_the_subject_bar(gui):
     assert str(bar._hook_check.cget("compound")) == "image"
 
 
-def test_no_hook_shows_grey_none_and_disables_apply_and_gear(gui):
+def test_no_hook_shows_gray_none_and_disables_apply_and_gear(gui):
     gui.win.set_viewer_hook_state("None", False, None)
     gui.root.update()
     bar = _bar(gui)

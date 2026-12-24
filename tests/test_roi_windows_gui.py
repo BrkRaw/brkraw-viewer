@@ -7,10 +7,10 @@ Same set-up as tests/test_roi_tool_box_gui.py (real ``MainWindow``, synthetic 4D
   section and button are gone
 - D2 the read-out is the crosshair voxel value in every mode
 - D3 Plot: voxel timecourse in Crosshair, active ROI window in Selection, disabled without anything to plot
-- D4 Selection is sticky, a drag never moves the crosshair, Esc leaves Selection
+- D4 Selection is sticky, the release of a drag moves the crosshair, Esc leaves Selection
 - D5/D6 the first drag adds R1, a drag redraws the selected ROI, "+ Add ROI" makes the next drag add the next
-  one; the list (swatch colour, shape, n voxels) picks and deletes
-- D7 one tab per ROI in the Timecourse panel under the viewports (no popup), line colour = ROI colour
+  one; the list (swatch color, shape, n voxels) picks and deletes
+- D7 one tab per ROI in the Timecourse panel under the viewports (no popup), line color = ROI color
 - D8 a tab's delete button deletes its ROI (selection falls back to Voxel); deleting a ROI removes its tab
 - D9 the plot area can show statistics instead of a plot
 - the panel is folded until the first ROI, folds and unfolds with its handle
@@ -68,7 +68,7 @@ def test_value_readout_is_gone_and_the_tool_row_has_no_plot_button(gui):
     gui.root.update()
     gui.stroke((5, 4), (12, 14))  # a drag in a ROI tool
     assert gui.pump(lambda: gui.ctrl.roi_timecourse() is not None)
-    assert gui.idx() == crosshair
+    assert gui.idx() == (14, 12, crosshair[2])  # the release moved the crosshair inside the slice
 
 
 def test_selection_is_sticky_until_another_mode_or_esc(gui):
@@ -117,7 +117,7 @@ def test_clicking_the_selected_row_and_esc_deselect_the_roi(gui):
     assert [r["active"] for r in box.roi_rows()] == [True]
     gui.root.update()
     x, y, w, h = box.tree.bbox("R1", "id")
-    assert box.tree.identify_column(x + w // 2) != "#0"  # the id cell, not the colour swatch
+    assert box.tree.identify_column(x + w // 2) != "#0"  # the id cell, not the color swatch
     box.tree.event_generate("<ButtonPress-1>", x=x + w // 2, y=y + h // 2)
     box.tree.event_generate("<ButtonRelease-1>", x=x + w // 2, y=y + h // 2)
     gui.root.update()
@@ -191,7 +191,7 @@ def test_double_click_on_a_roi_row_unfolds_the_panel(gui):
     assert gui.pump(lambda: win._draw[0] == "lines")
 
 
-def test_roi_list_shows_id_colour_shape_and_n_and_picks_and_deletes(gui):
+def test_roi_list_shows_id_color_shape_and_n_and_picks_and_deletes(gui):
     ctrl, box = gui.ctrl, gui.box
     assert box.roi_rows() == [] and box.empty_label.winfo_ismapped()
     _drag(gui)
@@ -200,7 +200,7 @@ def test_roi_list_shows_id_colour_shape_and_n_and_picks_and_deletes(gui):
     rows = box.roi_rows()
     assert [r["id"] for r in rows] == ["R1", "R2"] and [r["shape"] for r in rows] == ["rect", "rect"]
     assert [r["active"] for r in rows] == [False, True]
-    assert rows[0]["n"] == 11 * 8 and rows[0]["colour"] != rows[1]["colour"]
+    assert rows[0]["n"] == 11 * 8 and rows[0]["color"] != rows[1]["color"]
     assert not box.empty_label.winfo_ismapped()
     box.select_roi("R1")  # the list picks the active ROI
     gui.root.update()
@@ -223,9 +223,9 @@ def test_first_drag_creates_r1_and_fills_the_timecourse_panel(gui):
     assert not panel.folded and panel.body.winfo_ismapped()
     assert panel.roi_keys() == ["R1"] and panel.current == "R1"
     page = ctrl._rois["R1"]["win"]
-    assert page is panel.pages["R1"] and page.colour == ctrl._rois["R1"]["colour"]
+    assert page is panel.pages["R1"] and page.color == ctrl._rois["R1"]["color"]
     assert gui.pump(lambda: panel.plot._mode == "lines")  # the timecourse is shown at once: no popup window
-    assert panel.plot._line_styles[0].color == page.colour
+    assert panel.plot._line_styles[0].color == page.color
     z = ctrl.state.viewer.z_index
     assert panel.plot._meta.title == f"R1 - rect - z={z} - {ctrl._rois['R1']['n']} voxels"
     assert panel.panel_var.get()  # the statistics line
@@ -307,7 +307,7 @@ def test_the_voxel_tab_shows_the_crosshair_timecourse_next_to_the_roi_tabs(gui):
 
 
 def test_the_window_can_show_statistics_instead_of_a_plot(gui):
-    win = RoiPlotWindow(gui.root, title="R1", colour="#ff0000", on_close=lambda: None)
+    win = RoiPlotWindow(gui.root, title="R1", color="#ff0000", on_close=lambda: None)
     try:
         gui.root.update()
         win.set_stats("n voxels: 9\nmean: 1")
@@ -356,8 +356,8 @@ def test_roi_list_is_a_scrolling_tree_synced_both_ways_and_updated_in_place(gui)
     assert "R1" in tree.get_children()  # the freed id is reused
 
 
-def test_clicking_the_swatch_opens_a_colour_chooser_and_recolours_everything(gui, monkeypatch):
-    from brkraw_viewer.ui.components import colour_picker
+def test_clicking_the_swatch_opens_a_color_chooser_and_recolors_everything(gui, monkeypatch):
+    from brkraw_viewer.ui.components import color_picker
 
     ctrl, box = gui.ctrl, gui.box
     _drag(gui)
@@ -365,25 +365,25 @@ def test_clicking_the_swatch_opens_a_colour_chooser_and_recolours_everything(gui
     ctrl.plot_roi("R1")
     gui.root.update()
     calls = []
-    monkeypatch.setattr(colour_picker, "ask_colour", lambda *a, **kw: calls.append(a) or (1, 2, 3))
+    monkeypatch.setattr(color_picker, "ask_color", lambda *a, **kw: calls.append(a) or (1, 2, 3))
     tree = box.tree
     tree.update_idletasks()
     x0, y0, w, h = tree.bbox("R1", "#0")
     tree.event_generate("<Button-1>", x=x0 + w // 2, y=y0 + h // 2)
     gui.root.update()
     assert len(calls) == 1
-    assert ctrl.rois()[0]["colour"] == "#010203"
-    assert box.roi_rows()[0]["colour"] == "#010203"
+    assert ctrl.rois()[0]["color"] == "#010203"
+    assert box.roi_rows()[0]["color"] == "#010203"
     assert [o for o in gui.views["xy"].roi_outlines()][0][5] == "#010203" or any(
         "#010203" in str(o) for o in gui.views["xy"].roi_outlines())
-    assert ctrl._rois["R1"]["win"].colour == "#010203"
-    monkeypatch.setattr(colour_picker, "ask_colour", lambda *a, **kw: None)  # Cancel changes nothing
-    box.choose_colour("R1")
-    assert ctrl.rois()[0]["colour"] == "#010203"
+    assert ctrl._rois["R1"]["win"].color == "#010203"
+    monkeypatch.setattr(color_picker, "ask_color", lambda *a, **kw: None)  # Cancel changes nothing
+    box.choose_color("R1")
+    assert ctrl.rois()[0]["color"] == "#010203"
 
 
 def _roi_snapshot(roi):
-    return (roi["geometry"], int(roi["mask"].sum()), roi["colour"])
+    return (roi["geometry"], int(roi["mask"].sum()), roi["color"])
 
 
 def test_a_drag_with_the_voxel_tab_shown_adds_a_roi_and_keeps_r1(gui):

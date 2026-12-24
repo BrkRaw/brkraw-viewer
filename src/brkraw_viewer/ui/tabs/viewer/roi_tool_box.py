@@ -17,11 +17,11 @@ from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Callable, Optional
 
-from brkraw_viewer.ui.components import colour_picker
+from brkraw_viewer.ui.components import color_picker
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row, icon_toggle
 from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, compact, empty_hint_style, two_columns
-from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
+from brkraw_viewer.ui.tabs.viewer.segment_tool_box import LEAVE_HINT, LEAVE_TIP, SegmentToolBox
 
 MODES = ("crosshair", "selection")
 SHAPES = ("square",)
@@ -56,10 +56,13 @@ class RoiToolBox(ttk.Frame):
         tool_row.grid(row=0, column=0, columnspan=2, sticky="ew")
         tool_row.columnconfigure(2, weight=1)
         self.tool_buttons: dict[str, ttk.Radiobutton] = {}
-        btn = icon_toggle(tool_row, "square", "ROI", variable=self.tool_var, value="square", command=self._on_roi_button)
+        btn = icon_toggle(tool_row, "square", "ROI", variable=self.tool_var, value="square", command=self._on_tool_button)
         btn.configure(compound="left", width=0 if dense else 6, style=_pressed_toggle_style(self))  # the word ROI beside the icon
         btn.grid(row=0, column=0, sticky="ns")
+        btn.tooltip.text = f"ROI ({LEAVE_TIP})"  # type: ignore[attr-defined]
         self.tool_buttons["square"] = btn
+        self.hint = ttk.Label(tool_row, text="", font="TkSmallCaptionFont")  # how to leave; empty keeps its place
+        self.hint.grid(row=1, column=0, columnspan=4, sticky="w")
         # "crosshair" is the state with no tool pressed; its radio is never shown (the ROI toggle ends the tool)
         self.tool_buttons = {
             "crosshair": ttk.Radiobutton(tool_row, variable=self.tool_var, value="crosshair", command=self._on_tool),
@@ -80,9 +83,9 @@ class RoiToolBox(ttk.Frame):
 
         self.all_tool_buttons: dict[str, ttk.Radiobutton] = {**self.tool_buttons, **segment.tool_buttons}  # all six tools
         segment.set_listener(self._on_paint_toggled)
-        segment.set_tool_command(self._on_tool)
+        segment.set_tool_command(self._on_tool_button)
 
-        # ROI list: one row per ROI (colour swatch, id, shape, n voxels); a click makes it active.
+        # ROI list: one row per ROI (color swatch, id, shape, n voxels); a click makes it active.
         self.roi_frame = ttk.Frame(self)
         self.roi_frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(1 if dense else ROW_GAP, 0))
         self.roi_frame.columnconfigure(0, weight=1)
@@ -101,7 +104,7 @@ class RoiToolBox(ttk.Frame):
         for col, text in (("#0", ""), ("id", "ID"), ("shape", "Shape"), ("n", "Voxels"), ("mean", "Mean")):
             self.tree.heading(col, text=text)
         # the cells hold only the numbers (the headings say Voxels and Mean; the swatch column has no heading text). The columns share the 0.6.0b2
-        # budget (260 px) so the panel keeps its default width: tight Colour, ID, Shape and Voxels columns,
+        # budget (260 px) so the panel keeps its default width: tight Color, ID, Shape and Voxels columns,
         # and the rest for Mean (six digits with a sign; an exponent form carries three digits).
         try:
             font = tkfont.Font(root=self, name=str(ttk.Style(self).lookup("Treeview", "font") or "TkDefaultFont"), exists=True)
@@ -109,12 +112,12 @@ class RoiToolBox(ttk.Frame):
             font = tkfont.Font(root=self, name="TkDefaultFont", exists=True)
         pad = 8
         mean_need = max(font.measure("-0.000123"), font.measure("-1.23e+06"), font.measure("-169243"), font.measure("Mean")) + pad
-        colour_w = SWATCH_W + 2 * SWATCH_MARGIN
+        color_w = SWATCH_W + 2 * SWATCH_MARGIN
         id_w = max(font.measure("ID"), font.measure("R00")) + pad
         shape_w = max(font.measure("ellipse"), font.measure("Shape")) + pad
         n_w = max(font.measure("Voxels"), font.measure("00000")) + pad
-        mean_w = max(ROI_TREE_BUDGET - colour_w - id_w - shape_w - n_w, mean_need)
-        self.tree.column("#0", width=colour_w, minwidth=colour_w, stretch=False, anchor="center")
+        mean_w = max(ROI_TREE_BUDGET - color_w - id_w - shape_w - n_w, mean_need)
+        self.tree.column("#0", width=color_w, minwidth=color_w, stretch=False, anchor="center")
         self.tree.column("id", width=id_w, minwidth=id_w, stretch=False)
         self.tree.column("shape", width=shape_w, minwidth=shape_w, stretch=False)
         self.tree.column("n", width=n_w, minwidth=n_w, stretch=False, anchor="e")
@@ -172,6 +175,7 @@ class RoiToolBox(ttk.Frame):
 
     def _on_tool(self) -> None:
         tool = str(self.tool_var.get()) or self._tool
+        before = self._tool
         if tool in PAINT_TOOLS and not self.segment.ensure_target():
             self.tool_var.set(self._tool)  # nothing to paint on (no scan): keep the old tool
             return
@@ -180,10 +184,12 @@ class RoiToolBox(ttk.Frame):
             self._shape = tool
         self.segment.apply_tool()  # one mouse owner: a paint tool turns drawing on, any other off
         self._notify()
+        if before in PAINT_TOOLS and tool not in PAINT_TOOLS:
+            self.segment.leave(select_scan=True)
 
-    def _on_roi_button(self) -> None:
-        """The ROI toggle: pressing it again (it was on) ends the ROI tool, back to the crosshair."""
-        if self._tool == "square" and str(self.tool_var.get()) == "square":
+    def _on_tool_button(self) -> None:
+        """A tool button: pressing the pressed one again ends its tool, back to the crosshair."""
+        if self._tool != "crosshair" and str(self.tool_var.get()) == self._tool:
             self.tool_var.set("crosshair")
         self._on_tool()
 
@@ -237,7 +243,7 @@ class RoiToolBox(ttk.Frame):
         """Kept for callers of the value read-out; the box has no Plot button, so nothing changes."""
 
     def set_roi_list(self, entries, active: Optional[str]) -> None:
-        """``entries``: ``(id, colour, shape, n_voxels[, mean])`` each (mean of the shown frame, or None);
+        """``entries``: ``(id, color, shape, n_voxels[, mean])`` each (mean of the shown frame, or None);
         ``active``: the chosen id or None. The list is updated in place (rows keep their scroll position)."""
         self._roi_entries = [tuple(e) if len(e) >= 5 else (*tuple(e), None) for e in entries]
         ids = [e[0] for e in self._roi_entries]
@@ -247,9 +253,9 @@ class RoiToolBox(ttk.Frame):
             for iid in self.tree.get_children():
                 if iid not in ids:
                     self.tree.delete(iid)
-            for pos, (roi_id, colour, shape, n, mean) in enumerate(self._roi_entries):
+            for pos, (roi_id, color, shape, n, mean) in enumerate(self._roi_entries):
                 values = (roi_id, shape, str(n), _fmt_mean(mean))
-                image = self._swatch(colour)
+                image = self._swatch(color)
                 if self.tree.exists(roi_id):
                     self.tree.item(roi_id, values=values, image=image)
                 else:
@@ -271,12 +277,12 @@ class RoiToolBox(ttk.Frame):
         self.delete_button.configure(state="normal" if self._active_roi is not None else "disabled")
         self._sync_three()
 
-    def _swatch(self, colour: str) -> tk.PhotoImage:
-        img = self._swatches.get(colour)
+    def _swatch(self, color: str) -> tk.PhotoImage:
+        img = self._swatches.get(color)
         if img is None:
             img = tk.PhotoImage(master=self, width=SWATCH_W, height=10)
-            img.put(colour, to=(0, 0, SWATCH_W, 10))
-            self._swatches[colour] = img
+            img.put(color, to=(0, 0, SWATCH_W, 10))
+            self._swatches[color] = img
         return img
 
     def _on_tree_select(self, _event=None) -> None:
@@ -293,7 +299,7 @@ class RoiToolBox(ttk.Frame):
         if not roi_id:
             return None
         if self.tree.identify_column(event.x) == "#0":
-            self.choose_colour(roi_id)
+            self.choose_color(roi_id)
         elif roi_id == self._active_roi:
             self.clear_selection()  # a click on the selected row deselects it
             return "break"
@@ -313,21 +319,21 @@ class RoiToolBox(ttk.Frame):
             handler()
         return "break"
 
-    def choose_colour(self, roi_id: str) -> None:
-        """Open the colour chooser for a ROI; a chosen colour goes to the controller, Cancel changes nothing."""
-        handler = getattr(self._callbacks, "on_viewer_roi_colour", None)
+    def choose_color(self, roi_id: str) -> None:
+        """Open the color chooser for a ROI; a chosen color goes to the controller, Cancel changes nothing."""
+        handler = getattr(self._callbacks, "on_viewer_roi_color", None)
         current = next((e[1] for e in self._roi_entries if e[0] == roi_id), None)
         if not callable(handler) or current is None:
             return
-        rgb = colour_picker.ask_colour(self, current, f"{roi_id} colour")
+        rgb = color_picker.ask_color(self, current, f"{roi_id} color")
         if rgb is None:
             return
-        handler(roi_id, colour_picker.to_hex(rgb))
+        handler(roi_id, color_picker.to_hex(rgb))
 
     def roi_rows(self) -> list[dict]:
-        """The ROI list as shown: id, colour, shape, n voxels, mean, active flag (for tests and scripts)."""
+        """The ROI list as shown: id, color, shape, n voxels, mean, active flag (for tests and scripts)."""
         return [
-            {"id": i, "colour": c, "shape": sh, "n": n, "mean": m, "active": i == self._active_roi}
+            {"id": i, "color": c, "shape": sh, "n": n, "mean": m, "active": i == self._active_roi}
             for i, c, sh, n, m in self._roi_entries
         ]
 
@@ -338,11 +344,18 @@ class RoiToolBox(ttk.Frame):
         self._on_delete()
 
     def _on_paint_toggled(self) -> None:
-        """The Segment tool section ended painting itself (no editable label layer any more)."""
+        """The Segment tool section ended painting itself (no editable label layer selected, or another scan)."""
+        before = self._tool
         self._tool = str(self.tool_var.get()) or "crosshair"
         self._notify()
+        if before in PAINT_TOOLS and self._tool not in PAINT_TOOLS:
+            # later: we are inside a redraw; a row the user chose stays chosen
+            other_scan = self.segment.ended_by_scan
+            self.after_idle(lambda: self.segment.leave(select_scan=other_scan))
 
     def _notify(self) -> None:
+        self.hint.configure(text=LEAVE_HINT if self._tool in SHAPES else "")
+        self.segment.show_hint(self._tool in PAINT_TOOLS)
         if self._listener is not None:
             self._listener()
 
@@ -362,7 +375,7 @@ SWATCH_MARGIN = 4
 
 
 def _roi_tree_style(widget: tk.Misc) -> None:
-    """Own table style: cell #0 holds only the swatch (no indicator indent), centred with a small margin."""
+    """Own table style: cell #0 holds only the swatch (no indicator indent), centered with a small margin."""
     style = ttk.Style(widget)
     style.configure(ROI_TREE_STYLE, indent=0)
     style.layout(

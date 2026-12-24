@@ -15,7 +15,22 @@ FLEX_MIN = 120
 FLEX_PREFERRED = 420
 
 
-def _font(tree: ttk.Treeview, style: str, default: str) -> tkfont.Font:
+def ellipsize(text: str, font: tkfont.Font, width: int) -> str:
+    """``text``, or its longest start that fits ``width`` px with "..." after it (whole characters only)."""
+    if font.measure(text) <= width:
+        return text
+    low, high = 0, len(text) - 1
+    while low < high:
+        mid = (low + high + 1) // 2
+        if font.measure(text[:mid].rstrip() + "...") <= width:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low].rstrip() + "..."
+
+
+def style_font(tree: tk.Misc, style: str, default: str) -> tkfont.Font:
+    """The font a ttk ``style`` draws with (``default`` when the style names none)."""
     name = str(ttk.Style(tree).lookup(style, "font") or default)
     try:
         # not nametofont(): it takes no root before Python 3.10
@@ -26,8 +41,8 @@ def _font(tree: ttk.Treeview, style: str, default: str) -> tkfont.Font:
 
 def content_widths(tree: ttk.Treeview, pad: int = PAD) -> Dict[str, int]:
     """Width each column needs: the longest cell or the heading, plus padding (no maximum)."""
-    body = _font(tree, "Treeview", "TkDefaultFont")
-    head = _font(tree, "Treeview.Heading", "TkHeadingFont")
+    body = style_font(tree, "Treeview", "TkDefaultFont")
+    head = style_font(tree, "Treeview.Heading", "TkHeadingFont")
     out: Dict[str, int] = {}
     for col in ("#0", *tree.cget("columns")):
         widest = head.measure(str(tree.heading(col, "text"))) + pad
@@ -46,7 +61,7 @@ def cut_text_at(tree: ttk.Treeview, x: int, y: int) -> str:
     index = int(column.lstrip("#"))
     col = "#0" if index == 0 else str(tree.cget("columns")[index - 1])
     text = str(tree.item(item, "text") if col == "#0" else tree.set(item, col))
-    body = _font(tree, "Treeview", "TkDefaultFont")
+    body = style_font(tree, "Treeview", "TkDefaultFont")
     need = body.measure(text) + (TREE_PAD if col == "#0" else CELL_PAD)
     return text if need > int(tree.column(col, "width")) else ""
 

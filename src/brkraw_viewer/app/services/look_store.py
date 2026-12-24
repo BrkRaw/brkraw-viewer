@@ -30,7 +30,9 @@ logger = logging.getLogger("brkraw.viewer")
 VERSION = 1
 SPACES = ("raw", "scanner", "subject_ras")
 BACKGROUNDS = ("black", "white")
-SECTION_DEFAULTS = {"Control": True, "Orientation": False, "ROI tool": True, "Segment tool": False}
+MOSAIC_ORIENTATIONS = ("Axial", "Coronal", "Sagittal")
+# "Orientation" is the section of the left panel; the others are in the side panel.
+SECTION_DEFAULTS = {"Control": True, "Colormap": False, "Orientation": False, "ROI tool": True, "Segment tool": False}
 _NAME = re.compile(r"[\w \-().+]{1,64}")
 
 
@@ -52,10 +54,12 @@ def default_look() -> Dict[str, Any]:
             "image": None,
             "label": None,
         },
-        "view3d": {"mode": r3d.OFF, "tf": None, "glass": False, "quality": "full"},
+        "view3d": {"mode": r3d.OFF, "tf": None, "glass": False, "quality": "full", "axis_guide": True},
         "fps": DEFAULT_FPS,
         "background": "black",
         "colorbar": False,
+        # per mosaic orientation: the direction of the tiles ("+" world positive, "-"); None: low index first
+        "mosaic_order": {name: None for name in MOSAIC_ORIENTATIONS},
     }
 
 
@@ -170,7 +174,7 @@ def _default_missing_maps(raw: Any, look: Dict[str, Any]) -> None:
             name = fields.get(key)
             if not isinstance(name, str) or name in known:
                 continue
-            logger.warning("Saved viewer look: display.%s.%s: colour map %r is not on this computer; "
+            logger.warning("Saved viewer look: display.%s.%s: colormap %r is not on this computer; "
                            "the default %r is used", kind, key, name, default)
             out = look.setdefault("display", {}).get(kind) or {}
             out[key] = default
@@ -213,10 +217,11 @@ _LOOK: Dict[str, Callable[[Any], Any]] = {
     "crosshair": _sub({"show": _bool, "style": _crosshair}, "crosshair"),
     "display": _sub(_DISPLAY, "display"),
     "view3d": _sub({"mode": _one_of((r3d.OFF, *r3d.CHOICE_MODES)), "tf": _optional(_tf), "glass": _bool,
-                    "quality": _one_of(tuple(r3d.QUALITIES))}, "view3d"),
+                    "quality": _one_of(tuple(r3d.QUALITIES)), "axis_guide": _bool}, "view3d"),
     "fps": _fps,
     "background": _one_of(BACKGROUNDS),
     "colorbar": _bool,
+    "mosaic_order": _sub({name: _optional(_one_of(("+", "-"))) for name in MOSAIC_ORIENTATIONS}, "mosaic_order"),
 }
 
 

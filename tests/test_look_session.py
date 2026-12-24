@@ -204,7 +204,7 @@ def test_background_has_one_store_and_an_unchosen_map_is_saved_as_its_black_defa
     assert second.state.viewer.style.cmap == "gray" and second._ul_style.cmap == "gray"
 
 
-def test_a_chosen_colour_map_stays_chosen_and_reset_forgets_it(home):
+def test_a_chosen_colormap_stays_chosen_and_reset_forgets_it(home):
     ctrl = ViewerController()
     ctrl.__dict__["_cmap_chosen"] = {"base"}
     ctrl.on_viewer_background_change("white")
@@ -234,7 +234,7 @@ def test_window_panels_and_sizes_round_trip(home, gui):
     top, right = _parts(gui)
     _settle(gui)
     gui.win.set_left_panel_open(False)
-    top.sections["Orientation"].set_expanded(True)
+    gui.win.orientation.set_expanded(True)
     top.sections["ROI tool"].set_expanded(False)
     top.set_panel_width(top.default_width() + 40)
     right.timecourse.unfold()
@@ -248,16 +248,16 @@ def test_window_panels_and_sizes_round_trip(home, gui):
     gui.ctrl.reset_viewer_look()
     _settle(gui)
     assert gui.win.left_panel_open() and right.timecourse.folded
-    assert not top.sections["Orientation"].expanded and top.sections["ROI tool"].expanded
+    assert not gui.win.orientation.expanded and top.sections["ROI tool"].expanded
     assert top.chosen_width is None and gui.ctrl.state.viewer.flip_x is False
-    assert top._flip_x_var.get() is False
+    assert gui.win.orientation._flip_x_var.get() is False
 
     gui.ctrl.apply_viewer_preset("panels")
     _settle(gui)
     assert not gui.win.left_panel_open() and not right.timecourse.folded
-    assert top.sections["Orientation"].expanded and not top.sections["ROI tool"].expanded
+    assert gui.win.orientation.expanded and not top.sections["ROI tool"].expanded
     assert top.chosen_width == saved["side_panel"]["width"]
-    assert top._flip_x_var.get() is True
+    assert gui.win.orientation._flip_x_var.get() is True
 
 
 def test_closing_the_window_saves_the_session(home, gui, monkeypatch):
@@ -291,17 +291,17 @@ def test_presets_menu_saves_applies_and_deletes(home, gui, monkeypatch):
 def _assert_shows(gui, background, cmap):
     """The toggle, the 2D views and the 3D view all show ``background`` with the base map ``cmap``."""
     top, _ = _parts(gui)
-    colour = (255, 255, 255) if background == "white" else (0, 0, 0)
+    color = (255, 255, 255) if background == "white" else (0, 0, 0)
     assert gui.ctrl.viewer_background() == background
     assert top._background_var.get() == background
     for view in gui.views.values():
         assert (str(view._canvas.cget("background")) == "#ffffff") is (background == "white")
-        assert (view._last_base.ndim == 3) is (cmap != "gray")  # gray raw values, else drawn colours
+        assert (view._last_base.ndim == 3) is (cmap != "gray")  # gray raw values, else drawn colors
     assert gui.ctrl.state.viewer.style.cmap == cmap
     scene = gui.ctrl.viewer_3d_scene()
-    assert scene.settings.background == colour
+    assert scene.settings.background == color
     assert np.array_equal(scene.layers[0].lut, colormaps.lut(cmap))
-    assert tuple(r3d.render(scene, r3d.default_camera(), (64, 64), "fast")[0, 0, :3]) == colour
+    assert tuple(r3d.render(scene, r3d.default_camera(), (64, 64), "fast")[0, 0, :3]) == color
 
 
 def _toggle(gui, name):

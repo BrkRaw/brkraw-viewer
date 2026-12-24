@@ -1,6 +1,6 @@
 """Nothing is cut or covered in the real window at font sizes 9, 10 and 13 (BRKRAW_VIEWER_SMOKE=1, a display).
 
-- colour map editor: every label and button is whole, at the first and at the smallest size;
+- colormap editor: every label and button is whole, at the first and at the smallest size;
 - slice views: the title and the direction labels never overlap;
 - side panel: its content asks for no more width than it has, with a base, image or label layer selected.
 """
@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from brkraw_viewer.core import colormaps
+from brkraw_viewer.ui.components.column_fit import style_font
 from brkraw_viewer.ui.components.viewport import TITLE_XY, ViewportCanvas
 
 from test_layers_box_gui import _add_image, _add_label, _select, _walk
@@ -74,6 +75,7 @@ def _assert_editor_whole(editor):
 def test_colormap_editor_shows_every_text_whole(sized_gui):
     gui = sized_gui
     _select(gui, _add_image(gui))
+    gui.win.tabs.get_tab("Viewer")._tab_instance.top.sections["Colormap"].set_expanded(True)
     card = gui.layers.colormap_card
     card.edit_button.invoke()
     _settle(gui)
@@ -152,3 +154,16 @@ def test_side_panel_asks_for_no_more_width_than_it_has(sized_gui):
     assert button.winfo_width() >= button.winfo_reqwidth()
     assert source.winfo_height() >= source.winfo_reqheight()  # wrapped, not cut
     assert source.winfo_rootx() + source.winfo_width() <= button.winfo_rootx()
+
+
+def test_label_source_text_breaks_no_word(sized_gui):
+    gui = sized_gui
+    _select(gui, _add_label(gui))
+    _settle(gui)
+    source = gui.layers.cmap_source_label
+    text = gui.layers.source_var.get()
+    assert source.winfo_ismapped() and source.winfo_width() > 1
+    assert text and gui.layers.source_tip.text == text
+    font = style_font(source, "TLabel", "TkDefaultFont")
+    cut = [word for word in text.split() if font.measure(word) > source.winfo_width()]
+    assert not cut, f"words wider than the {source.winfo_width()} px of the label: {cut}"

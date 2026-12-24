@@ -170,7 +170,7 @@ def test_t5_export_sits_under_the_y_axis_as_wide_as_the_column(tk_root):
     assert abs(ex.winfo_width() - y.winfo_width()) <= 2
     assert str(ex.cget("state")) == "disabled"  # the page has no export
     calls = []
-    panel.add_roi("R1", label="ROI1", colour="#ff0000", on_export=lambda: calls.append(1))
+    panel.add_roi("R1", label="ROI1", color="#ff0000", on_export=lambda: calls.append(1))
     panel.select("R1", notify=False)
     tk_root.update()
     assert str(ex.cget("state")) == "normal"
@@ -266,7 +266,7 @@ def _hidden_keys(panel):
 def test_t7_three_rois_need_no_button(tk_root):
     panel = _panel(tk_root, width=700)
     for n in range(1, 4):
-        panel.add_roi(f"R{n}", label=f"ROI{n}", colour="#ff0000")
+        panel.add_roi(f"R{n}", label=f"ROI{n}", color="#ff0000")
     panel.unfold()
     tk_root.update()
     tk_root.update()
@@ -277,7 +277,7 @@ def test_t7_many_rois_show_the_hidden_count_and_a_menu_that_selects(tk_root):
     panel = _panel(tk_root, width=420)
     pages = {}
     for n in range(1, 26):
-        pages[f"R{n}"] = panel.add_roi(f"R{n}", label=f"ROI{n}", colour="#ff0000")
+        pages[f"R{n}"] = panel.add_roi(f"R{n}", label=f"ROI{n}", color="#ff0000")
     panel.unfold()
     tk_root.update()
     tk_root.update()
@@ -308,7 +308,7 @@ def test_t7_many_rois_show_the_hidden_count_and_a_menu_that_selects(tk_root):
 def test_t7_a_menu_taller_than_the_screen_breaks_into_columns(tk_root):
     panel = _panel(tk_root, width=420)
     for n in range(1, 41):
-        panel.add_roi(f"R{n}", label=f"ROI{n}", colour="#ff0000")
+        panel.add_roi(f"R{n}", label=f"ROI{n}", color="#ff0000")
     panel.unfold()
     tk_root.update()
     panel.winfo_screenheight = lambda: 300  # type: ignore[method-assign]

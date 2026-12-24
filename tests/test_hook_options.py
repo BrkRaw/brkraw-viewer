@@ -197,7 +197,7 @@ def test_apply_with_hook_off_stores_the_options_for_later(controller):
     controller.on_hook_options_apply("sordino", {"ignore_samples": 2})
     assert _load_requests() == []
     assert controller._viewer_hook_args == {"ignore_samples": 2}
-    controller.on_viewer_hook_toggle(True, "sordino")  # switched on afterwards: reloads with them
+    controller.on_viewer_hook_toggle(True, "sordino")  # switched on afterward: reloads with them
     # (resolve_hook is the real one; an unknown name leaves the hook off, so only check the args kept)
     assert controller._viewer_hook_args == {"ignore_samples": 2}
 

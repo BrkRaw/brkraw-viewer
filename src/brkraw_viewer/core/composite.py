@@ -91,7 +91,7 @@ def signed_rgba(
     neg_window: Optional[Tuple[float, float]] = None, alpha: float = 1.0, visible: bool = True,
     rules: Optional[Dict[str, Any]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Colour and alpha with a positive map and an optional negative map (both one-direction).
+    """Color and alpha with a positive map and an optional negative map (both one-direction).
 
     Negative off is :func:`layer_rgba`, except that with Low >= 0 negative values are transparent.
     Negative on: ``v >= +Low`` uses ``lut`` over ``[Low, High]``, ``v <= -Low(neg)`` uses ``neg_lut`` over
@@ -171,7 +171,7 @@ def label_rgba(
 def rgb_rgba(
     values: Any, *, alpha: float = 1.0, visible: bool = True
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Colour and alpha of a sampled RGB(A) plane (h, w, 3 or 4) with values 0..255.
+    """Color and alpha of a sampled RGB(A) plane (h, w, 3 or 4) with values 0..255.
 
     Mirrors label_rgba: returns (rgb float32 (h, w, 3), a float32 (h, w)). A pixel
     with a NaN channel (outside the layer) is transparent; the fourth channel, when

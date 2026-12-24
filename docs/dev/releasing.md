@@ -7,6 +7,7 @@ steps: prepare, release PR, tag, publish, docs.
 
 1. **Prepare.** Run `python scripts/release_prep.py --version X.Y.Z[rcN]` (use the dry-run option
    first). It bumps the version in `pyproject.toml` and the package `__version__` (kept equal),
+   writes it into the Rust engine under `src/accel` and both engine pins (see [Rust engine](#rust-engine)),
    updates `CITATION.cff` (version and date), and adds a `RELEASE_NOTES.md` section.
    Refresh the contributor list with `python scripts/update_contributors.py`.
 2. **Release PR.** Open the PR (`scripts/release_pr.py` automates it) and merge it to `main` (or to `release/X.Y.Z`, see Release branches) after CI
@@ -15,9 +16,33 @@ steps: prepare, release PR, tag, publish, docs.
    trigger, never on a plain push or tag push. It creates a bare tag (`X.Y.Z` or `X.Y.ZrcN`, no
    `v`) and a GitHub Release, marked prerelease for `a`, `b` and `rc` versions.
 4. **Publish.** `publish.yml` uses trusted publishing. Pre-release versions (`a`/`b`/`rc`) go to
-   **TestPyPI** only. Final versions go to **PyPI**.
+   **TestPyPI** only. Final versions go to **PyPI**. Each upload is tried up to three times. If all tries fail,
+   use **Re-run failed jobs** on the run. The engine is uploaded before the viewer (see
+   [Rust engine](#rust-engine)). In a release run `publish.yml` starts the Windows and macOS installer
+   workflows after the viewer upload has succeeded. The Apple Silicon installer is built on the Intel Mac runner and
+   attached to the release after its build and the checks of the app inside the dmg; the Intel dmg is attached after
+   its install test. The Apple Silicon install test is optional (input `test_arm64` of a manual run).
 5. **Docs.** `docs.yml` deploys to `gh-pages` for a final release only, never for a prerelease.
    `docs-check.yml` builds the docs on pull requests.
+
+## Rust engine
+
+The Rust engine of the 3D view (`brkraw-viewer-accel`, in `src/accel`) is released with the viewer and carries the
+same version. `pyproject.toml` pins it twice:
+
+- in `dependencies`, with an environment marker, so that `pip install brkraw-viewer` brings the engine on CPython
+  3.10 or newer on Windows (64-bit Intel/AMD), macOS and Linux (x86_64, aarch64). Elsewhere, and with
+  `BRKRAW_VIEWER_3D=numpy`, the 3D view is drawn with numpy: the same picture, but slower;
+- in the extra `[accel]`, which is no longer needed and still accepted.
+
+The marker lists the platforms for which `publish.yml` builds a wheel; change the two together.
+
+**Order of the uploads: engine first.** `publish-accel` needs the engine build (`accel`), and `publish` (the viewer)
+needs `build` and `publish-accel`. A failed engine build or upload therefore stops the viewer upload, because the
+viewer cannot be installed without the engine.
+
+**Trusted publisher.** The engine is its own project on PyPI. `brkraw-viewer-accel` needs its own trusted publisher
+there before the first final release; the publisher of `brkraw-viewer` does not cover it.
 
 ## Version, contributors and citation
 
@@ -57,7 +82,7 @@ steps: prepare, release PR, tag, publish, docs.
    as GitHub pre-releases and to TestPyPI.
 4. **Final release.** The final `X.Y.Z` tag is made on `release/X.Y.Z` and published to PyPI.
    `release_on_merge.yml` also runs on a push to `release/**` and tags the pushed branch tip.
-5. **Merge back.** Afterwards, merge the branch to `main` by pull request and delete it.
+5. **Merge back.** Afterward, merge the branch to `main` by pull request and delete it.
 
 `scripts/check_release_ref.py` accepts a prerelease tag only when its commit is on
 `origin/release/X.Y.Z` (X.Y.Z is the tag's base version, so `0.5.0b2` maps to `release/0.5.0`); on
