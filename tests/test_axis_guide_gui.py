@@ -187,13 +187,14 @@ def _show_3d(g):
     g.ctrl.on_viewer_layer_3d(base, mode="MIP")
     g.root.update()
     pane = g.right.pane3d
-    assert g.pump(lambda: pane.wait_idle(5.0) and pane.rendered >= 1 and pane.guide.ends, 15.0)
+    assert g.pump(lambda: pane.wait_idle(5.0) and pane.rendered >= 1 and pane.guide.ends
+                  and pane._resize_job is None, 15.0)
     return pane
 
 
 def _settle(g, pane):
     assert g.pump(lambda: pane._turn is None, 5.0)
-    assert g.pump(lambda: pane.wait_idle(5.0) and pane.last_quality == "full", 15.0)
+    assert g.pump(lambda: pane.wait_idle(5.0) and pane.last_quality == "full" and pane._resize_job is None, 15.0)
 
 
 def _at(pane, end):

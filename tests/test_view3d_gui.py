@@ -22,7 +22,7 @@ def _pane(gui):
 
 
 def _wait_render(gui, pane, count=1, limit=15.0):
-    assert gui.pump(lambda: pane.wait_idle(5.0) and pane.rendered >= count, limit)
+    assert gui.pump(lambda: pane.wait_idle(5.0) and pane.rendered >= count and pane._resize_job is None, limit)
 
 
 def _base_id(gui):
