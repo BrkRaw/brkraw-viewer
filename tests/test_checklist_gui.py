@@ -40,6 +40,7 @@ from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequ
 from brkraw_viewer.core.roi import RoiDrag, roi_mask
 from brkraw_viewer.ui.main import MainWindow
 from brkraw_viewer.utils.orientation import reorient_to_ras
+from tk_close import close_root as _destroy_root
 
 GB = 1024 * 1024 * 1024
 N = 5
@@ -164,30 +165,6 @@ def find_roi_radio(right, text):
     found.append(box.all_tool_buttons[tools[text]])
     assert len(found) == 1, f"ROI button {text!r}: found {len(found)}"
     return found[0]
-
-
-def _destroy_root(root):
-    """Cancel pending callbacks one by one, then always destroy the root.
-
-    A root left alive stays tkinter's default root; ImageTk.PhotoImage (no master) would bind the next
-    test's icons to it and the next window fails with 'image "pyimageN" does not exist'.
-    """
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)  # pending resize/poll callbacks would outlive the root
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 @pytest.fixture

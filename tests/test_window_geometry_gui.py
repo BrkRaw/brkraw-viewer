@@ -26,6 +26,7 @@ from brkraw_viewer.app.controller import viewer as viewer_module
 from brkraw_viewer.app.controller.viewer import ViewerController
 from brkraw_viewer.app.services import memory_limit, viewer_config
 from brkraw_viewer.ui.main import MainWindow
+from tk_close import close_root
 
 
 def _inside(area, x, y, w, h):
@@ -96,18 +97,7 @@ def window(monkeypatch, tmp_path, gui_gate):
         _pump(root)
         yield SimpleNamespace(root=root, win=win)
     finally:
-        try:
-            for job in root.tk.call("after", "info"):
-                try:
-                    root.after_cancel(job)
-                except tk.TclError:
-                    pass
-            root.destroy()
-        except tk.TclError:
-            pass
-        finally:
-            if getattr(tk, "_default_root", None) is root:
-                tk._default_root = None
+        close_root(root)
 
 
 def _pump(root, rounds: int = 5) -> None:

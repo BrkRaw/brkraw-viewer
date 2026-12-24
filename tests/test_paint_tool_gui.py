@@ -30,6 +30,7 @@ from brkraw_viewer.app.services import memory_limit, viewer_config
 from brkraw_viewer.app.workers import convert_worker
 from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequest
 from brkraw_viewer.ui.main import MainWindow
+from tk_close import close_root as _destroy_root
 
 GB = 1024 * 1024 * 1024
 N = 3
@@ -150,25 +151,6 @@ class Gui:
         ctrl = self.ctrl
         planes = ctrl._layer_planes(ctrl._display_grid(), self.idx(), ctrl.state.viewer.frame_index)
         return planes["xy"][layer_pos][1]
-
-
-def _destroy_root(root):
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 def _setup_window(monkeypatch, tmp_path):

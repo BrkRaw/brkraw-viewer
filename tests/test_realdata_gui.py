@@ -41,6 +41,7 @@ from brkraw_viewer.app.workers.protocol import (
 )
 from brkraw_viewer.ui.main import MainWindow
 from test_checklist_gui import find_roi_radio
+from tk_close import close_root as _destroy_root
 
 pytestmark = pytest.mark.realdata
 
@@ -148,25 +149,6 @@ class Gui:
         r0, r1 = int(img_h * 0.35), int(img_h * 0.65)
         c0, c1 = int(img_w * 0.35), int(img_w * 0.65)
         return (r0, c0), (r1, c1)
-
-
-def _destroy_root(root):
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
 
 
 @pytest.fixture

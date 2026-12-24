@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+from tk_close import close_root, is_open
+
 _MESSAGEBOX = (
     "showinfo", "showwarning", "showerror", "askquestion", "askokcancel",
     "askyesno", "askyesnocancel", "askretrycancel",
@@ -35,6 +37,38 @@ def pytest_configure(config):
         config.option.log_format = "%(asctime)s.%(msecs)03d %(levelname).1s %(name)s: %(message)s"
     if not config.getoption("log_date_format"):
         config.option.log_date_format = "%H:%M:%S"
+
+
+@pytest.fixture(autouse=True)
+def _no_window_left_open(request):
+    """Fail a test that leaves a Tk root it made open (and close it, so that the next test is clean).
+
+    Set up before the other function fixtures, so torn down after them. Roots of wider fixtures are
+    made before this one starts and are not counted.
+    """
+    try:
+        import tkinter as tk
+    except Exception:  # pragma: no cover - Tk unavailable
+        yield
+        return
+    cls = tk.Tk  # a test may replace tk.Tk with a subclass; the original stays patched and restored
+    original = cls.__init__
+    made = []
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        made.append(self)
+
+    cls.__init__ = init
+    try:
+        yield
+    finally:
+        cls.__init__ = original
+    left = [root for root in made if is_open(root)]
+    for root in left:
+        close_root(root)
+    if left:
+        pytest.fail(f"{request.node.nodeid} left {len(left)} Tk root(s) open")
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +150,7 @@ def gui_gate_strict():
 
 
 class TkRoots:
-    """Creates withdrawn Tk roots and destroys them cleanly (pending ``after`` jobs, default root)."""
+    """Creates withdrawn Tk roots and closes them with ``close_root``."""
 
     def __init__(self):
         self._roots = []
@@ -133,26 +167,9 @@ class TkRoots:
         return root
 
     def destroy(self, root) -> None:
-        import tkinter as tk
-
-        try:
-            jobs = root.tk.splitlist(root.tk.call("after", "info"))
-        except tk.TclError:
-            jobs = ()
-        for job in jobs:
-            try:
-                root.after_cancel(job)
-            except tk.TclError:
-                pass
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
-        finally:
-            if getattr(tk, "_default_root", None) is root:
-                tk._default_root = None
         if root in self._roots:
             self._roots.remove(root)
+        close_root(root)
 
     def close_all(self) -> None:
         for root in list(self._roots):

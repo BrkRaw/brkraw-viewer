@@ -19,6 +19,7 @@ from brkraw_viewer.ui.components.plotter import PlotCanvas, PlotMeta, distinct_l
 from brkraw_viewer.ui.tabs.viewer.timecourse_panel import TimecoursePanel
 from test_paint_tool_gui import _new_layer, gui  # noqa: F401  (fixture: window on a 4D phantom)
 from test_roi_windows_gui import _drag
+from tk_close import close_root
 
 
 @pytest.fixture
@@ -27,12 +28,7 @@ def tk_root(gui_gate):
     try:
         yield root
     finally:
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
+        close_root(root)
 
 
 # ----- U1 -----

@@ -108,7 +108,7 @@ def deadline(g):
         yield g
     finally:
         g.right._player.reset()
-        g.root.after_cancel(job)
+        g.root.tk.call("after", "cancel", job)
     assert not fired, "playback hit the test deadline"
 
 
