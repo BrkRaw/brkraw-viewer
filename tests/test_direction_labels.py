@@ -69,7 +69,7 @@ def test_plane_labels_follow_the_screen_convention():
     assert lab["xy"]["left"] == "x+" and lab["xy"]["right"] == "x-"
 
 
-def test_no_affine_no_labels():
+def test_core_no_affine_no_labels():
     assert axis_direction_labels(None, "scanner") is None
     assert plane_direction_labels(None, "scanner") is None
     assert axis_direction_labels(np.full((4, 4), np.nan), "scanner") is None

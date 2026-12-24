@@ -15,6 +15,13 @@ steps: prepare, release PR, tag, publish, docs.
 3. **Tag and GitHub Release.** `release.yml` runs only on `workflow_dispatch` or on the merge
    trigger, never on a plain push or tag push. It creates a bare tag (`X.Y.Z` or `X.Y.ZrcN`, no
    `v`) and a GitHub Release, marked prerelease for `a`, `b` and `rc` versions.
+   The text of the release page and of the announcement is the section `# Release vX.Y.Z` of that version from
+   `RELEASE_NOTES.md` (written by `scripts/release_notes_section.py`), followed by a link to the full file. If
+   `RELEASE_NOTES.md` has no section for the version, `release.yml` stops before the release is made.
+   Then add the section on the release branch by pull request. `release_on_merge.yml` does not move a tag that
+   already exists: it skips the tagging and starts `release.yml` from the old tag, which still lacks the section and
+   stops again. So delete that tag first (`git push origin :refs/tags/X.Y.Z`), then merge the pull request with the
+   `release` label to release again.
 4. **Publish.** `publish.yml` uses trusted publishing. Pre-release versions (`a`/`b`/`rc`) go to
    **TestPyPI** only. Final versions go to **PyPI**. Each upload is tried up to three times. If all tries fail,
    use **Re-run failed jobs** on the run. The engine is uploaded before the viewer (see

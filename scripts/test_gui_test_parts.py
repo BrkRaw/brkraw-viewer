@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -70,6 +71,46 @@ class GuiTestPartsTest(unittest.TestCase):
         code, out = self.run_main(1, 2, codes=(5, 5, 5))
         self.assertEqual(code, 0)
         self.assertNotIn("failed", out)
+
+    def write_seconds(self, seconds):
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / "gui_seconds.json").write_text(json.dumps(seconds))
+
+    def listed(self, parts):
+        return [self.run_main(part, parts, extra=["--list"])[1].splitlines() for part in range(1, parts + 1)]
+
+    def test_marker_is_handed_to_pytest(self):
+        code, _ = self.run_main(1, 2, extra=["-m", "not gui"])
+        self.assertEqual(code, 0)
+        self.assertEqual([call[:2] for call in self.calls], [["-m", "not gui"]] * 3)
+        self.assertEqual(sum((call[2:] for call in self.calls), []), self.files[0::2])
+
+    def test_part_without_a_selected_test_passes_with_a_marker(self):
+        code, _ = self.run_main(1, 2, codes=(5, 5, 5), extra=["-m", "gui"])
+        self.assertEqual(code, 0)
+
+    def test_parts_are_balanced_by_seconds(self):
+        self.write_seconds({self.files[0]: 30.0, self.files[1]: 10.0, self.files[2]: 10.0, "tests/test_gone.py": 99.0})
+        parts = self.listed(2)
+        # The long file against the two of 10 s; the unlisted ones, at 0.5 s each, fill up.
+        self.assertIn(self.files[0], parts[0])
+        self.assertIn(self.files[1], parts[1])
+        self.assertIn(self.files[2], parts[1])
+        self.assertEqual([len(part) for part in parts], [11, 32])
+        self.assertEqual(sorted(parts[0] + parts[1]), self.files)
+        self.assertEqual(parts, self.listed(2))
+
+    def test_parts_of_this_repository(self):
+        root = Path(__file__).resolve().parents[1]
+        seconds = gui_test_parts.file_seconds(root)
+        self.assertTrue(seconds)
+        every = gui_test_parts.test_files(root)
+        for parts in (4, 8):
+            listed = [gui_test_parts.part_files(every, part, parts, seconds) for part in range(1, parts + 1)]
+            self.assertEqual(sorted(sum(listed, [])), every)
+            if parts == 4:
+                loads = [sum(seconds.get(name, 0.5) for name in part) for part in listed]
+                self.assertLessEqual(max(loads), 1.15 * sum(loads) / parts)
 
     def test_part_out_of_range_is_an_argument_error(self):
         for part, parts in ((0, 4), (5, 4), (1, 0)):
