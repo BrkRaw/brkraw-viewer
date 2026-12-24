@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 
 import pytest
@@ -32,11 +33,34 @@ def _blocker(name: str):
 
 
 def pytest_configure(config):
-    """Captured log lines carry a millisecond time (runs before pytest's logging plugin reads the options)."""
+    """Register the ``gui`` marker, and give captured log lines a millisecond time.
+
+    Runs before pytest's logging plugin reads the options.
+    """
+    config.addinivalue_line("markers", "gui: uses the fixture gui_gate (set at collection, needs a display to run)")
     if not config.getoption("log_format"):
         config.option.log_format = "%(asctime)s.%(msecs)03d %(levelname).1s %(name)s: %(message)s"
     if not config.getoption("log_date_format"):
         config.option.log_date_format = "%H:%M:%S"
+
+
+@pytest.hookimpl(tryfirst=True)  # before pytest's own -m selection reads the markers
+def pytest_collection_modifyitems(config, items):
+    """Mark the window tests ``gui`` and keep ``realdata`` tests out unless ``-m`` names them.
+
+    A test is a window test when it uses ``gui_gate``, directly or through another fixture.
+    A ``-m`` on the command line replaces the ``-m 'not realdata'`` of pyproject.toml, so the
+    ``realdata`` tests are deselected here whenever the ``-m`` expression does not name them.
+    """
+    for item in items:
+        if "gui_gate" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.gui)
+    if re.search(r"\brealdata\b", config.getoption("markexpr") or ""):
+        return
+    dropped = [item for item in items if item.get_closest_marker("realdata")]
+    if dropped:
+        items[:] = [item for item in items if not item.get_closest_marker("realdata")]
+        config.hook.pytest_deselected(items=dropped)
 
 
 @pytest.fixture(autouse=True)

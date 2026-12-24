@@ -1,11 +1,18 @@
-"""brkraw-viewer test sessions for the test image (viewer-test.def), mirroring the PR CI jobs (ci.yml).
+"""brkraw-viewer test sessions for the test image (viewer-test.def), covering the CI jobs of ci.yml.
 
-``unit-<py>-pytest<major>`` is the CI "pytest" job matrix, Python 3.9-3.12 x pytest 7.4.* and 8.* (no display,
-GUI tests skip); ``gui-3.11`` is the CI "gui" job (xvfb, ``BRKRAW_VIEWER_SMOKE=1``), run as groups of 10
-test files, each in a fresh pytest process (``VIEWER_TEST_JOBS`` groups at once, default 1).
+``unit-<py>-pytest<major>`` is Python 3.9-3.12 x pytest 7.4.* and 8.* (no display, window tests skip);
+``gui-3.11`` runs under xvfb with ``BRKRAW_VIEWER_SMOKE=1``, as groups of 10 test files, each in a fresh
+pytest process (``VIEWER_TEST_JOBS`` groups at once, default 1).
+
+The CI differs: its ``pytest`` job runs ``-m "not gui"`` in one, two or eight environments (the stage,
+scripts/ci_stages.py), its ``gui`` job runs ``-m gui`` in four parts balanced by scripts/gui_seconds.json,
+and ``gui-slow`` runs in the full stage only. The sessions here run the whole suite each, so they cover
+more than the CI jobs of the same name. README.md says how to run one stage by hand.
+
 Run with ``nox -f tools/test-env/noxfile.py -s unit-3.11-pytest8``;
 run_suite.sh does that inside the image. brkraw is installed editable from ``$GILJOBY_SITE/modules/brkraw``
 when GILJOBY_SITE is set, else from PyPI as pyproject.toml requires it.
+VIEWER_TEST_WHEELS, when set, is a folder with a wheel of the engine (brkraw-viewer-accel).
 """
 import os
 import subprocess
@@ -33,6 +40,10 @@ def _install(session, pytest):
         if not core.is_dir():
             session.error("GILJOBY_SITE is set but %s is missing" % core)
         args += ["-e", str(core)]
+    wheels = os.environ.get("VIEWER_TEST_WHEELS")
+    if wheels:
+        # refresh: a rebuilt wheel keeps its file name
+        args += ["--find-links", os.path.abspath(wheels), "--refresh-package", "brkraw-viewer-accel"]
     session.chdir(str(ROOT))
     session.install(*args, str(ROOT), pytest)
 

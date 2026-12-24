@@ -5,6 +5,7 @@
 #   GILJOBY_SITE           brkraw is taken from $GILJOBY_SITE/modules/brkraw; unset: from PyPI
 #   VIEWER_TEST_SIF        image to use (default: newest $GILJOBY_SITE/cache/test-env/viewer-test-*.sif)
 #   VIEWER_TEST_JOBS       gui-3.11 test file groups run at once (default 1)
+#   VIEWER_TEST_WHEELS     folder with a wheel of brkraw-viewer-accel, for Python 3.10 and newer (README.md)
 #   VIEWER_TEST_UV_CACHE   uv cache (default: $GILJOBY_SITE/cache/test-env/uv-cache, else a temp dir)
 # Exit 3 with "ENVIRONMENT:" means the suite did not start: not a code result.
 # The whole body is one brace block, so bash reads the file to the end before running it.
@@ -28,6 +29,28 @@ esac
 
 site="${GILJOBY_SITE:-}"
 if [ -n "$site" ] && [ ! -d "$site/modules/brkraw" ]; then envfail "$site/modules/brkraw is missing"; fi
+# the engine wheel: only the sessions on Python 3.10 and newer install it
+wheels="${VIEWER_TEST_WHEELS:-}"
+if [ -n "$wheels" ]; then
+  engine=
+  for s in "$@"; do
+    case "$s" in unit-3.9-*) ;; *) engine=yes ;; esac
+  done
+  if [ -n "$engine" ]; then
+    pin="$(git show HEAD:pyproject.toml | sed -n 's/.*brkraw-viewer-accel==\([^";, ]*\).*/\1/p' | sort -u)" \
+      || envfail "cannot read pyproject.toml of HEAD"
+    if [ -n "$pin" ]; then
+      found=
+      for f in "$wheels"/brkraw_viewer_accel-"$pin"-*.whl; do
+        if [ -f "$f" ]; then found=yes; fi
+      done
+      [ -d "$wheels" ] && [ -n "$found" ] \
+        || envfail "VIEWER_TEST_WHEELS $wheels is no folder with a wheel of brkraw-viewer-accel $pin"
+    fi
+  fi
+  # absolute, for the bind and the installation; a missing folder is left out (Python 3.9 only)
+  if [ -d "$wheels" ]; then wheels="$(cd "$wheels" && pwd)"; else wheels=; fi
+fi
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
 here="$(dirname "$script")"
 
@@ -47,6 +70,7 @@ if [ -z "${VIEWER_TEST_IMAGE:-}" ]; then
   cache="${VIEWER_TEST_UV_CACHE:-${site:+$site/cache/test-env/uv-cache}}"
   paths=("$top" "$common" "$here")
   if [ -n "$site" ]; then paths+=("$site"); fi
+  if [ -n "$wheels" ]; then paths+=("$wheels"); fi
   if [ -n "$cache" ]; then
     mkdir -p "$cache" || envfail "cannot create $cache"
     paths+=("$cache")
@@ -59,6 +83,7 @@ if [ -z "${VIEWER_TEST_IMAGE:-}" ]; then
   done
   envs=(--env "VIEWER_TEST_UV_CACHE=$cache" --env "VIEWER_TEST_JOBS=$jobs")
   if [ -n "$site" ]; then envs+=(--env "GILJOBY_SITE=$site"); fi
+  if [ -n "$wheels" ]; then envs+=(--env "VIEWER_TEST_WHEELS=$wheels"); fi
   echo "image: $sif"
   exec apptainer exec --cleanenv --no-home "${binds[@]}" --pwd "$top" "${envs[@]}" \
     "$sif" bash "$script" "$@"

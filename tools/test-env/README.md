@@ -46,13 +46,67 @@ GILJOBY_SITE=/path/to/site tools/test-env/run_suite.sh \
   unit-3.11-pytest7 unit-3.11-pytest8 unit-3.12-pytest7 unit-3.12-pytest8 gui-3.11
 ```
 
-| Session | Interpreter | CI job (`ci.yml`) | What runs | Measured |
+### The engine wheel
+
+`pyproject.toml` pins the Rust 3D engine, `brkraw-viewer-accel`, on Python 3.10 and newer, and the image has
+no Rust. While the pinned version is not on the index the sessions read (PyPI), the sessions on Python 3.10
+and newer (`unit-3.10`, `unit-3.11`, `unit-3.12` and `gui-3.11`) need a wheel of it in a folder:
+
+```bash
+VIEWER_TEST_WHEELS=/path/to/wheels GILJOBY_SITE=/path/to/site tools/test-env/run_suite.sh unit-3.12-pytest8
+```
+
+`run_suite.sh` binds the folder into the image and `noxfile.py` adds it as `--find-links` to the installation.
+The `unit-3.9` sessions do not need it. Once the pinned version is on that index, leave the variable unset.
+For a session on Python 3.10 or newer, a value that is no folder, or a folder without a wheel of the pinned
+version, stops the run with exit status 3 before the suite.
+
+Build the wheel from `src/accel` on a machine with Rust (`cargo`) and Python 3.10 or newer (as a scheduler
+job on a cluster), from the repository root:
+
+```bash
+python3 -m venv /tmp/maturin && /tmp/maturin/bin/pip install 'maturin>=1.5,<2.0'
+(cd src/accel && /tmp/maturin/bin/maturin build --release --out /path/to/wheels -i /tmp/maturin/bin/python)
+```
+
+The wheel must run in the image (Ubuntu 22.04, glibc 2.35), so build it on a system with the same or an older
+glibc. Rebuild it after a change in `src/accel`: the file name stays the same while the version does.
+
+| Session | Interpreter | CI job (`ci.yml`) | What runs here | Measured on 0.6.0b3 |
 | --- | --- | --- | --- | --- |
-| `unit-3.X-pytest7`, `unit-3.X-pytest8` (X: 9, 10, 11, 12; 8 sessions) | `/usr/bin/python3.X` | `pytest` matrix: Python x pytest 7.4.* and 8.* | full suite without `DISPLAY` and `BRKRAW_VIEWER_SMOKE`; GUI tests skip | about 1.5 min each |
-| `gui-3.11` | `/usr/bin/python3.11` | `gui` | full suite under xvfb with `BRKRAW_VIEWER_SMOKE=1`, in groups of 10 test files | about 4.5 min of tests (1980 tests, one CPU), plus the install |
+| `unit-3.X-pytest7`, `unit-3.X-pytest8` (X: 9, 10, 11, 12; 8 sessions) | `/usr/bin/python3.X` | `pytest` | the whole suite without `DISPLAY` and `BRKRAW_VIEWER_SMOKE`; window tests skip | about 1.5 min each |
+| `gui-3.11` | `/usr/bin/python3.11` | `gui` | the whole suite under xvfb with `BRKRAW_VIEWER_SMOKE=1`, in groups of 10 test files | about 4.5 min of tests (1980 tests, one CPU), plus the install |
 
 A unit session's pytest run is stopped after 1800 s, a `gui-3.11` group after 900 s. Allow the scheduler job
 at least the sum of its sessions.
+
+### What the CI runs
+
+`scripts/ci_stages.py` picks the stage of a run: a push is `small`; a pull request is `middle`, or `full`
+when its base is `main` or it has the label `release`; a run by hand is `full`. Window tests carry the
+`gui` marker.
+
+| CI job | What runs | Stages |
+| --- | --- | --- |
+| `pytest` | `pytest -q -m "not gui"` in one (`small`: Python 3.12, pytest 8), two (`middle`) or eight (`full`) environments | all |
+| `gui` | `-m gui` in four parts (`scripts/gui_test_parts.py`), balanced by `scripts/gui_seconds.json` | all |
+| `gui-slow` | `-m gui` in eight parts, with every Tk callback 50 ms late | `full` only |
+
+The sessions here run the whole suite each, so they cover more than the CI jobs of the same name. The stage
+does not apply here: you name the sessions to run.
+
+### Run one stage by hand
+
+In an environment with the package and pytest installed, from the repository root:
+
+```bash
+pytest -m "not gui"                                   # the CI pytest job
+BRKRAW_VIEWER_SMOKE=1 xvfb-run -a pytest -m gui       # the window tests, in one process
+BRKRAW_VIEWER_SMOKE=1 xvfb-run -a \
+  python scripts/gui_test_parts.py --part 1 --parts 4 -m gui   # one part of the CI gui job
+```
+
+`--list` prints the files of a part and runs nothing.
 
 ### The GUI session runs in groups
 
@@ -64,8 +118,9 @@ collected). The summary names each group with its exit code and counts, then the
 (errors included) and skipped; a group that was stopped has no counts.
 
 Why: in one process the suite passes 60 min and was cut at 77 % (job 14179450); as 14 groups in fresh
-processes the same 1980 tests take 270 s in total on one CPU each (job 14183452). CI still runs one process,
-so an effect of one group on a later one is seen only there.
+processes the same 1980 tests take 270 s in total on one CPU each (job 14183452). Both were measured on
+brkraw-viewer 0.6.0b3. The CI `gui` and `gui-slow` jobs also run in fresh processes, in groups of 8 files
+within each part, so neither the CI nor this session shows an effect of one group on a later one.
 
 The runner tests the committed `HEAD` (`git archive`), including its `noxfile.py`. `brkraw` is editable from
 `$GILJOBY_SITE/modules/brkraw` (the viewer itself is installed non-editable, as in CI), or comes from PyPI when `GILJOBY_SITE` is unset (then set
@@ -85,8 +140,10 @@ there, so read the log before blaming the code.
 
 None expected in OS, Tk and fonts; this is to be confirmed by running `tkprobe.py` on the CI runner. Python
 patch versions differ (deadsnakes and Ubuntu here, `actions/setup-python` there), packages are installed with
-uv instead of pip, and the GUI tests run in groups (above). CI's
-`ecosystem-contract` and `windows-shm` jobs have no session here.
+uv instead of pip, and the groups of GUI tests differ (above). The CI installs brkraw from a git tag and,
+except on Python 3.9, builds the engine from `src/accel` before it installs the viewer; the sessions do not
+build the engine: they take it from the index or from `VIEWER_TEST_WHEELS`. CI's `release-tools`, `accel`, `ecosystem-contract`, `windows-shm` and `gui-slow` jobs have
+no session here.
 
 ## Fallback (described only, not built)
 
