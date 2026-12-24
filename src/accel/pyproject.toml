@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "brkraw-viewer-accel"
-version = "0.6.0b4"
-description = "Optional Rust ray-casting accelerator for the brkraw viewer 3D view"
+version = "0.6.0rc1"
+description = "Rust 3D engine of the brkraw viewer"
 requires-python = ">=3.10"
 dependencies = ["numpy"]
 classifiers = [

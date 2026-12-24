@@ -142,7 +142,7 @@ class Layer:
         if self.kind == "rgb":
             if self.source != "array":
                 raise LayerError(f"source: got {self.source!r}, expected 'array' for kind 'rgb'")
-            # the last axis holds colour channels, never frames
+            # the last axis holds color channels, never frames
             if len(self.shape) != 4 or self.shape[3] not in RGB_CHANNELS:
                 raise LayerError(f"shape: got {self.shape}, expected (X, Y, Z, 3) or (X, Y, Z, 4) for kind 'rgb'")
             if str(self.dtype) != "uint8":
@@ -334,7 +334,7 @@ class LayerStack:
             if key not in EDITABLE_FIELDS:
                 raise LayerError(f"field: got {key!r}, expected one of {sorted(EDITABLE_FIELDS)}")
             if layer.kind == "rgb" and key in RGB_IGNORED_FIELDS:
-                raise LayerError(f"field: got {key!r}, expected a field other than {sorted(RGB_IGNORED_FIELDS)} for kind 'rgb' (colour comes from the channels)")
+                raise LayerError(f"field: got {key!r}, expected a field other than {sorted(RGB_IGNORED_FIELDS)} for kind 'rgb' (color comes from the channels)")
             
             if key in STYLE_CHECKS:
                 v = STYLE_CHECKS[key](value)

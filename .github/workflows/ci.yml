@@ -17,10 +17,12 @@ on:
       - "src/accel/**"
       - "pyproject.toml"
       - ".github/workflows/ci.yml"
+  # By hand: runs the jobs gui-slow and accel; the other jobs keep to push and pull_request.
+  workflow_dispatch:
 
 jobs:
   pytest:
-    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -39,13 +41,18 @@ jobs:
           python -m pip install --upgrade pip
           # TEMPORARY: brkraw 0.6.2b1 is not on PyPI yet; remove once released.
           python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.2b1"
+          # The viewer pins the engine of its own version, which is not on PyPI yet: build it here.
+          # Python 3.9 has no engine and so tests the numpy fallback.
+          if [ "${{ matrix.python-version }}" != "3.9" ]; then
+            python -m pip install ./src/accel
+          fi
           python -m pip install . pytest==${{ matrix.pytest-version }}
       - name: Run tests
         run: |
           pytest -q
 
   release-tools:
-    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +65,7 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_*.py'
 
   gui:
-    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-22.04
     env:
       BRKRAW_VIEWER_SMOKE: "1"
@@ -82,13 +89,15 @@ jobs:
           python -m pip install --upgrade pip
           # TEMPORARY: brkraw 0.6.2b1 is not on PyPI yet; remove once released.
           python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.2b1"
+          # The engine of this version is not on PyPI yet: build it from the checkout first.
+          python -m pip install ./src/accel
           python -m pip install . pytest
       - name: Run GUI tests
         run: |
           xvfb-run -a python scripts/gui_test_parts.py --part ${{ matrix.part }} --parts 4
 
   ecosystem-contract:
-    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +125,8 @@ jobs:
         run: |
           # TEMPORARY: brkraw 0.6.2b1 is not on PyPI yet; remove once released.
           python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.2b1"
+          # The engine of this version is not on PyPI yet: build it from the checkout first.
+          python -m pip install ./viewer/src/accel
           python -m pip install ./core ./hook ./viewer pytest
       - name: Check installed ecosystem contracts
         env:
@@ -123,7 +134,7 @@ jobs:
         run: python -m pytest -q viewer/tests/test_ecosystem_installed.py
 
   windows-shm:
-    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' && github.event_name != 'workflow_dispatch' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +147,82 @@ jobs:
           python -m pip install --upgrade pip
           # TEMPORARY: brkraw 0.6.2b1 is not on PyPI yet; remove once released.
           python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.2b1"
+          # The engine of this version is not on PyPI yet: build it from the checkout first.
+          python -m pip install ./src/accel
           python -m pip install . pytest
       - name: Run shared memory lifetime tests
         run: python -m pytest -q tests/test_shm_lifetime.py
+
+  accel:
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Build the engine wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: src/accel
+          manylinux: "off"
+          args: --release --out dist
+      - name: Install package and engine
+        run: |
+          python -m pip install --upgrade pip
+          # TEMPORARY: brkraw 0.6.2b1 is not on PyPI yet; remove once released.
+          python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.2b1"
+          python -m pip install src/accel/dist/*.whl
+          python -m pip install . pytest
+      - name: Import the engine
+        run: python -c "import brkraw_viewer_accel"
+      - name: Run engine tests (none may skip for a missing engine)
+        shell: bash
+        env:
+          COLUMNS: "200"
+        run: |
+          python -m pytest -q -rs tests/test_core_render3d_accel.py tests/test_core_cut3d.py | tee accel-tests.log
+          if grep -E "SKIPPED.*brkraw_viewer_accel" accel-tests.log; then
+            echo "Engine tests were skipped although the engine must be present."
+            exit 1
+          fi
+
+  gui-slow:
+    # Long: pull requests and by hand only, not every push of a work branch.
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      BRKRAW_VIEWER_SMOKE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb python3-tk
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          # TEMPORARY: brkraw 0.6.2b1 is not on PyPI yet; remove once released.
+          python -m pip install "git+https://github.com/BrkRaw/brkraw@0.6.2b1"
+          # The engine of this version is not on PyPI yet: build it from the checkout first.
+          python -m pip install ./src/accel
+          python -m pip install . pytest
+      - name: Run GUI tests with every Tk callback 50 ms late
+        env:
+          PYTHONPATH: scripts
+          PYTEST_ADDOPTS: "-p slowtk"
+          SLOWTK_MS: "50"
+        run: |
+          xvfb-run -a python scripts/gui_test_parts.py --part ${{ matrix.part }} --parts 8

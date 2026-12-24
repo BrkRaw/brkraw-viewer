@@ -1,6 +1,6 @@
 """A converter hook whose result has exactly 3 frames.
 
-Main holds one frame of the hook result, so it cannot see colour channels by itself. The RGB
+Main holds one frame of the hook result, so it cannot see color channels by itself. The RGB
 toggle is still offered (the result has 3 frames); turning it on asks the worker for the 3 frames,
 turning it off asks for one frame again, so main holds 3 frames only while RGB is on.
 Controller and worker are wired in one process; the scan is a synthetic stub. No Tk window.
@@ -108,7 +108,7 @@ def _make(monkeypatch, tmp_path, n):
     ctrl._resolve_cycle_frames = lambda: n
     ctrl._view = _View()
     ctrl.scan = scan
-    ctrl._viewer_hook_name = "colour"
+    ctrl._viewer_hook_name = "color"
     ctrl._viewer_hook_enabled = True
     ctrl._viewer_hook_args = {"a": 1}
     return ctrl
@@ -149,7 +149,7 @@ def test_a_three_frame_hook_result_offers_rgb_while_main_holds_one_frame(three):
     assert len(three.scan.calls) == 1
 
 
-def test_rgb_on_asks_the_worker_for_the_three_frames_and_shows_colour(three):
+def test_rgb_on_asks_the_worker_for_the_three_frames_and_shows_color(three):
     three._request_viewer_volume()
     three.state.viewer.x_index, three.state.viewer.y_index, three.state.viewer.z_index = 1, 2, 3
     before = _indices(three)
@@ -157,10 +157,10 @@ def test_rgb_on_asks_the_worker_for_the_three_frames_and_shows_colour(three):
     three.on_viewer_rgb_toggle(True)
     req = _loads(three)[-1]
     assert (req.frame_start, req.frame_count) == (0, 3)
-    assert req.hook_name == "colour"
+    assert req.hook_name == "color"
     assert np.shape(three._viewer_raw_volume) == SHAPE3 + (3,)
     assert three._view.rgb[-1] == (True, True)
-    assert _indices(three) == before  # the crosshair does not jump to the centre
+    assert _indices(three) == before  # the crosshair does not jump to the center
     xi, yi, zi = _indices(three)
     ras = _ras(3)
     shown = three._view.views[-1]
@@ -170,7 +170,7 @@ def test_rgb_on_asks_the_worker_for_the_three_frames_and_shows_colour(three):
     assert len(three.scan.calls) == 1  # the hook was not read again
 
 
-def test_rgb_off_asks_for_one_frame_again_and_shows_grey(three):
+def test_rgb_off_asks_for_one_frame_again_and_shows_gray(three):
     three._request_viewer_volume()
     three.on_viewer_rgb_toggle(True)
     three.state.viewer.frame_index = 2
@@ -195,7 +195,7 @@ def test_another_load_while_rgb_is_on_asks_for_the_three_frames_again(three):
     assert three._view.rgb[-1] == (True, True)
 
 
-def test_a_frame_change_while_rgb_is_on_does_not_drop_the_colour(three):
+def test_a_frame_change_while_rgb_is_on_does_not_drop_the_color(three):
     three._request_viewer_volume()
     three.on_viewer_rgb_toggle(True)
     count = len(_loads(three))
@@ -212,9 +212,9 @@ def test_a_four_frame_hook_result_does_not_offer_rgb(four):
     assert all((r.frame_start, r.frame_count) != (0, 3) for r in _loads(four))
 
 
-def test_a_three_block_of_a_longer_result_is_not_colour(four):
+def test_a_three_block_of_a_longer_result_is_not_color(four):
     # a request for three frames of a four-frame result (what a stale RGB flag from an earlier
-    # scan would ask) must not be drawn as colour channels
+    # scan would ask) must not be drawn as color channels
     four._request_viewer_volume()
     four.state.viewer.rgb_mode = True
     four._viewer_frames = 3  # as the earlier scan left it
@@ -276,7 +276,7 @@ class _Delayed:
         self.pending = []
 
 
-def test_rgb_off_and_straight_on_again_ends_with_colour_and_rgb_mode_on(three):
+def test_rgb_off_and_straight_on_again_ends_with_color_and_rgb_mode_on(three):
     three._request_viewer_volume()
     worker = _Delayed(three)
     three.on_viewer_rgb_toggle(True)
@@ -288,7 +288,7 @@ def test_rgb_off_and_straight_on_again_ends_with_colour_and_rgb_mode_on(three):
     assert three.state.viewer.rgb_mode is True
     assert np.shape(three._viewer_raw_volume) == SHAPE3 + (3,)  # not one frame with RGB on
     assert three._view.rgb[-1] == (True, True)
-    assert three._view.views[-1]["xy"].ndim == 3  # drawn as colour, not grey
+    assert three._view.views[-1]["xy"].ndim == 3  # drawn as color, not gray
 
 
 def test_rgb_off_on_off_ends_with_one_frame(three):

@@ -24,6 +24,7 @@ import numpy as np
 from brkraw_viewer.core import underlay as _ul
 from brkraw_viewer.core.background import inverted_gray
 from brkraw_viewer.core.layers import DisplayStyle
+from brkraw_viewer.core import colormaps
 from brkraw_viewer.core.colormaps import LABELS_CMAP, labels_rgba
 from brkraw_viewer.core.composite import layer_rgba, rgb_rgba, signed_rgba
 from brkraw_viewer.core.resample import Grid, display_to_layer_matrix, grid_matrix, sample_slice
@@ -574,10 +575,15 @@ class UnderlayMixin:
                     chans.append(ch.T if transpose else ch)
                 overlay[name] = rgb_rgba(np.stack(chans, axis=-1), alpha=float(self._ul_alpha))
             else:
-                vals = sample_slice(data, matrix, render.shape, axis, index, interpolation=interp, fill=np.nan)
+                saved_labels = colormaps.is_labels(self._ul_cmap)
+                vals = sample_slice(data, matrix, render.shape, axis, index,
+                                    interpolation="nearest" if saved_labels else interp, fill=np.nan)
                 vals = vals.T if transpose else vals
                 lo, hi = window if window is not None else default_window(data)
-                if self._ul_cmap == LABELS_CMAP:
+                if saved_labels:
+                    overlay[name] = self._saved_labels_rgba(
+                        self._ul_cmap, "base", self._viewer_volume, vals, alpha=float(self._ul_alpha))
+                elif self._ul_cmap == LABELS_CMAP:
                     overlay[name] = labels_rgba(vals, alpha=float(self._ul_alpha))
                 else:
                     st = self._ul_style
@@ -662,7 +668,7 @@ class UnderlayMixin:
     # ----- ROIs drawn on the underlay -----
 
     def _set_roi_from_view(self, shape: str, geometry: Any, axis: int, thickness: int = 1) -> str:
-        """A ROI drawn in render pixels: it measures the shown scan's voxels whose centres fall inside."""
+        """A ROI drawn in render pixels: it measures the shown scan's voxels whose centers fall inside."""
         render, shown = self._ul_grid, self._display_grid()
         if render is None or shown is None or self._ul_cursor is None:
             raise ValueError("No image loaded.")

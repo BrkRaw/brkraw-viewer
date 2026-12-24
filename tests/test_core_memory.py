@@ -237,7 +237,7 @@ def test_loading_another_layer_releases_the_first_and_none_keeps_it(held_env):
     assert held_env.image_info[1]["dataobj"] is None  # freed
     assert ("p", 1, 1) not in convert_worker._held_recos
     assert convert_worker._held_recos == {("p", 1, 2): 32 * 32 * 32 * 4}
-    _free(_load(1))  # keep=None: the old behaviour, nothing is released
+    _free(_load(1))  # keep=None: the old behavior, nothing is released
     assert held_env.image_info[2]["dataobj"] is not None
     assert set(convert_worker._held_recos) == {("p", 1, 1), ("p", 1, 2)}
     assert held_env.reads == 3  # reco 1 was read again after it was freed

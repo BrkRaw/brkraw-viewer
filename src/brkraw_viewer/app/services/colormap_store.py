@@ -1,7 +1,9 @@
-"""Files of the saved colour maps (no Tk).
+"""Files of the saved colormaps (no Tk).
 
 ``<BrkRaw config folder>/viewer/colormaps/`` (``BRKRAW_CONFIG_HOME`` or ``~/.brkraw``) holds one JSON
 file per map, ``<name>.json`` with ``{"version": 1, "stops": [[position, "#rrggbb"], ...], "low", "steps"}``;
+a map of N colors (for labels) holds
+``{"version": 1, "kind": "labels", "n", "seed", "colors": ["#rrggbb", ...]}`` instead;
 the file name is the name of the map, so a file copied to another computer appears there. A pair saved
 together adds ``<name>.pair.json`` with ``{"version": 1, "positive": name, "negative": name}``.
 A file that cannot be used is skipped with a warning.
@@ -40,7 +42,10 @@ def _write(path: Path, doc: dict) -> Path:
 def write_map(name: str, definition: Mapping) -> Path:
     name = colormaps.check_name(name)
     d = colormaps.check_definition(definition)
-    doc = {"version": VERSION, "stops": [list(s) for s in d["stops"]], "low": d["low"], "steps": d["steps"]}
+    if d.get("kind") == colormaps.LABELS_KIND:
+        doc = {"version": VERSION, **d, "colors": list(d["colors"])}
+    else:
+        doc = {"version": VERSION, "stops": [list(s) for s in d["stops"]], "low": d["low"], "steps": d["steps"]}
     return _write(colormaps_dir() / f"{name}.json", doc)
 
 
@@ -52,7 +57,7 @@ def write_pair(name: str, positive: str, negative: str) -> Path:
 def _read(path: Path) -> dict:
     doc = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("version") != VERSION:
-        raise ValueError(f"not a colour map file of version {VERSION}")
+        raise ValueError(f"not a colormap file of version {VERSION}")
     return doc
 
 
@@ -62,7 +67,7 @@ def load_saved_maps() -> List[str]:
     try:
         paths = sorted(p for p in colormaps_dir().glob("*.json") if p.is_file())
     except OSError as exc:
-        logger.warning("Saved colour maps not read: %s", exc)
+        logger.warning("Saved colormaps not read: %s", exc)
         paths = []
     for path in paths:
         try:
@@ -75,6 +80,6 @@ def load_saved_maps() -> List[str]:
                 raise ValueError("the file name has outer blanks")
             found[path.stem] = colormaps.check_definition(doc)
         except Exception as exc:
-            logger.warning("Skipping the colour map file %s: %s", path, exc)
+            logger.warning("Skipping the colormap file %s: %s", path, exc)
     colormaps.set_saved(found)
     return list(colormaps.saved_names())

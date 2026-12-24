@@ -1,36 +1,42 @@
-"""The colour map editor window, opened from the Colormap card.
+"""The colormap editor window, opened from the Colormap section.
 
-The rows, texts and their order are the approved ColormapEditor mockup. The maps and their files are the
+The rows, texts and their order are the approved ColormapEditor mockup; the second kind of map, N colors
+for labels, takes the place of the stop rows. The maps and their files are the
 controller's (``viewer_colormap_*`` and ``on_viewer_save_colormap*``); the pictures use
 ``core.colormaps.build_table``, so the editor shows what a layer draws.
 """
 from __future__ import annotations
 
+import random
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 import numpy as np
 
-from brkraw_viewer.core import colormaps
-from brkraw_viewer.ui.components import colour_picker
-from brkraw_viewer.ui.components.colour_bar import _photo
+from brkraw_viewer.core import colormaps, randomcolors
+from brkraw_viewer.ui.components import color_picker
+from brkraw_viewer.ui.components.color_bar import _photo
 
 ONE_WAY_NOTE = "one-direction map: Low at the left, High at the right"
-LOW_LABELS = (("map", "Map colour"), ("white", "White"), ("transparent", "Transparent"))
-NOTE = "A signed layer uses two of these maps, one per side, chosen in the Colormap card."
+LOW_LABELS = (("map", "Map color"), ("white", "White"), ("transparent", "Transparent"))
+NOTE = "A signed layer uses two of these maps, one per side, chosen in the Colormap section."
 NEW_STOP = (0.5, "#c2410c")
+STOPS_KIND = "stops"
+LABELS_TITLE = "Labels (N colors)"
+LABELS_NOTE = "each label takes one color, in index order"
+DEFAULT_N = 24
 _PAD = 8  # room for the stop triangles at Low and High
 _BAR_HEIGHT = 44
 
 
 class ColormapEditor(tk.Toplevel):
-    """Start from a map, edit its colour stops, save it (alone or as one side of a pair)."""
+    """Start from a map, edit its color stops, save it (alone or as one side of a pair)."""
 
     def __init__(self, parent: tk.Misc, *, callbacks, start: str = "reds-w",
                  on_saved: Optional[Callable[[], None]] = None) -> None:
         super().__init__(parent)
-        self.title("Colour map editor")
+        self.title("Colormap editor")
         self.geometry("780x640")
         self.minsize(680, 560)
         self._callbacks = callbacks
@@ -42,6 +48,12 @@ class ColormapEditor(tk.Toplevel):
         self.stops: list = []
         self.rows: list = []
         self.pair_dialog: Optional[tk.Toplevel] = None
+        self.colors: list = []  # of the kind "labels", in index order
+        self.seed = 0
+        self.layer_id: Optional[str] = None  # the label layer "Apply to labels" colors
+        self.kind_var = tk.StringVar(master=self, value=STOPS_KIND)
+        self.n_var = tk.StringVar(master=self, value=str(DEFAULT_N))
+        self.seed_var = tk.StringVar(master=self, value="")
         self._img: Optional[tk.PhotoImage] = None
         self.start_var = tk.StringVar(master=self, value="")
         self.name_var = tk.StringVar(master=self, value="my-map")
@@ -110,8 +122,14 @@ class ColormapEditor(tk.Toplevel):
 
         head = ttk.Frame(body)
         head.grid(row=0, column=0, sticky="ew")
-        ttk.Label(head, text="Colour map editor", font="TkHeadingFont").pack(side=tk.LEFT)
+        ttk.Label(head, text="Colormap editor", font="TkHeadingFont").pack(side=tk.LEFT)
         ttk.Label(head, text="brkraw-viewer").pack(side=tk.RIGHT)
+        self.stops_radio = ttk.Radiobutton(head, text="Stops", value=STOPS_KIND, variable=self.kind_var,
+                                           command=self._sync_kind)
+        self.stops_radio.pack(side=tk.LEFT, padx=(16, 0))
+        self.labels_radio = ttk.Radiobutton(head, text=LABELS_TITLE, value=colormaps.LABELS_KIND,
+                                            variable=self.kind_var, command=self._sync_kind)
+        self.labels_radio.pack(side=tk.LEFT, padx=(8, 0))
 
         top = ttk.Frame(body)
         top.grid(row=1, column=0, sticky="ew", pady=(10, 0))
@@ -131,7 +149,7 @@ class ColormapEditor(tk.Toplevel):
         self._top_row = (start_label, self.start_combo, name_label, self.name_entry)
         top.bind("<Configure>", lambda e: self._place_note(int(e.width)))
 
-        box = ttk.Frame(body, relief="solid", borderwidth=1, padding=8)
+        box = self._ramp_box = ttk.Frame(body, relief="solid", borderwidth=1, padding=8)
         box.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         box.columnconfigure(0, weight=1)
         self.bar = tk.Canvas(box, width=1, height=_BAR_HEIGHT, highlightthickness=0)
@@ -144,12 +162,13 @@ class ColormapEditor(tk.Toplevel):
         ttk.Label(ends, text="Low (0.0)", font="TkSmallCaptionFont").pack(side=tk.LEFT)
         ttk.Label(ends, text="High (1.0)", font="TkSmallCaptionFont").pack(side=tk.RIGHT)
 
-        middle = ttk.Frame(body)
+        middle = self._middle = ttk.Frame(body)
         middle.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
         middle.columnconfigure(0, weight=1)
         middle.rowconfigure(0, weight=1)
         self._build_stops(middle)
         self._build_options(middle)
+        self._build_labels(body)
 
         error = ttk.Label(body, textvariable=self.error_var, foreground="#b00020", width=1)
         error.grid(row=4, column=0, sticky="ew")
@@ -172,6 +191,32 @@ class ColormapEditor(tk.Toplevel):
         self.pair_button.pack(side=tk.RIGHT, padx=(0, 8))
         self.cancel_button = ttk.Button(buttons, text="Cancel", command=self.destroy)
         self.cancel_button.pack(side=tk.RIGHT, padx=(0, 8))
+        self.apply_button = ttk.Button(buttons, text="Apply to labels", command=self.apply_to_labels)
+
+    def _build_labels(self, body: ttk.Frame) -> None:
+        box = self._labels_box = ttk.Frame(body, relief="solid", borderwidth=1, padding=8)
+        box.grid(row=2, column=0, rowspan=2, sticky="nsew", pady=(10, 0))
+        box.columnconfigure(0, weight=1)
+        box.rowconfigure(1, weight=1)
+        line = ttk.Frame(box)
+        line.grid(row=0, column=0, sticky="ew")
+        ttk.Label(line, text="N").pack(side=tk.LEFT)
+        self.n_entry = ttk.Entry(line, textvariable=self.n_var, width=6)
+        self.n_entry.pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Label(line, text="Seed").pack(side=tk.LEFT, padx=(12, 0))
+        self.seed_entry = ttk.Entry(line, textvariable=self.seed_var, width=9)
+        self.seed_entry.pack(side=tk.LEFT, padx=(4, 0))
+        self.random_button = ttk.Button(line, text="Random colors", command=self.roll)
+        self.random_button.pack(side=tk.LEFT, padx=(12, 0))
+        for entry in (self.n_entry, self.seed_entry):
+            entry.bind("<Return>", lambda _e: self._commit_labels())
+        self.swatches = tk.Canvas(box, width=1, height=1, highlightthickness=0)
+        self.swatches.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        self.swatches.bind("<Configure>", lambda _e: self._draw_swatches())
+        self.swatches.bind("<Button-1>", self._on_swatch_click)
+        ttk.Label(box, text="Index order, left to right. Click a color to change it.",
+                  font="TkSmallCaptionFont").grid(row=2, column=0, sticky="w", pady=(4, 0))
+        box.grid_remove()
 
     def _build_stops(self, parent: ttk.Frame) -> None:
         box = ttk.Frame(parent, relief="solid", borderwidth=1, padding=8)
@@ -189,7 +234,7 @@ class ColormapEditor(tk.Toplevel):
         self.table.columnconfigure(0, minsize=30)
         self.table.columnconfigure(1, minsize=78)
         self.table.columnconfigure(2, minsize=150)
-        for col, text in enumerate(("#", "Position", "Colour")):
+        for col, text in enumerate(("#", "Position", "Color")):
             ttk.Label(self.table, text=text).grid(row=0, column=col, sticky="w", padx=(0, 6))
         tools = ttk.Frame(box)
         tools.grid(row=1, column=0, sticky="w", pady=(6, 0))
@@ -223,6 +268,20 @@ class ColormapEditor(tk.Toplevel):
     def load(self, name: str) -> None:
         """Start from a map; a saved one brings its name, so saving again changes it."""
         definition = self._callbacks.viewer_colormap_definition(name)
+        if definition.get("kind") == colormaps.LABELS_KIND:
+            self.kind_var.set(colormaps.LABELS_KIND)
+            self.colors = list(definition["colors"])
+            self.seed = int(definition["seed"])
+            self.n_var.set(str(definition["n"]))
+            self.seed_var.set(str(self.seed))
+            self.name_var.set(name)
+            self.error_var.set("")
+            self._sync_kind()
+            self.start_var.set(name)
+            self._draw_swatches()
+            return
+        self.kind_var.set(STOPS_KIND)
+        self._sync_kind()
         self.start_var.set(name)
         self.stops = [[float(p), c] for p, c in definition["stops"]]
         self.low_var.set(definition["low"])
@@ -241,7 +300,7 @@ class ColormapEditor(tk.Toplevel):
         entry.bind("<Return>", lambda _e, i=index: self.commit_position(i))
         entry.bind("<FocusOut>", lambda _e, i=index: self.commit_position(i))
         cell = ttk.Frame(self.table)
-        swatch = tk.Button(cell, width=2, command=lambda i=index: self.pick_colour(i))
+        swatch = tk.Button(cell, width=2, command=lambda i=index: self.pick_color(i))
         swatch.pack(side=tk.LEFT)
         text = ttk.Label(cell, font="TkFixedFont")
         text.pack(side=tk.LEFT, padx=(6, 0))
@@ -259,11 +318,11 @@ class ColormapEditor(tk.Toplevel):
                 widget.destroy()
         while len(self.rows) < len(self.stops):
             self.rows.append(self._new_row(len(self.rows)))
-        for i, (row, (pos, colour)) in enumerate(zip(self.rows, self.stops)):
+        for i, (row, (pos, color)) in enumerate(zip(self.rows, self.stops)):
             row["number"].configure(text=str(i + 1))
             row["var"].set(f"{pos:.2f}")
-            row["swatch"].configure(background=colour, activebackground=colour)
-            row["text"].configure(text=colour)
+            row["swatch"].configure(background=color, activebackground=color)
+            row["text"].configure(text=color)
             row["remove"].configure(state="normal" if len(self.stops) > colormaps.MIN_STOPS else "disabled")
         self.add_button.configure(state="normal" if len(self.stops) < colormaps.MAX_STOPS else "disabled")
         self._draw()
@@ -308,17 +367,154 @@ class ColormapEditor(tk.Toplevel):
         if self._commit_all():
             self._set_stops([[round(1.0 - p, 4), c] for p, c in reversed(self.stops)])
 
-    def pick_colour(self, index: int) -> None:
-        rgb = colour_picker.ask_colour(self, self.stops[index][1], f"Colour of stop {index + 1}")
+    def pick_color(self, index: int) -> None:
+        rgb = color_picker.ask_color(self, self.stops[index][1], f"Color of stop {index + 1}")
         if rgb is None or index >= len(self.stops):
             return
-        self.stops[index][1] = colour_picker.to_hex(rgb)
+        self.stops[index][1] = color_picker.to_hex(rgb)
         self._sync_rows()
+
+    # ----- N colors -----
+
+    def _labels(self) -> bool:
+        return self.kind_var.get() == colormaps.LABELS_KIND
+
+    def _sync_kind(self) -> None:
+        """Show the widgets of the chosen kind."""
+        labels = self._labels()
+        for widget in (self._ramp_box, self._middle):
+            widget.grid_remove() if labels else widget.grid()
+        self._labels_box.grid() if labels else self._labels_box.grid_remove()
+        getter = getattr(self._callbacks, "viewer_label_map_names" if labels else "viewer_colormap_names", None)
+        names = tuple(getter()) if callable(getter) else ()
+        self.start_combo.configure(values=names)
+        if self.start_var.get() not in names:
+            self.start_var.set("")
+        self.note_label.configure(text=LABELS_NOTE if labels else ONE_WAY_NOTE)
+        self.pair_button.configure(state="disabled" if labels else "normal")
+        if labels and self.layer_id is not None:
+            self.apply_button.pack(side=tk.RIGHT, padx=(0, 8))
+        else:
+            self.apply_button.pack_forget()
+        self.error_var.set("")
+        if labels and not self.colors:
+            self.roll()
+        self._place_foot()
+
+    def use_layer(self, layer_id: str) -> None:
+        """N colors for a label layer: N starts at the number of its labels."""
+        info = self._callbacks.viewer_label_layer_info(layer_id)
+        if info is None:
+            return
+        self.layer_id = layer_id
+        count = min(max(int(info["count"]), colormaps.MIN_LABELS), colormaps.MAX_LABELS)
+        self.title(f"Colormap editor - {info['name']}")
+        self.kind_var.set(colormaps.LABELS_KIND)
+        self.n_var.set(str(count))
+        self._sync_kind()
+        self._commit_labels()
+
+    def _typed_labels(self) -> Optional[tuple]:
+        """(N, seed or None) of the two fields; None (with the reason shown) when one is unusable."""
+        n_text, seed_text = self.n_var.get().strip(), self.seed_var.get().strip()
+        if not n_text.isdecimal() or not colormaps.MIN_LABELS <= int(n_text) <= colormaps.MAX_LABELS:
+            self.error_var.set(f"N: got {n_text!r}, expected a whole number from "
+                               f"{colormaps.MIN_LABELS} to {colormaps.MAX_LABELS}")
+            return None
+        if seed_text and not seed_text.isdecimal():
+            self.error_var.set(f"Seed: got {seed_text!r}, expected a whole number of 0 or more")
+            return None
+        return int(n_text), int(seed_text) if seed_text else None
+
+    def _generate(self, n: int, seed: int) -> None:
+        self.colors = randomcolors.random_colors(n, seed)
+        self.seed = seed
+        self.seed_var.set(str(seed))
+        self.error_var.set("")
+        self._draw_swatches()
+
+    def roll(self) -> None:
+        """"Random colors": the colors of a typed seed, else of a new one."""
+        typed = self._typed_labels()
+        if typed is None:
+            return
+        n, seed = typed
+        if seed is None or (self.colors and seed == self.seed):
+            seed = random.randrange(1, 1000000)
+            if seed == self.seed:
+                seed += 1
+        self._generate(n, seed)
+
+    def _commit_labels(self) -> bool:
+        """Make the colors those of the typed N and seed; untouched fields keep colors changed by hand."""
+        typed = self._typed_labels()
+        if typed is None:
+            return False
+        n, seed = typed
+        seed = self.seed if seed is None else seed
+        if not self.colors:
+            self.roll()
+        elif (n, seed) != (len(self.colors), self.seed):
+            self._generate(n, seed)
+        return True
+
+    def _grid(self) -> tuple:
+        """(columns, cell width, cell height) of the swatches in the canvas."""
+        width, height = max(int(self.swatches.winfo_width()), 1), max(int(self.swatches.winfo_height()), 1)
+        n = max(len(self.colors), 1)
+        columns = min(n, max(1, int(np.ceil(np.sqrt(n * width / height)))))
+        rows = -(-n // columns)
+        return columns, width / columns, min(height / rows, 48.0)
+
+    def _draw_swatches(self) -> None:
+        self.swatches.delete("all")
+        if self.swatches.winfo_width() <= 1:
+            return
+        columns, width, height = self._grid()
+        gap = 1 if min(width, height) > 6 else 0
+        for i, color in enumerate(self.colors):
+            x, y = (i % columns) * width, (i // columns) * height
+            self.swatches.create_rectangle(x, y, x + width - gap, y + height - gap, fill=color, width=0)
+
+    def swatch_index(self, x: float, y: float) -> Optional[int]:
+        """The index of the color drawn at a point of the preview."""
+        columns, width, height = self._grid()
+        column, row = int(x // width), int(y // height)
+        index = row * columns + column
+        return index if 0 <= column < columns and row >= 0 and index < len(self.colors) else None
+
+    def _on_swatch_click(self, event: tk.Event) -> None:
+        index = self.swatch_index(event.x, event.y)
+        if index is not None:
+            self.pick_label_color(index)
+
+    def pick_label_color(self, index: int) -> None:
+        rgb = color_picker.ask_color(self, self.colors[index], f"Color of index {index + 1}")
+        if rgb is None or index >= len(self.colors):
+            return
+        self.colors[index] = color_picker.to_hex(rgb)
+        self._draw_swatches()
+
+    def apply_to_labels(self) -> None:
+        """Color the label table of the layer the editor was opened for."""
+        if self.layer_id is None or not self._commit_labels():
+            return
+        try:
+            self._callbacks.on_viewer_apply_label_colors(self.layer_id, list(self.colors))
+        except ValueError as exc:
+            self.error_var.set(str(exc))
+            return
+        self.error_var.set("")
+        if self._on_saved is not None:
+            self._on_saved()
 
     # ----- preview -----
 
     def definition(self) -> dict:
         """What the window shows, as a map definition; ValueError names an unusable field."""
+        if self._labels():
+            return colormaps.check_definition({"kind": colormaps.LABELS_KIND, "n": len(self.colors),
+                                               "seed": self.seed, "colors": self.colors})
         steps = None
         if self.mode_var.get() == "steps":
             text = self.steps_var.get()
@@ -345,9 +541,9 @@ class ColormapEditor(tk.Toplevel):
         self.bar.delete("all")
         self.bar.create_image(_PAD, 0, anchor="nw", image=self._img)
         self.marks.delete("all")
-        for pos, colour in self.stops:
+        for pos, color in self.stops:
             x = _PAD + pos * (width - 1)
-            self.marks.create_polygon(x, 2, x + 7, 14, x - 7, 14, fill=colour, outline="#222222")
+            self.marks.create_polygon(x, 2, x + 7, 14, x - 7, 14, fill=color, outline="#222222")
 
     # ----- save -----
 
@@ -360,7 +556,7 @@ class ColormapEditor(tk.Toplevel):
         earlier = [n for n in names if self._callbacks.viewer_colormap_saved_name(n) == n]
         if not earlier:
             return True
-        return bool(messagebox.askyesno("Colour map editor", f"Replace the saved map {', '.join(earlier)}?",
+        return bool(messagebox.askyesno("Colormap editor", f"Replace the saved map {', '.join(earlier)}?",
                                         parent=self))
 
     def _finish(self) -> None:
@@ -370,7 +566,7 @@ class ColormapEditor(tk.Toplevel):
             done()
 
     def save(self) -> None:
-        if not self._commit_all():
+        if not (self._commit_labels() if self._labels() else self._commit_all()):
             return
         try:
             name = colormaps.check_name(self.name_var.get())
@@ -385,7 +581,7 @@ class ColormapEditor(tk.Toplevel):
 
     def open_pair_dialog(self) -> None:
         """Ask for the negative side; the map in the window is the positive one."""
-        if not self._commit_all():
+        if self._labels() or not self._commit_all():
             return
         try:
             name = colormaps.check_name(self.name_var.get())

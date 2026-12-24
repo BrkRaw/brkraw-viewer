@@ -100,7 +100,7 @@ class Gui:
         self.root.update()
 
     def xy_of(self, plane, row, col):
-        """Canvas pixel at the centre of image pixel (row, col) of a view."""
+        """Canvas pixel at the center of image pixel (row, col) of a view."""
         img_h, img_w, ox, oy, tw, th = self.views[plane]._render_state
         return (int(ox + (col + 0.5) * tw / img_w), int(oy + (img_h - 1 - row + 0.5) * th / img_h))
 
@@ -284,8 +284,9 @@ def test_s3_roi_buttons_decide_whether_a_click_moves_the_crosshair(gui):
         before = gui.idx()
         assert gui.right._roi_tool_var.get() == tool  # the new choice replaced the old one
         assert gui.right._roi_drag.tool == tool
-        gui.click("xy", (row + 3) % SHAPE[1], (col + 4) % SHAPE[0])
-        assert gui.idx() == before, tool
+        there = ((row + 3) % SHAPE[1], (col + 4) % SHAPE[0])
+        gui.click("xy", *there)
+        assert gui.idx() == (there[1], there[0], before[2]), tool  # the release moves the crosshair
     gui.choose("Off")
     assert gui.right._roi_drag.tool == "off"
     gui.click("xy", 2, 3)

@@ -121,8 +121,8 @@ class Sidebar(ttk.Frame):
         self.tree.bind("<ButtonRelease-1>", self._on_release, add="+")
         self.tree.bind("<<TreeviewOpen>>", self._on_tree_open, add="+")
         self.tree.bind("<<TreeviewClose>>", self.hide_reco_block, add="+")
-        self.tree.bind("<Escape>", self.hide_reco_block, add="+")
-        self.winfo_toplevel().bind("<Escape>", self.hide_reco_block, add="+")
+        self.tree.bind("<Escape>", self._escape_block, add="+")
+        self.winfo_toplevel().bind("<Escape>", self._escape_block, add="+")
         self.tree.bind("<Configure>", self._place_block, add="+")
         self._col_vars: dict[str, tk.BooleanVar] = {}
         self._menu = tk.Menu(self, tearoff=False)
@@ -322,7 +322,7 @@ class Sidebar(ttk.Frame):
         return {_scan_iid(s) for s in self._disabled}
 
     def is_disabled(self, scan_id: int) -> bool:
-        """True for a scan row without reconstructed data (grey, not selectable)."""
+        """True for a scan row without reconstructed data (gray, not selectable)."""
         return int(scan_id) in self._disabled
 
     def _display_column_id(self, key: str) -> str:
@@ -334,7 +334,7 @@ class Sidebar(ttk.Frame):
         """Replace the tree. Items: ``int``, ``(id, label)`` or a row mapping.
 
         A mapping has ``id`` and optional ``protocol``, ``method``, ``method_full``, ``frames``, ``matrix``,
-        ``tr``, ``time`` and ``recos`` (a list of ``(reco id, type)``). ``disabled: True`` makes a grey row that
+        ``tr``, ``time`` and ``recos`` (a list of ``(reco id, type)``). ``disabled: True`` makes a gray row that
         cannot be selected (a scan without reconstructed data).
         """
         self.tree.delete(*self.tree.get_children(""))
@@ -508,7 +508,7 @@ class Sidebar(ttk.Frame):
             bt.insert("", "end", iid=f"s{int(sid)}r{int(rid)}", values=(rid, rtype))
         bt.pack(fill="both", expand=True)
         bt.bind("<ButtonRelease-1>", self._on_block_click)
-        bt.bind("<Escape>", self.hide_reco_block)
+        bt.bind("<Escape>", self._escape_block)
         bt.bind("<Button-3>", self._on_block_right_click)
         self._block, self._block_tree = frame, bt
         self._place_block()
@@ -532,6 +532,13 @@ class Sidebar(ttk.Frame):
             frame.lift()
         except tk.TclError:
             pass
+
+    def _escape_block(self, _event: object = None) -> Optional[str]:
+        """Esc closes the open block and then means nothing more (a drawing tool stays on)."""
+        if self._block is None:
+            return None
+        self.hide_reco_block()
+        return "break"
 
     def hide_reco_block(self, _event: object = None) -> None:
         frame = self._block

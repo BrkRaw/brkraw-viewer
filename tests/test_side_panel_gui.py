@@ -1,7 +1,7 @@
 """GUI test of the foldable side panel of the Viewer tab (real ``MainWindow``, Xvfb, BRKRAW_VIEWER_SMOKE=1).
 
 - ``CollapsibleSection`` toggles its body;
-- default fold state: Control and ROI tool open, Orientation and Segment tool folded; the ROI tool box fits at 1380x900;
+- default fold state: Control and ROI tool open, Colormap and Segment tool folded; the ROI tool box fits at 1380x900;
 - folding the panel and restoring it keeps widget identity and variable values;
 - the ROI tool box and the Layers box still work after a fold / unfold cycle;
 - the panel scrolls when the boxes are taller than the window.
@@ -52,7 +52,7 @@ def test_default_fold_state(gui):
     panel = _panel(gui)
     open_now = {name: sec.expanded for name, sec in panel.sections.items()}
     assert open_now == {
-        "Control": True, "Orientation": False, "ROI tool": True, "Segment tool": False}
+        "Control": True, "Colormap": False, "ROI tool": True, "Segment tool": False}
     for name, sec in panel.sections.items():
         assert sec.body.winfo_ismapped() == open_now[name], name
     assert panel.panel_open
@@ -191,7 +191,7 @@ def _fit_check(panel, root):
 
 def test_section_order_and_layers_pinned(gui):
     panel = _panel(gui)
-    assert list(panel.sections) == ["Control", "Orientation", "ROI tool", "Segment tool"]
+    assert list(panel.sections) == ["Control", "Colormap", "ROI tool", "Segment tool"]
     rows = [int(sec.grid_info()["row"]) for sec in panel.sections.values()]
     assert rows == sorted(rows)
     # Layers sits below the scrolling sections, outside the scroll region

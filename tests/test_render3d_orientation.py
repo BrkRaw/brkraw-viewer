@@ -28,7 +28,7 @@ def test_default_camera_matches_xy_view_orientation():
     img = r3.render(r3.Scene([r3.Layer3D(vol, "mip")]), r3.default_camera(), SIZE)
     row, col = _centroid(img[..., 0] > 128)
     erow, ecol = _centroid(_xy_view(vol) > 0.5)
-    # Orientation, not exact fit: the offset signs from the image centre must agree.
+    # Orientation, not exact fit: the offset signs from the image center must agree.
     assert np.sign(row - 0.5) == np.sign(erow - 0.5) == 1  # lower half
     assert np.sign(col - 0.5) == np.sign(ecol - 0.5) == 1  # right half
 

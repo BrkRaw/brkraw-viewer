@@ -1,8 +1,8 @@
 [package]
 name = "brkraw-viewer-accel"
-version = "0.6.0-beta.4"
+version = "0.6.0-rc.1"
 edition = "2021"
-description = "Optional Rust ray-casting kernel for the brkraw viewer 3D view"
+description = "Rust ray-casting kernel for the brkraw viewer 3D view"
 license = "LGPL-3.0-or-later"
 
 [lib]

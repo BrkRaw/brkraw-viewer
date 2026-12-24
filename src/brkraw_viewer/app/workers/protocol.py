@@ -54,7 +54,7 @@ class LoadVolumeRequest:
     # The user already chose "continue" for this reco.
     memory_confirmed: bool = False
     # (path, scan_id, reco_id) of the layers still shown. The worker frees the data it holds
-    # for any other reco before loading. None keeps everything (the old behaviour).
+    # for any other reco before loading. None keeps everything (the old behavior).
     keep: Optional[Tuple[Tuple[str, int, int], ...]] = None
     # Bytes the main process holds for layers it owns (arrays given in main, source "array");
     # counted in the same total as what the worker holds.
@@ -175,7 +175,7 @@ class TimecourseRequest:
     roi_axis: Optional[int] = None
     roi_index: int = 0
     roi_mask: Optional[Any] = None
-    # Slices the mask covers along roi_axis: roi_thickness (odd) centred on roi_index, clipped to the volume.
+    # Slices the mask covers along roi_axis: roi_thickness (odd) centered on roi_index, clipped to the volume.
     # The answer pools every voxel of every slice (not a mean of slice means).
     roi_thickness: int = 1
     # With a converter hook on, the answer comes from the hook's whole result the worker holds

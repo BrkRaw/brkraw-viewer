@@ -127,7 +127,7 @@ def test_list_entries_carry_n_and_the_mean_of_the_shown_frame(env):  # noqa: F81
     tc = env.roi_timecourse()
     env.state.viewer.frame_index = 3
     env._publish_rois()
-    rid, _colour, shape, n, mean = seen[-1][0]
+    rid, _color, shape, n, mean = seen[-1][0]
     assert (rid, shape, n) == ("R1", "rect", 12)
     assert mean == pytest.approx(tc["values"][3])
     env.state.viewer.frame_index = 0

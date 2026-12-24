@@ -1,4 +1,4 @@
-"""Controller side of the Layer box (spec F): style info, histogram, presets and colour table import.
+"""Controller side of the Layer box (spec F): style info, histogram, presets and color table import.
 
 ``StylePanelMixin`` is a base of ``ViewerController``. A row of the Layers list (the base scan, the
 underlay row, an image or label layer) is addressed by its row id; every change goes through
@@ -17,7 +17,7 @@ import numpy as np
 
 from brkraw_viewer.app.services import colormap_store
 from brkraw_viewer.core import colormaps
-from brkraw_viewer.core.colormaps import LABELS_CMAP
+from brkraw_viewer.core import labeltable
 from brkraw_viewer.core.composite import effective_ranges
 from brkraw_viewer.core.histogram import ScanHistogram, log_histogram
 from brkraw_viewer.core.layers import DisplayStyle
@@ -28,7 +28,7 @@ from .underlay import UNDERLAY_ROW_ID
 
 logger = logging.getLogger(__name__)
 
-LABEL_SOURCE_TABLE = "Label table (Segment tool)"
+LABEL_SOURCE_TABLE = "Label table"
 #: Where a row's Range span and histogram come from: the shown 3D volume, or every volume of the scan.
 RANGE_SCOPES = ("volume", "scan")
 SCOPE_NEEDS_FULL = "needs Full load"
@@ -37,7 +37,7 @@ SCOPE_FIRST_VOLUME = "only the first volume is loaded"
 
 class StylePanelMixin:
     # instance dicts made on first use (instances may be built without __init__):
-    # ``_layer_lut_source`` = file name of an imported colour table per label layer (absent: the Segment
+    # ``_layer_lut_source`` = file name of an imported color table per label layer (absent: the Segment
     # tool's own table), ``_style_hist_cache`` = histogram per row, ``_style_scope`` = chosen range scope per row,
     # ``_scan_hist_cache`` / ``_scan_hist_jobs`` = scan histogram per row (done / running), ``_layer_partial`` =
     # image layers that hold the first volume of a multi-frame scan only
@@ -129,14 +129,65 @@ class StylePanelMixin:
         if s["kind"] == "label":
             custom = self.__dict__.get("_layer_lut_source", {}).get(row_id)
             source = f"Custom ({custom})" if custom else LABEL_SOURCE_TABLE
-        discrete = s["kind"] == "label" or s["cmap"] == LABELS_CMAP
+        discrete = s["kind"] == "label" or colormaps.is_discrete(s["cmap"])
         return {
             "id": row_id, "target": s["target"], "kind": s["kind"], "cmap": s["cmap"], "alpha": s["alpha"],
             "interpolation": "nearest" if s["kind"] == "label" else s["interpolation"],
             "window": s["window"], "used": used, "range": span, "source": source, "discrete": discrete,
-            "cmaps": colormaps.all_names(), "presets": tuple(WINDOW_PRESETS),
+            "label_colors": self._own_label_colors(row_id) if s["kind"] == "label" else None,
+            "cmaps": self._offered_cmaps(row_id, s), "presets": tuple(WINDOW_PRESETS),
             "scope": scope, "scope_available": available, "scope_note": note, "computing": computing,
         }
+
+    def _offered_cmaps(self, row_id: str, s: dict) -> tuple:
+        """The maps of the Layer box: those of N colors only where the drawn values are whole numbers."""
+        names = colormaps.all_names()
+        if not colormaps.label_map_names():
+            return names
+        data = self._layer_data.get(row_id) if s["target"] not in ("base", "underlay") else self._viewer_volume
+        if data is None or self._label_values(row_id, data)[0]:
+            return names
+        return tuple(n for n in names if n == s["cmap"] or not colormaps.is_labels(n))
+
+    def _label_values(self, key: str, data: Any) -> tuple:
+        """(whole numbers only, labels present) of an array, computed once per array."""
+        cache = self.__dict__.setdefault("_label_values_cache", {})
+        hit = cache.get(key)
+        if hit is not None and hit[0]() is data:
+            return hit[1], hit[2]
+        whole = colormaps.is_integer_data(data)
+        present = colormaps.present_labels(data) if whole else None
+        if not isinstance(data, np.ndarray):
+            data = np.asarray(data)
+        cache[key] = (weakref.ref(data), whole, present)
+        return whole, present
+
+    def _saved_labels_rgba(self, name: str, key: str, data: Any, values: Any, **kwargs: Any) -> tuple:
+        """Color and alpha of a plane of ``data`` with a saved map of N colors."""
+        return colormaps.saved_labels_rgba(name, values, self._labels_present(key, data), **kwargs)
+
+    def _labels_present(self, key: str, data: Any) -> np.ndarray:
+        """The labels a saved map of N colors counts in ``data``, for the slices and the 3D view."""
+        present = self._label_values(key, data)[1]
+        if present is None:  # not an image of whole numbers: the rounded values count
+            present = colormaps.present_labels(data)
+            cache = self.__dict__["_label_values_cache"]
+            cache[key] = (cache[key][0], False, present)
+        return present
+
+    def _own_label_colors(self, layer_id: str) -> Optional[list]:
+        """Colors of a label layer's table in index order; None when it has none of its own (automatic
+        palette). The indices are those of ``label_table`` (in the data, plus added ones); the ones in the
+        data come from the drawing cache, so the volume is scanned only after the data changed."""
+        data = self._layer_data.get(layer_id)
+        if not self._layer_custom_colors.get(layer_id) or data is None:
+            return None
+        layer = self._layers.get(layer_id)
+        colors = self._label_colors(layer, data)
+        cached = self.__dict__.get("_layer_label_present", {}).get(layer_id)
+        present = cached[1] if cached is not None and cached[0] is colors else self._present_counts(data)
+        indices = {i for i in present if i > 0} | self._layer_extra_indices.get(layer_id, set())
+        return [self._index_color(layer_id, i) for i in sorted(indices)]
 
     def viewer_style_histogram(self, row_id: str) -> Optional[dict]:
         """``{"counts": log10(1+n) per bin, "lo", "hi"}`` over the row's data range (cached), None without data."""
@@ -284,12 +335,12 @@ class StylePanelMixin:
                 return
         self.on_viewer_style_change(row_id, window=preset_window(s["data"], name))
 
-    # ----- Colormap card: positive and negative maps, colour bar -----
+    # ----- Colormap card: positive and negative maps, color bar -----
 
     def viewer_colormap_info(self, row_id: str) -> Optional[dict]:
         """What the Colormap card shows for a row, None for a row without maps (label, rgb, underlay)."""
         s = self._style_state(row_id)
-        if s["target"] == "underlay" or s["kind"] != "image" or s["cmap"] == LABELS_CMAP or s["used"] is None:
+        if s["target"] == "underlay" or s["kind"] != "image" or colormaps.is_discrete(s["cmap"]) or s["used"] is None:
             return None
         window = (float(s["used"][0]), float(s["used"][1]))
         pos, neg = effective_ranges(window, s["negative"], s["neg_window"])
@@ -330,7 +381,7 @@ class StylePanelMixin:
         low, high = float(low), float(high)
         negative = self._style_state(row_id)["negative"]
         if (side == "-" or negative) and low < 0:
-            raise ValueError(f"Low: got {low!r}, expected 0 or more (0 is the centre of a signed map)")
+            raise ValueError(f"Low: got {low!r}, expected 0 or more (0 is the center of a signed map)")
         if not low < high:
             raise ValueError(f"Low and High: got {low!r} and {high!r}, expected Low < High")
         self.on_viewer_style_change(row_id, **{"window" if side == "+" else "neg_window": (low, high)})
@@ -341,7 +392,7 @@ class StylePanelMixin:
             raise ValueError(f"direction: got {direction!r}, expected '+-' or '-+'")
         info = self.viewer_colormap_info(row_id)
         if info is None:
-            raise ValueError(f"row_id: got {row_id!r}, expected a row with colour maps")
+            raise ValueError(f"row_id: got {row_id!r}, expected a row with colormaps")
         if direction == "+-":
             lo, hi = max(info["pos"][0], 0.0), info["pos"][1]
             self.on_viewer_signed_range(row_id, "-", lo, hi)
@@ -349,7 +400,7 @@ class StylePanelMixin:
             self.on_viewer_signed_range(row_id, "+", *info["neg"])
 
     def viewer_colorbar_enabled(self) -> bool:
-        """The Colour bar on the main window switch (part of the saved look; off by default)."""
+        """The Color bar on the main window switch (part of the saved look; off by default)."""
         return bool(self.__dict__.get("_colorbar_on", False))
 
     def on_viewer_colorbar_change(self, enabled: bool) -> None:
@@ -365,7 +416,7 @@ class StylePanelMixin:
             return None
         return {k: info[k] for k in ("cmap", "window", "negative", "neg_cmap", "neg_window")}
 
-    # ----- colour map editor and saved maps -----
+    # ----- colormap editor and saved maps -----
 
     def viewer_colormap_names(self) -> tuple:
         """The maps the editor can start from: built-in, then saved."""
@@ -403,6 +454,74 @@ class StylePanelMixin:
         self._render_viewer_views()
         return text
 
+    # ----- N colors for labels -----
+
+    def viewer_label_map_names(self) -> tuple:
+        """The saved maps of N colors."""
+        return colormaps.label_map_names()
+
+    def viewer_has_label_table(self, layer_id: str) -> bool:
+        """True for a label layer with an integer array (no scan of the voxels)."""
+        try:
+            self._label_layer(layer_id)
+        except ValueError:
+            return False
+        return True
+
+    def viewer_label_layer_info(self, layer_id: str) -> Optional[dict]:
+        """``{"name", "count"}`` of a label layer's table, None for any other row."""
+        try:
+            table = self.label_table(layer_id)
+        except ValueError:
+            return None
+        return {"name": self._layers.get(layer_id).name, "count": len(table)}
+
+    def on_viewer_apply_label_colors(self, layer_id: str, colors: Any) -> int:
+        """Set the colors of a label layer's table in index order (names stay), as one undo step.
+
+        Returns the number of labels; with fewer colors than labels they start over.
+        """
+        layer, data = self._label_layer(layer_id)
+        rgbs = [labeltable.check_rgb(tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))) for c in colors]
+        if not rgbs:
+            raise ValueError("colors: got none, expected at least one")
+        if self._paint_stroke is not None:
+            self.on_viewer_paint_release()
+        indices = sorted(self.label_table(layer_id))
+        if not indices:
+            raise ValueError("layer: got no labels, expected a label layer with at least one label")
+        sources = self.__dict__.setdefault("_layer_lut_source", {})
+        custom = self._layer_custom_colors.get(layer_id)
+        before = (None if custom is None else dict(custom), sources.get(layer_id))
+
+        def restore() -> None:
+            for target, value in ((self._layer_custom_colors, before[0]), (sources, before[1])):
+                if value is None:
+                    target.pop(layer_id, None)
+                else:
+                    target[layer_id] = value
+            self._label_colors_changed(layer_id)
+
+        self._paint_editor(layer_id, data).push_undo(restore)
+        if not layer.editable:  # it is never the paint target: Undo finds it here
+            self.__dict__["_color_undo_layer"] = layer_id
+        self._layer_custom_colors[layer_id] = {
+            **(custom or {}), **{index: rgbs[k % len(rgbs)] for k, index in enumerate(indices)}}
+        sources.pop(layer_id, None)
+        self._label_colors_changed(layer_id)
+        return len(indices)
+
+    def _label_colors_changed(self, layer_id: str) -> None:
+        self._layer_label_colors.pop(layer_id, None)
+        self._render_viewer_views()
+        self._schedule_label_plot()
+
+    def _color_undo_target(self) -> Optional[str]:
+        """The read-only label layer whose applied colors Undo takes back, or None."""
+        layer_id = self.__dict__.get("_color_undo_layer")
+        editor = self._layer_editors.get(layer_id) if layer_id is not None else None
+        return layer_id if editor is not None and editor.can_undo() else None
+
     def on_viewer_save_colormap_pair(self, name: str, positive: dict, negative: dict) -> tuple:
         """Save ``<name>-pos``, ``<name>-neg`` and the pair file ``<name>.pair.json``; returns the map names."""
         base = colormaps.check_name(name)
@@ -417,7 +536,7 @@ class StylePanelMixin:
         return names
 
     def on_viewer_layer_lut_import(self, layer_id: str, path: Any) -> int:
-        """Colours and names of a LUT file (ITK-SNAP, FreeSurfer, BIDS dseg.tsv, Slicer .ctbl) onto a label layer.
+        """Colors and names of a LUT file (ITK-SNAP, FreeSurfer, BIDS dseg.tsv, Slicer .ctbl) onto a label layer.
 
         Returns the number of indices found; the layer then follows that table (the Segment tool edits it too).
         """

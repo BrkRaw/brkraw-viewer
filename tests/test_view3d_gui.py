@@ -74,7 +74,11 @@ def test_3d_row_in_the_layer_frame_and_cube_mark(gui):
     box.mode3d_combo.event_generate("<<ComboboxSelected>>")
     gui.root.update()
     assert ctrl.viewer_layer_3d(base)["mode"] == "MIP"
-    assert box.tree.item(base, "values")[0].endswith("[3D]")  # the mark follows the name
+    whole = box._display_name(box._row(base))
+    shown = box.tree.item(base, "values")[0]
+    assert whole.endswith("[3D]")  # the mark follows the name
+    name, dots, marks = shown.partition("...")  # when too long only the name is cut, before the marks
+    assert shown == whole or (dots and whole.startswith(name) and whole.endswith(marks) and marks.endswith("[3D]"))
     box.mode3d_var.set("Off")
     box.mode3d_combo.event_generate("<<ComboboxSelected>>")
     gui.root.update()
@@ -164,9 +168,9 @@ def test_mouse_rotate_pan_zoom_reset(gui):
     _wait_render(gui, pane)
     cv = pane._canvas
     rot0 = pane.camera.rot.copy()
-    cv.event_generate("<ButtonPress-1>", x=50, y=50)
-    cv.event_generate("<B1-Motion>", x=90, y=70, state=0x100)
-    cv.event_generate("<ButtonRelease-1>", x=90, y=70)
+    cv.event_generate("<ButtonPress-1>", x=150, y=150)
+    cv.event_generate("<B1-Motion>", x=190, y=170, state=0x100)
+    cv.event_generate("<ButtonRelease-1>", x=190, y=170)
     gui.root.update()
     assert not np.allclose(pane.camera.rot, rot0)
     assert pane.camera.pan == (0.0, 0.0)

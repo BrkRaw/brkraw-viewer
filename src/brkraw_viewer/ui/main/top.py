@@ -23,6 +23,7 @@ class TopBar(ttk.Frame):
         on_open_registry: Command,
         on_open_nifti_folder: Optional[Command] = None,
         on_open_nifti_file: Optional[Command] = None,
+        on_open_pv_session: Optional[Command] = None,
         preset_callbacks: Any = None,
     ) -> None:
         super().__init__(master, padding=(10, 10, 10, 6))
@@ -42,6 +43,8 @@ class TopBar(ttk.Frame):
         load_menu = tk.Menu(load_button, tearoff=False)
         load_menu.add_command(label="Folder (Study)...", command=on_open_folder)
         load_menu.add_command(label="Archive File (.zip/.PvDatasets)...", command=on_open_archive)
+        if on_open_pv_session is not None:
+            load_menu.add_command(label="ParaVision session...", command=on_open_pv_session)
         if on_open_nifti_folder is not None:
             load_menu.add_separator()
             load_menu.add_command(label="Folder (NIfTI)...", command=on_open_nifti_folder)

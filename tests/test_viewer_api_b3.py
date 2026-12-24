@@ -40,7 +40,7 @@ def _from_thread(fn):
 
 
 def test_version_and_event_names():
-    assert API_VERSION == "1.2"
+    assert API_VERSION == "1.3"
     assert {"roi_selected", "load_changed", "layout_changed"} <= set(EVENT_NAMES)
 
 
@@ -69,13 +69,13 @@ def test_rois_selected_read_set_and_event(env):
 def test_rois_update_redraws_in_place(env):
     api = env.viewer_api
     rid = api.rois.add("rect", (0, 1, 0, 1), axis=2, index=1)
-    colour = api.rois.list()[0]["colour"]
+    color = api.rois.list()[0]["color"]
     seen = record(api, "roi_changed", "roi_added")
     api.rois.update(rid, geometry=(0, 3, 0, 3))
     n1 = len(seen)
     assert n1 >= 1
     row = api.rois.list()[0]
-    assert row["id"] == rid and row["colour"] == colour and row["n"] == 16 and row["thickness"] == 1
+    assert row["id"] == rid and row["color"] == color and row["n"] == 16 and row["thickness"] == 1
     api.rois.update(rid, thickness=3)
     n2 = len(seen)
     assert n2 > n1

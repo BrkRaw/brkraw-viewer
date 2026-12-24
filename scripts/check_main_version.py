@@ -18,7 +18,7 @@ FINAL_RE = re.compile(r"^\d+(?:\.\d+)*$")
 
 
 def read_version(root: Path) -> Optional[str]:
-    text = (root / "pyproject.toml").read_text(encoding="utf-8").lstrip("﻿")
+    text = (root / "pyproject.toml").read_text(encoding="utf-8").lstrip("\ufeff")
     match = re.search(r"^version\s*=\s*[\"']([^\"']+)[\"']", text, re.MULTILINE)
     return match.group(1) if match else None
 

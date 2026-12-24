@@ -2,10 +2,10 @@
 
 Same phantom and faked worker as tests/test_roi_timecourse.py (fixture ``env``).
 
-- D5 ids R1, R2, ... and distinct colours; ROIs stay while the slice changes (only hidden); scan or grid
+- D5 ids R1, R2, ... and distinct colors; ROIs stay while the slice changes (only hidden); scan or grid
   changes clear all with a status message
 - D6/D10 ``rois()`` lists them; ``set_roi`` / ``clear_roi`` / ``roi_timecourse`` act on the active ROI
-- D7 one plot window per ROI, title, line colour, a second Plot raises the same window
+- D7 one plot window per ROI, title, line color, a second Plot raises the same window
 - D8 a user close of a window deletes its ROI; deleting a ROI closes its window
 - D9 single-frame data: the window shows statistics
 """
@@ -43,7 +43,7 @@ def _windows(env, monkeypatch):
         win = roi["win"]
         if win is not None and win.exists():
             return win
-        win = _Win(roi["colour"])
+        win = _Win(roi["color"])
         roi["win"] = win
         made.append(win)
         return win
@@ -52,14 +52,14 @@ def _windows(env, monkeypatch):
     return made
 
 
-def test_every_drag_adds_a_roi_with_id_and_distinct_colour(env):
+def test_every_drag_adds_a_roi_with_id_and_distinct_color(env):
     ids = [env.set_roi("rect", (0, 1, 0, 1)) for _ in range(len(ROI_PALETTE))]
     assert ids == [f"R{i}" for i in range(1, len(ROI_PALETTE) + 1)]
     rois = env.rois()
     assert [r["id"] for r in rois] == ids
-    assert len({r["colour"] for r in rois}) == len(ROI_PALETTE)  # fixed palette, all distinct
+    assert len({r["color"] for r in rois}) == len(ROI_PALETTE)  # fixed palette, all distinct
     assert [r["active"] for r in rois] == [False] * (len(ROI_PALETTE) - 1) + [True]
-    assert {"id", "shape", "geometry", "axis", "index", "thickness", "n_mask", "colour", "active"} == set(rois[0])
+    assert {"id", "shape", "geometry", "axis", "index", "thickness", "n_mask", "color", "active"} == set(rois[0])
 
 
 def test_set_roi_keeps_the_crosshair_and_the_older_rois(env):
@@ -136,7 +136,7 @@ def test_grid_change_clears_all_rois(env):
     assert env.rois() == [] and "grid changed" in view.status[-1]
 
 
-def test_plot_opens_one_window_per_roi_with_title_and_colour(env, monkeypatch):
+def test_plot_opens_one_window_per_roi_with_title_and_color(env, monkeypatch):
     made = _windows(env, monkeypatch)
     z = env.state.viewer.z_index
     env.set_roi("rect", (0, 1, 0, 1))
@@ -146,7 +146,7 @@ def test_plot_opens_one_window_per_roi_with_title_and_colour(env, monkeypatch):
     assert made[0].meta.title == f"R1 - rect - z={z} - 4 voxels"
     n2 = env.rois()[1]["n_mask"]
     assert made[1].meta.title == f"R2 - ellipse - z={z} - {n2} voxels"
-    assert made[0].colour == env.rois()[0]["colour"] != made[1].colour
+    assert made[0].color == env.rois()[0]["color"] != made[1].color
     assert made[0].lines is not None and len(made[0].lines[0]) == N
     assert made[0].vline == float(env.state.viewer.frame_index)
 
@@ -235,13 +235,13 @@ def test_frame_stats_ignores_non_finite_values():
     assert empty["n_finite"] == 0 and empty["mean"] is None
 
 
-def test_new_roi_takes_the_lowest_free_id_and_its_colour(env):
+def test_new_roi_takes_the_lowest_free_id_and_its_color(env):
     for _ in range(3):
         env.set_roi("rect", (0, 1, 0, 1))
     env.on_viewer_roi_delete("R2")
     assert env.set_roi("rect", (0, 1, 0, 1)) == "R2"  # the gap is reused
     assert [r["id"] for r in env.rois()] == ["R1", "R3", "R2"]
-    assert {r["id"]: r["colour"] for r in env.rois()}["R2"] == ROI_PALETTE[1]  # default colour follows the id
+    assert {r["id"]: r["color"] for r in env.rois()}["R2"] == ROI_PALETTE[1]  # default color follows the id
     env.on_viewer_roi_delete("R1")
     assert env.set_roi("rect", (0, 1, 0, 1)) == "R1"
     for rid in ("R1", "R2", "R3"):
@@ -249,19 +249,19 @@ def test_new_roi_takes_the_lowest_free_id_and_its_colour(env):
     assert env.rois() == [] and env.set_roi("rect", (0, 1, 0, 1)) == "R1"
 
 
-def test_set_roi_colour_updates_outline_list_and_plot_line(env, monkeypatch):
+def test_set_roi_color_updates_outline_list_and_plot_line(env, monkeypatch):
     view = env._view = _Rec()
     made = _windows(env, monkeypatch)
     rid = env.set_roi("rect", (0, 1, 0, 1))
     env.plot_roi(rid)
-    env.on_viewer_roi_colour(rid, "#112233")
-    assert env.rois()[0]["colour"] == "#112233"
+    env.on_viewer_roi_color(rid, "#112233")
+    assert env.rois()[0]["color"] == "#112233"
     assert view.outlines[-1][0][4] == "#112233" and view.lists[-1][0][0][1] == "#112233"
-    assert made[0].colour == "#112233"
+    assert made[0].color == "#112233"
     with pytest.raises(ValueError):
-        env.set_roi_colour(rid, "red")
+        env.set_roi_color(rid, "red")
     with pytest.raises(ValueError):
-        env.set_roi_colour("R9", "#112233")
+        env.set_roi_color("R9", "#112233")
 
 
 @pytest.mark.parametrize("shape", ["rect", "ellipse"])

@@ -63,10 +63,11 @@ from brkraw_viewer.core.layers import DisplayStyle, Layer, LayerError, LayerStac
 from brkraw_viewer.core.labelio import save_label_nifti
 from brkraw_viewer.core import colormaps as _colormaps
 from .look import LookMixin
+from .pvsession import PvSessionMixin
 from brkraw_viewer.core import labeltable
 from brkraw_viewer.core import framegroups as _fgroups
-from brkraw_viewer.core.direction_labels import plane_direction_labels
-from brkraw_viewer.core.painter import LabelEditor
+from brkraw_viewer.core.direction_labels import axis_direction_labels, plane_direction_labels
+from brkraw_viewer.core.painter import LabelEditor, local_range
 from brkraw_viewer.core.roi import DRAWN_THICKNESS
 from brkraw_viewer.core.resample import Grid, grid_matrix, map_indices, sample_slice
 from brkraw_viewer.core.window import (
@@ -88,7 +89,7 @@ from brkraw_viewer.utils import debug_log
 logger = logging.getLogger(__name__)
 
 
-# Fixed palette of ROI colours (outline, list swatch and plot line); ROI Rn takes entry n-1, then cycles.
+# Fixed palette of ROI colors (outline, list swatch and plot line); ROI Rn takes entry n-1, then cycles.
 ROI_PALETTE = (
     "#e6194b",
     "#3cb44b",
@@ -109,7 +110,7 @@ class _LayerCmaps:
 
 
 class ViewerController(
-    UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin, BackgroundMixin, LookMixin
+    UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin, BackgroundMixin, LookMixin, PvSessionMixin
 ):
     # class-level defaults so code paths work on instances built without __init__
     _derived_name: Optional[str] = None
@@ -199,6 +200,8 @@ class ViewerController(
         self._layer_dirty: set[str] = set()
         self._selected_layer_id: Optional[str] = None
         self._paint_stroke: Optional[dict] = None
+        self._paint_last: Optional[str] = None  # the label layer painted last (the Segment tool box keeps it)
+        self._paint_auto: set[str] = set()  # layers a paint tool made itself (removed when left still empty)
         self._viewer_res: tuple[float, float, float] = (1.0, 1.0, 1.0)
         self._viewer_fov: Optional[tuple[float, float, float]] = None
         self._viewer_job_id: Optional[str] = None
@@ -1361,7 +1364,7 @@ class ViewerController(
         while lid in self._layers.ids():
             lid += "+"
         if kind == "rgb":
-            # channel rule: the last axis is colour, never frames
+            # channel rule: the last axis is color, never frames
             if arr.ndim != 4 or arr.shape[3] not in (3, 4):
                 raise ValueError(f"data: got shape {arr.shape}, expected (X, Y, Z, 3) or (X, Y, Z, 4) for kind 'rgb'")
             if arr.dtype == np.uint8:
@@ -1418,11 +1421,16 @@ class ViewerController(
         self._layer_dirty.discard(layer_id)
         if self._selected_layer_id == layer_id:
             self._selected_layer_id = None
+        if self.__dict__.get("_paint_last") == layer_id:
+            self._paint_last = None
+        self.__dict__.get("_paint_auto", set()).discard(layer_id)
         if self._paint_stroke is not None and self._paint_stroke["layer"] == layer_id:
             self._paint_stroke = None
         self._layer_label_colors.pop(layer_id, None)
+        self.__dict__.get("_layer_label_present", {}).pop(layer_id, None)
         self._layer_custom_colors.pop(layer_id, None)
         self._layer_label_names.pop(layer_id, None)
+        self.__dict__.get("_label_values_cache", {}).pop(layer_id, None)
         self.__dict__.get("_layer_lut_source", {}).pop(layer_id, None)
         self._layer_extra_indices.pop(layer_id, None)
         self._layer_active_index.pop(layer_id, None)
@@ -1478,7 +1486,7 @@ class ViewerController(
                 state["selected"] = f"S{self._ul_choice[0]} R{self._ul_choice[1]}"
             rows.append({
                 "id": UNDERLAY_ROW_ID,
-                "name": f"underlay: {state['selected']}",
+                "name": str(state["selected"]),
                 "kind": "underlay",
                 "visible": bool(self._ul_visible),
                 "base": False,
@@ -1670,7 +1678,13 @@ class ViewerController(
 
     def _paint_target(self) -> Optional[tuple[Layer, np.ndarray]]:
         """The selected layer and its array when it is an editable 3-D integer label layer."""
-        lid = self._selected_layer_id
+        return self._editable_label(self._selected_layer_id)
+
+    def _segment_layer(self) -> Optional[tuple[Layer, np.ndarray]]:
+        """The layer of the Segment tool box: the paint target, else the label layer painted last."""
+        return self._paint_target() or self._editable_label(self.__dict__.get("_paint_last"))
+
+    def _editable_label(self, lid: Optional[str]) -> Optional[tuple[Layer, np.ndarray]]:
         if lid is None or lid not in self._layers.ids():
             return None
         layer = self._layers.get(lid)
@@ -1907,12 +1921,15 @@ class ViewerController(
 
     def viewer_paint_state(self) -> dict:
         """What the paint box shows: enabled only for an editable label layer."""
-        target = self._paint_target()
-        editor = self._layer_editors.get(target[0].id) if target else None
+        target = self._segment_layer()
+        dataset = self.state.dataset
         return {
-            "enabled": target is not None,
+            "enabled": target is not None,  # the Segment tool box has a layer to work on
+            "target": self._paint_target() is not None,  # a tool can paint: the selected row
+            "name": target[0].name if target else "",
+            "scan": (str(dataset.path), dataset.selected_scan_id, dataset.selected_reco_id),
             "layer": target[0].id if target else None,
-            "can_undo": bool(editor is not None and editor.can_undo()),
+            "can_undo": self._undo_layer() is not None,
             "can_save": target is not None,
             "can_new": self._layers.base is not None,
             "sources": self.viewer_paint_sources(),
@@ -1920,7 +1937,7 @@ class ViewerController(
             "dirty": bool(target and target[0].id in self._layer_dirty),
         }
 
-    # ---- label index table (S1-S7): data in the layer array, names and colours here ----
+    # ---- label index table (S1-S7): data in the layer array, names and colors here ----
 
     def _label_layer(self, layer_id: str) -> tuple[Layer, np.ndarray]:
         if layer_id not in self._layers.ids():
@@ -2058,7 +2075,7 @@ class ViewerController(
         return labeltable.write_sidecar(nifti_path, table)
 
     def on_viewer_label_import(self, path: Union[str, Path]) -> int:
-        """Apply names and colours of an ITK-SNAP (or json) description to matching indices of the target."""
+        """Apply names and colors of an ITK-SNAP (or json) description to matching indices of the target."""
         lid = self._target_id()
         table = labeltable.read_table_file(path)
         present = self.label_table(lid)
@@ -2072,7 +2089,7 @@ class ViewerController(
         return len(matched)
 
     def _apply_label_sidecar(self, layer_id: str, table: Optional[dict[int, dict]]) -> None:
-        """Names and colours read from a sidecar; None (no sidecar) keeps palette colours and empty names."""
+        """Names and colors read from a sidecar; None (no sidecar) keeps palette colors and empty names."""
         if not table:
             return
         present = self._present_counts(self._layer_data[layer_id])
@@ -2088,8 +2105,8 @@ class ViewerController(
         self._render_viewer_views()
 
     def viewer_label_rows(self) -> list[dict]:
-        """Rows of the Segment tool's index table for the paint target (empty without one)."""
-        target = self._paint_target()
+        """Rows of the Segment tool's index table for its layer (empty without one)."""
+        target = self._segment_layer()
         if target is None:
             return []
         lid = target[0].id
@@ -2101,7 +2118,7 @@ class ViewerController(
         ]
 
     def _target_id(self) -> str:
-        target = self._paint_target()
+        target = self._segment_layer()
         if target is None:
             raise ValueError("layer: got no editable label layer selected, expected one")
         return target[0].id
@@ -2125,16 +2142,16 @@ class ViewerController(
         self.set_label_visible(self._target_id(), index, visible)
 
     def viewer_paint_color(self) -> Optional[tuple[int, int, int]]:
-        """The colour of the active index on the paint target; None without a target."""
-        target = self._paint_target()
+        """The color of the active index on the Segment tool's layer; None without one."""
+        target = self._segment_layer()
         if target is None:
             return None
         return self._index_color(target[0].id, self.active_label_index(target[0].id))
 
     def on_viewer_paint_color(self, rgb: tuple[int, int, int]) -> bool:
-        """Set the colour of the active index on the paint target; False without a target."""
+        """Set the color of the active index on the paint target; False without a target."""
         color = labeltable.check_rgb(rgb)
-        target = self._paint_target()
+        target = self._segment_layer()
         if target is None:
             return False
         lid = target[0].id
@@ -2171,7 +2188,7 @@ class ViewerController(
         return (axis, *(int(np.floor(pos[a] + 0.5)) for a in (axis, rest[0], rest[1])))
 
     def _paint_refresh(self, layer_id: str) -> None:
-        self._layer_label_colors.pop(layer_id, None)  # a new id needs a colour
+        self._layer_label_colors.pop(layer_id, None)  # a new id needs a color
         self._render_viewer_views()
 
     def viewer_paint_sources(self) -> list[tuple[str, str]]:
@@ -2226,20 +2243,38 @@ class ViewerController(
             out[i] = sample_slice(arr, matrix, data.shape, 0, i, interpolation="nearest", fill=np.nan)
         return out
 
-    def viewer_threshold_pick(self, source: str = "base") -> Optional[float]:
-        """The intensity of ``source`` at the crosshair (the pick button); None when unavailable."""
+    def on_viewer_paint_message(self, text: str) -> None:
+        """A message of the paint widgets for the status line."""
+        if self._view is not None:
+            self._view.set_status(str(text))
+
+    def viewer_threshold_pick(self, source: str = "base") -> Optional[tuple[float, float]]:
+        """(smallest, largest) value of ``source`` in the 3 x 3 x 3 voxels around the crosshair (the pick
+        button); None when unavailable, and the status line says why."""
         got = self._source_volume(source)
         grid = self._display_grid()
         if got is None or grid is None:
+            self.on_viewer_paint_message("Pick: the chosen image cannot be read.")
             return None
         arr, sgrid = got
         st = self.state.viewer
         pos = map_indices(grid_matrix(grid, sgrid), np.asarray([st.x_index, st.y_index, st.z_index], dtype=np.float64))
         idx = [int(np.floor(v + 0.5)) for v in pos]
         if any(not 0 <= i < n for i, n in zip(idx, arr.shape)):
+            self.on_viewer_paint_message("Pick: the crosshair is outside the chosen image.")
             return None
-        val = float(arr[tuple(idx)])
-        return val if np.isfinite(val) else None
+        found = local_range(arr, idx)
+        if found is None:
+            self.on_viewer_paint_message("Pick: there is no finite value around the crosshair.")
+        return found
+
+    def _set_paint_threshold(self, editor, layer: Layer, data: np.ndarray, threshold: Optional[tuple]) -> None:
+        """Give ``editor`` the value range of one paint action, or none."""
+        if threshold is None:
+            editor.clear_threshold()
+            return
+        source = str(threshold[2]) if len(threshold) > 2 and threshold[2] is not None else "base"
+        editor.set_threshold(threshold[0], threshold[1], self._threshold_array(layer, data, source))
 
     def on_viewer_paint_press(
         self,
@@ -2257,9 +2292,10 @@ class ViewerController(
 
         ``mode`` is "paint", "erase", "fill" (2D flood fill into the active index) or "fill_erase"
         (flood fill with 0). A fill is one undo step at once and starts no stroke (returns False).
-        ``three_d``: the brush spans neighbouring slices (sphere for "disc", cube for "square").
+        ``three_d``: the brush spans neighboring slices (sphere for "disc", cube for "square").
         ``threshold``: ``(low, high)`` or ``(low, high, source)`` (source "base" or an image layer id):
-        paint mode only paints voxels whose intensity of that source lies in [low, high].
+        "paint" and "fill" only paint voxels whose intensity of that source lies in [low, high]; a fill
+        started on a voxel outside the range changes nothing and the status line says so.
         """
         if self._ul_active():
             if self._view is not None:
@@ -2281,17 +2317,16 @@ class ViewerController(
         editor.set_shape(shape)
         fill_mode = mode in ("fill", "fill_erase")
         editor.set_three_d(bool(three_d) and not fill_mode)
-        if threshold is not None and mode == "paint":
-            low, high = threshold[0], threshold[1]
-            source = str(threshold[2]) if len(threshold) > 2 and threshold[2] is not None else "base"
-            editor.set_threshold(low, high, self._threshold_array(layer, data, source))
-        else:
-            editor.clear_threshold()
+        self._set_paint_threshold(editor, layer, data, threshold if mode in ("paint", "fill") else None)
         pt = self._paint_point(layer, data, plane, row, col)
         if pt is None:
             return False
         if mode in ("fill", "fill_erase"):
+            if editor.outside_range(pt[0], pt[1], pt[2], pt[3]):
+                self.on_viewer_paint_message("Fill: the clicked voxel is outside Low to High; nothing was filled.")
+                return False
             if editor.fill(pt[0], pt[1], pt[2], pt[3]):
+                self._paint_last = layer.id
                 self._layer_dirty.add(layer.id)
                 self._paint_refresh(layer.id)
                 self._schedule_label_plot()
@@ -2302,19 +2337,25 @@ class ViewerController(
             "plane": plane,
             "slice": pt[:2],
             "last": pt[2:],
+            "at": (float(row), float(col)),  # the display pixel of the last pointer position
         }
         editor.stamp(pt[0], pt[1], pt[2], pt[3])
         self._paint_refresh(layer.id)
         return True
 
     def on_viewer_paint_polygon(
-        self, plane: str, points: Sequence[tuple[float, float]], erase: bool = False
+        self,
+        plane: str,
+        points: Sequence[tuple[float, float]],
+        erase: bool = False,
+        *,
+        threshold: Optional[tuple] = None,
     ) -> int:
         """Fill the inside of a closed outline drawn on one display plane (lasso / polygon).
 
         ``points`` are display pixels (row, col); the slice of the first point decides the plane's
         slice. The inside goes into the active index (0 when ``erase``) as one undo step; returns how
-        many voxels changed.
+        many voxels changed. ``threshold`` as in :meth:`on_viewer_paint_press` (ignored when ``erase``).
         """
         if self._ul_active():
             if self._view is not None:
@@ -2334,8 +2375,10 @@ class ViewerController(
         editor = self._paint_editor(layer.id, data)
         editor.mode = "erase" if erase else "paint"
         editor.label = self.active_label_index(layer.id)
+        self._set_paint_threshold(editor, layer, data, None if erase else threshold)
         n = editor.fill_polygon(axis, index, [(m[2], m[3]) for m in mapped])
         if n:
+            self._paint_last = layer.id
             self._layer_dirty.add(layer.id)
             self._paint_refresh(layer.id)
             self._schedule_label_plot()
@@ -2351,13 +2394,50 @@ class ViewerController(
         if pt is None:
             return
         editor = self._layer_editors[layer.id]
-        if pt[:2] == stroke["slice"]:
-            editor.stroke(pt[0], pt[1], [stroke["last"], pt[2:]])
-        else:  # the mapped slice changed (oblique grid): dab on the slice this point maps to
-            editor.stamp(pt[0], pt[1], pt[2], pt[3])
-            stroke["slice"] = pt[:2]
-        stroke["last"] = pt[2:]
+        for pt in self._paint_path(layer, data, plane, stroke["at"], (float(row), float(col))) or [pt]:
+            if pt[:2] == stroke["slice"]:
+                editor.stroke(pt[0], pt[1], [stroke["last"], pt[2:]])
+            else:  # the mapped slice changed (tilted layer): dab on the slice this point maps to
+                editor.stamp(pt[0], pt[1], pt[2], pt[3])
+                stroke["slice"] = pt[:2]
+            stroke["last"] = pt[2:]
+        stroke["at"] = (float(row), float(col))
         self._paint_refresh(layer.id)
+
+    def _paint_path(
+        self, layer: Layer, data: np.ndarray, plane: str, start: tuple[float, float], end: tuple[float, float]
+    ) -> list:
+        """The voxels along the display path ``start`` to ``end`` on a layer tilted against the view.
+
+        The path is followed in display pixels in steps of at most half a voxel, each point mapped to
+        its own slice. Empty for a straight layer (one slice for the whole view), whose two ends are
+        joined inside that slice.
+        """
+        grid = self._display_grid()
+        if grid is None:
+            return []
+        matrix = grid_matrix(grid, Grid(tuple(data.shape[:3]), layer.affine, layer.space))
+        # the display axes of the pointer's column and row, as in _paint_point
+        col_axis, row_axis = {"xy": (0, 1), "xz": (0, 2), "zy": (2, 1)}[plane]
+        normal = 3 - col_axis - row_axis
+        axis = int(np.argmax(np.abs(matrix[:3, normal])))
+        if max(abs(float(matrix[axis, col_axis])), abs(float(matrix[axis, row_axis]))) < 1e-6:
+            return []
+        d_row, d_col = end[0] - start[0], end[1] - start[1]
+        pixels = max(abs(d_row), abs(d_col))
+        if pixels <= 0.0:
+            return []
+        voxels = float(np.linalg.norm(matrix[:3, col_axis] * d_col + matrix[:3, row_axis] * d_row))
+        # a whole number of steps per pixel, so that a straight move passes every pixel center
+        per_pixel = max(1, int(np.ceil(max(voxels, float(np.hypot(d_row, d_col))) / 0.5 / pixels)))
+        steps = max(1, int(round(pixels))) * per_pixel
+        out: list = []
+        for i in range(1, steps + 1):
+            t = i / steps
+            pt = self._paint_point(layer, data, plane, start[0] + d_row * t, start[1] + d_col * t)
+            if pt is not None and (not out or out[-1] != pt):
+                out.append(pt)
+        return out
 
     def on_viewer_paint_release(self) -> None:
         """End the stroke: one undo step; the layer becomes unsaved when voxels changed."""
@@ -2366,6 +2446,7 @@ class ViewerController(
             return
         editor = self._layer_editors[stroke["layer"]]
         if editor.end_stroke():
+            self._paint_last = stroke["layer"]
             self._layer_dirty.add(stroke["layer"])
         self._paint_refresh(stroke["layer"])
         self._schedule_label_plot()
@@ -2379,17 +2460,28 @@ class ViewerController(
         editor.cancel_stroke()
         self._paint_refresh(stroke["layer"])
 
+    def _undo_layer(self) -> Optional[str]:
+        """The layer Undo works on: of the Segment tool's layer and the read-only label layer
+        given colors, the one with the later step; None when neither has one."""
+        target = self._segment_layer()
+        ids = [target[0].id if target else None, self._color_undo_target()]
+        steps = {i: self._layer_editors[i] for i in ids if i in self._layer_editors}
+        steps = {i: e.last_step() for i, e in steps.items() if e.can_undo()}
+        return max(steps, key=steps.get) if steps else None
+
     def on_viewer_paint_undo(self) -> bool:
-        target = self._paint_target()
-        if target is None:
-            return False
         if self._paint_stroke is not None:
             self.on_viewer_paint_release()
-        editor = self._layer_editors.get(target[0].id)
-        if editor is None or not editor.undo():
+        layer_id = self._undo_layer()
+        if layer_id is None:
             return False
-        self._layer_dirty.add(target[0].id)
-        self._paint_refresh(target[0].id)
+        editor = self._layer_editors[layer_id]
+        voxels = editor.next_undo_is_voxels()
+        if not editor.undo():
+            return False
+        if voxels:
+            self._layer_dirty.add(layer_id)
+        self._paint_refresh(layer_id)
         self._schedule_label_plot()
         return True
 
@@ -2410,9 +2502,37 @@ class ViewerController(
         self._render_viewer_views()
         return lid
 
+    def on_viewer_paint_resume(self) -> bool:
+        """A paint tool starts with no label layer selected: go on with the one painted last, else the top one.
+
+        False when there is no editable label layer (the tool then makes a new one).
+        """
+        for lid in [self.__dict__.get("_paint_last")] + list(reversed(self._layers.ids())):
+            if self._editable_label(lid) is not None:
+                self.select_layer(lid)
+                return True
+        return False
+
+    def on_viewer_paint_auto_layer(self, layer_id: str) -> None:
+        """``layer_id`` was made by a paint tool itself."""
+        self._paint_auto.add(layer_id)
+
+    def on_viewer_paint_leave(self) -> None:
+        """The paint tool was left: a layer it made itself that is still empty goes, without a question."""
+        removed = False
+        for lid in list(self._paint_auto):
+            data = self._layer_data.get(lid)
+            if lid in self._layers.ids() and data is not None and not np.any(data):
+                self._layers.remove(lid)
+                self._drop_layer_data(lid)
+                removed = True
+        self._paint_auto.clear()
+        if removed:
+            self._render_viewer_views()
+
     def on_viewer_paint_save(self, path: Union[str, Path]) -> Path:
-        """Write the selected label layer as .nii.gz; the layer stays editable and is clean."""
-        target = self._paint_target()
+        """Write the Segment tool's label layer as .nii.gz; the layer stays editable and is clean."""
+        target = self._segment_layer()
         if target is None:
             raise ValueError("layer: got no editable label layer selected, expected one")
         layer, data = target
@@ -2439,12 +2559,13 @@ class ViewerController(
             colors = {v: labeltable.palette_color(v) for v in ids}
             colors.update(self._layer_custom_colors.get(layer.id, {}))
             self._layer_label_colors[layer.id] = colors
+            self.__dict__.setdefault("_layer_label_present", {})[layer.id] = (colors, ids)  # as long as colors
         return colors
 
     def _layer_planes(
         self, grid: Grid, indices: tuple[int, int, int], base_frame: int, *, force_nearest: bool = False
     ) -> dict[str, list]:
-        """Colour and alpha of every visible non-base layer on the three shown slices.
+        """Color and alpha of every visible non-base layer on the three shown slices.
 
         Only the shown slices are sampled; the result lines up with the base views
         (``xy`` = (y, x), ``xz`` = (z, x), ``zy`` = (y, z)).
@@ -2477,7 +2598,9 @@ class ViewerController(
             for plane, axis, index, transpose in (("xy", 2, zi, True), ("xz", 1, yi, True), ("zy", 0, xi, False)):
                 values = sample_slice(
                     vol3d, matrix, grid.shape, axis, index,
-                    interpolation="nearest" if (force_nearest or layer.kind == "label") else layer.interpolation,
+                    interpolation="nearest" if (
+                        force_nearest or layer.kind == "label" or _colormaps.is_labels(layer.cmap))
+                    else layer.interpolation,
                 )
                 if transpose:
                     values = values.T
@@ -2492,6 +2615,9 @@ class ViewerController(
                     )
                     if rules:  # other transparency rules (zero, below, ...) on label values too
                         a = np.where(transparency_mask(values, rules), np.float32(0.0), a).astype(np.float32)
+                elif _colormaps.is_labels(layer.cmap):
+                    rgb, a = self._saved_labels_rgba(
+                        layer.cmap, layer.id, data, values, alpha=layer.alpha, rules=layer.transparency)
                 elif layer.cmap == _colormaps.LABELS_CMAP:  # integer map with the automatic table
                     rgb, a = _colormaps.labels_rgba(values, alpha=layer.alpha, rules=layer.transparency)
                 else:
@@ -2512,7 +2638,7 @@ class ViewerController(
 
     def _styled_base_views(self, views: dict, window: Optional[tuple[float, float]], rgb_on: bool) -> dict:
         """The base planes drawn with the base style: gray and opaque stays the raw values (the viewport maps
-        them through the window); another colormap or an opacity below 1 gives (h, w, 3) uint8 colour over black."""
+        them through the window); another colormap or an opacity below 1 gives (h, w, 3) uint8 color over black."""
         st = self.state.viewer.style
         if rgb_on or window is None:
             return views
@@ -2525,12 +2651,14 @@ class ViewerController(
         lut = _lut(st.cmap)
         out = {}
         for name, plane in views.items():
-            if st.cmap == _colormaps.LABELS_CMAP:
+            if _colormaps.is_labels(st.cmap):
+                rgb, a = self._saved_labels_rgba(st.cmap, "base", self._viewer_volume, plane, alpha=st.alpha)
+            elif st.cmap == _colormaps.LABELS_CMAP:
                 rgb, a = _colormaps.labels_rgba(plane, alpha=st.alpha)
             elif st.negative:  # the band between the two ranges and NaN are transparent: the background shows
                 rgb, a = signed_rgba(plane, lut=lut, vmin=lo, vmax=hi, negative=True, neg_lut=_lut(st.neg_cmap),
                                      neg_window=st.neg_window, alpha=st.alpha)
-            else:  # a single map keeps every value; NaN takes the first colour
+            else:  # a single map keeps every value; NaN takes the first color
                 rgb, a = layer_rgba(plane, lut=lut, vmin=lo, vmax=hi, alpha=st.alpha)
                 first = np.float32(st.alpha if lut.shape[1] == 3 else st.alpha * lut[0, 3] / 255.0)
                 a = np.where(np.isnan(np.asarray(plane, dtype=np.float64)), first, a).astype(np.float32)
@@ -2543,7 +2671,7 @@ class ViewerController(
         return out
 
     def _declares_rgb(self) -> bool:
-        """True when the source declares colour data (a base layer of kind 'rgb'); a 3-frame scan only looks alike."""
+        """True when the source declares color data (a base layer of kind 'rgb'); a 3-frame scan only looks alike."""
         try:
             base = self._layers.base
             return bool(base is not None and base.kind == "rgb")
@@ -2573,17 +2701,17 @@ class ViewerController(
         )
         data = np.asarray(vol)
         if self._viewer_hook_enabled:
-            # A hook result with exactly 3 frames may be colour, though main holds one frame of it;
+            # A hook result with exactly 3 frames may be color, though main holds one frame of it;
             # the 3 frames come from the worker while RGB is on. A 3-frame block
-            # of a longer result is not colour.
+            # of a longer result is not color.
             rgb_candidate = bool(self._viewer_frames == 3 and data.ndim == 4 and data.shape[3] in (1, 3))
         else:
             rgb_candidate = bool(data.ndim == 4 and data.shape[3] == 3 and self._fg is None)
         if rgb_candidate and self._declares_rgb() and getattr(self, "_rgb_auto_for", None) is not vol:
-            # a source that declares colour data opens in colour; a click on the indicator then sticks
+            # a source that declares color data opens in color; a click on the indicator then sticks
             self._rgb_auto_for = vol
             self.state.viewer.rgb_mode = True
-        # main has the 3 channels the colour draw needs; until then the plain frame is drawn
+        # main has the 3 channels the color draw needs; until then the plain frame is drawn
         rgb_on = bool(rgb_candidate and data.shape[3] == 3 and self.state.viewer.rgb_mode)
         extra_dims = list(data.shape[4:]) if data.ndim > 4 else []
         frame_key: tuple = ()
@@ -2803,21 +2931,22 @@ class ViewerController(
             self._view.set_viewer_status(line)  # kept for views without a Status panel
             self._push_status_rows(space_str=space_str, zoom=zoom, slicepacks=slicepacks, rgb_eligible=rgb_eligible)
 
-    def _tr_status(self) -> str:
-        """``TR`` from repetition_time() / repetition_time_source() (seconds shown as ms); ``-`` until known."""
+    def _tr_status(self) -> tuple[str, str]:
+        """``TR`` as (value, source) from repetition_time() (seconds shown as ms) and repetition_time_source().
+
+        The value is shown, the source is its tooltip; ``("-", "")`` until known.
+        """
         try:
             value = self.repetition_time()
             if value is None:
-                return "-"
-            source = self.repetition_time_source()
-            text = f"{float(value) * 1000.0:g} ms"
-            return f"{text} ({source})" if source else text
+                return "-", ""
+            return f"{float(value) * 1000.0:g} ms", self.repetition_time_source() or ""
         except Exception:
-            return "-"
+            return "-", ""
 
     def _status_rows(
         self, *, space_str: str, zoom: float, slicepacks: int, rgb_eligible: bool
-    ) -> list[tuple[str, str, bool]]:
+    ) -> list[tuple]:
         nifti_cur = getattr(self, "_nifti_current", None)
         if nifti_cur is not None and getattr(self, "_external_name", None) is not None:
             return self._nifti_status_rows(nifti_cur, zoom)
@@ -2828,7 +2957,7 @@ class ViewerController(
         if self._frames_available is not None:
             frames_text = f"{self._frames_available} of {self._viewer_frames} (lost {self._viewer_frames - self._frames_available})"
             warn = True
-        rows: list[tuple[str, str, bool]] = [
+        rows: list[tuple] = [  # (name, value, warning[, tooltip of the value])
             ("Space", space_str, False),
             ("Hook", "Applied" if self._viewer_hook_enabled else "None", False),
             ("Zoom", f"{zoom:.2f}x", False),
@@ -2840,7 +2969,8 @@ class ViewerController(
         rows += [("Matrix", matrix, False), ("Frames", frames_text, warn)]
         if getattr(self, "_fg", None) is not None:
             rows.append(("Frame groups", self._fg_axes_text(), False))
-        rows.append(("TR", self._tr_status(), False))
+        tr, tr_source = self._tr_status()
+        rows.append(("TR", tr, False, tr_source))
         return rows
 
     def _push_status_rows(self, **kw) -> None:
@@ -3047,7 +3177,7 @@ class ViewerController(
         (``(cu, cv, ru, rv)``); the pixels are those of the display slice ``index`` on ``axis``
         (0, 1, 2 of the RAS-reoriented grid), laid out as ``volume.take(index, axis)``. The slice
         defaults to the shown one. ``thickness`` (odd, 1 or more) is how many slices along ``axis`` the ROI covers,
-        centred on ``index`` and clipped to the volume (the mouse drag uses 1 or 3 by the "±1 slice" toggle). Every call adds a ROI (ids R1, R2,
+        centered on ``index`` and clipped to the volume (the mouse drag uses 1 or 3 by the "±1 slice" toggle). Every call adds a ROI (ids R1, R2,
         ...; see ``rois()``) and returns its id. Raises ValueError for bad input or without an image loaded.
         """
         from brkraw_viewer.core.roi import check_thickness, roi_mask
@@ -3103,7 +3233,7 @@ class ViewerController(
         """Register a ROI whose ``mask`` is on slice ``idx`` of ``axis`` of the shown scan (``view``: where it was
         drawn when that was an underlay's render grid).
 
-        While ``_roi_replace`` names a ROI, that ROI is redrawn instead (same id, colour and tab)."""
+        While ``_roi_replace`` names a ROI, that ROI is redrawn instead (same id, color and tab)."""
         redraw = self._rois.get(self._roi_replace) if self._roi_replace is not None else None
         if redraw is not None:
             return self._redraw_roi(redraw, shape, geometry, axis, idx, mask, view, thickness)
@@ -3120,7 +3250,7 @@ class ViewerController(
             "thickness": int(thickness),
             "mask": mask,
             "n": int(mask.sum()),
-            "colour": ROI_PALETTE[(number - 1) % len(ROI_PALETTE)],
+            "color": ROI_PALETTE[(number - 1) % len(ROI_PALETTE)],
             "series": None,  # {"key", "values", "sd", "n_mask", "n_per_frame"}
             "pending": None,
             "job_id": None,
@@ -3192,7 +3322,7 @@ class ViewerController(
         """The ROIs in creation order (provisional API).
 
         Each entry: ``id``, ``shape``, ``geometry``, ``axis``, ``index``, ``thickness`` (slices asked for),
-        ``n_mask`` (voxels in all its slices), ``colour``
+        ``n_mask`` (voxels in all its slices), ``color``
         and ``active`` (True for the one ``roi_timecourse``, ``clear_roi`` and Plot act on).
         """
         return [
@@ -3204,7 +3334,7 @@ class ViewerController(
                 "index": r["index"],
                 "thickness": int(r.get("thickness", 1)),
                 "n_mask": int(r["n"]),
-                "colour": r["colour"],
+                "color": r["color"],
                 "active": r["id"] == self._active_roi_id,
             }
             for r in self._rois.values()
@@ -3382,15 +3512,17 @@ class ViewerController(
                     continue
                 o = self._underlay_outline(r)
                 if o is not None:
-                    outlines.append((r["id"], o[0], o[1], o[2], r["colour"], self._roi_shown(r, shown)))
+                    outlines.append((r["id"], o[0], o[1], o[2], r["color"], self._roi_shown(r, shown)))
         else:
             outlines = [
-                (r["id"], r["shape"], r["geometry"], r["axis"], r["colour"], self._roi_shown(r, shown))
+                (r["id"], r["shape"], r["geometry"], r["axis"], r["color"], self._roi_shown(r, shown))
                 for r in self._rois.values()
                 if r["mask"] is not None
             ]
-        entries = [(r["id"], r["colour"], r["shape"], int(r["n"]), self._roi_current_mean(r)) for r in self._rois.values()]
+        entries = [(r["id"], r["color"], r["shape"], int(r["n"]), self._roi_current_mean(r)) for r in self._rois.values()]
+        slices = {r["id"]: (r["axis"], *self._roi_range(r)) for r in self._rois.values() if r["mask"] is not None}
         for name, args in (
+            ("set_viewer_roi_slices", (slices,)),
             ("set_viewer_rois", (outlines,)),
             ("set_viewer_roi_list", (entries, self._active_roi_id)),
         ):
@@ -3768,21 +3900,21 @@ class ViewerController(
         """A tab's delete button: the ROI goes, the selection falls back to the Voxel tab."""
         self._delete_roi(roi_id, voxel_fallback=True)
 
-    def on_viewer_roi_colour(self, roi_id: str, colour: str) -> None:
-        self.set_roi_colour(roi_id, colour)
+    def on_viewer_roi_color(self, roi_id: str, color: str) -> None:
+        self.set_roi_color(roi_id, color)
 
-    def set_roi_colour(self, roi_id: str, colour: str) -> None:
-        """Give a ROI another colour (outline, list swatch and plot line at once); ``colour`` is ``#rrggbb``."""
+    def set_roi_color(self, roi_id: str, color: str) -> None:
+        """Give a ROI another color (outline, list swatch and plot line at once); ``color`` is ``#rrggbb``."""
         roi = self._rois.get(roi_id)
         if roi is None:
             raise ValueError(f"No ROI {roi_id!r}.")
-        text = str(colour).strip().lower()
+        text = str(color).strip().lower()
         if not re.fullmatch(r"#[0-9a-f]{6}", text):
-            raise ValueError(f"colour: got {colour!r}, expected '#rrggbb'")
-        roi["colour"] = text
+            raise ValueError(f"color: got {color!r}, expected '#rrggbb'")
+        roi["color"] = text
         win = roi["win"]
         if win is not None:
-            win.colour = text
+            win.color = text
             self._update_roi_plot(roi)
         self._publish_rois()
         self._render_viewer_views()
@@ -3802,7 +3934,7 @@ class ViewerController(
             win = panel.add_roi(
                 roi_id,
                 label=f"ROI{roi_id[1:]}",
-                colour=roi["colour"],
+                color=roi["color"],
                 on_export=lambda: self.export_roi_csv(roi_id),
                 on_capture=lambda plot: self._capture_plot(plot, f"roi-{roi_id}", "ROI Capture"),
             )
@@ -3939,7 +4071,7 @@ class ViewerController(
         The panel is unfolded and the tab selected. Returns False when there is no editable label layer or
         no panel (no display).
         """
-        if self._paint_target() is None:
+        if self._segment_layer() is None:
             if self._view is not None:
                 self._view.set_status("No editable label layer to plot.")
             return False
@@ -3960,8 +4092,8 @@ class ViewerController(
         self.plot_labels()
 
     def _labels_layer(self) -> Optional[tuple[Layer, np.ndarray]]:
-        """The label layer the Labels tab shows: the paint target, else the last one shown, else the top one."""
-        target = self._paint_target()
+        """The label layer the Labels tab shows: the Segment tool's, else the last one shown, else the top one."""
+        target = self._segment_layer()
         if target is not None:
             self._labels_last_id = target[0].id
             return target
@@ -4121,11 +4253,11 @@ class ViewerController(
         series = label_series_chunked(data, labels)  # a fully loaded scan is read a few frames at a time
         self._label_series = series
         target = self._labels_layer()
-        colours = self._label_colors(target[0], labels) if target is not None else {}
+        colors = self._label_colors(target[0], labels) if target is not None else {}
         names = self._layer_label_names.get(target[0].id, {}) if target is not None else {}
         entries = []
         for value, s in series.items():
-            rgb = colours.get(value, labeltable.palette_color(value))
+            rgb = colors.get(value, labeltable.palette_color(value))
             n_vox = int(s["n_voxels"][0])
             if single:
                 stats = frame_stats(data[labels == value])
@@ -4136,7 +4268,7 @@ class ViewerController(
                 {
                     "value": value,
                     "name": names.get(value, ""),
-                    "colour": "#%02x%02x%02x" % tuple(int(c) for c in rgb),
+                    "color": "#%02x%02x%02x" % tuple(int(c) for c in rgb),
                     "n_voxels": n_vox,
                     "mean": s["mean"],
                     "sd": s["sd"],
@@ -5712,7 +5844,7 @@ class ViewerController(
             self._render_viewer_views()  # the whole 4D array is held: no worker to ask
             return
         if self._viewer_hook_enabled and self.state.viewer.rgb_mode and self._viewer_frames == 3:
-            self._render_viewer_views()  # colour: main has the 3 channels, no frame to ask for
+            self._render_viewer_views()  # color: main has the 3 channels, no frame to ask for
             return
         if self._is_lost_frame():
             self._show_lost_frame()  # nothing to read: the scan never acquired it
@@ -5841,12 +5973,26 @@ class ViewerController(
                 return
         self._render_viewer_views()
 
+    def viewer_axis_directions(self) -> Optional[list]:
+        """``[(low, high)] * 3`` direction labels of the drawn grid's array axes, or None without a usable affine."""
+        try:
+            if self._ul_active():
+                grid = self._ul_grid
+            elif self._viewer_raw_affine is None:
+                return None
+            else:
+                grid = self._display_grid()
+            return None if grid is None else axis_direction_labels(grid.affine, grid.space)
+        except Exception:
+            return None
+
     def viewer_mosaic_tiles(self, orientation_axis: str, indices) -> list:
         """Planes for the mosaic tiles: one slice per index along ``orientation_axis`` ('x', 'y' or 'z').
 
         Runs the normal slice rendering once per tile slice (so layers, colormaps and opacity match the
         slice views) with the cursor moved to that slice, captures the plane, and restores the cursor.
-        Returns dicts ``index, base, res, crosshair, window, layers`` (the plane of that axis).
+        Returns dicts ``index, base, res, crosshair, window, layers`` (the plane of that axis) and ``voxel``,
+        the (x, y, z) of the shown scan at that slice.
         """
         plane = {"z": "xy", "y": "xz", "x": "zy"}.get(orientation_axis)
         if plane is None or self._viewer_volume is None:
@@ -5872,6 +6018,7 @@ class ViewerController(
                     continue
                 out.append({
                     "index": int(index),
+                    "voxel": (int(st.x_index), int(st.y_index), int(st.z_index)),
                     "base": got["views"][plane],
                     "res": got["res"].get(plane, (1.0, 1.0)),
                     "crosshair": got["crosshair"].get(plane),
@@ -5913,7 +6060,7 @@ class ViewerController(
         return DRAWN_THICKNESS if self.roi_three_slices() else 1
 
     def on_viewer_roi_thickness(self, three: bool) -> None:
-        """The "±1 slice" checkbox was clicked: the selected drawn ROI changes at once (same mask, colour, id and
+        """The "±1 slice" checkbox was clicked: the selected drawn ROI changes at once (same mask, color, id and
         tab); with none selected, or an empty "+" ROI, it only sets the thickness of the next drawing. Saved."""
         self._three_slices = bool(three)
         try:
@@ -5994,7 +6141,7 @@ class ViewerController(
             "index": 0,
             "mask": None,  # empty until drawn
             "n": 0,
-            "colour": ROI_PALETTE[(number - 1) % len(ROI_PALETTE)],
+            "color": ROI_PALETTE[(number - 1) % len(ROI_PALETTE)],
             "series": None,
             "pending": None,
             "job_id": None,
@@ -6031,7 +6178,7 @@ class ViewerController(
                 # off, with its one-frame answer still on its way. This newer request makes main drop
                 # that late answer (job id), so RGB on never ends with one frame.
                 if has_three:
-                    self._render_viewer_views()  # colour at once from what main holds
+                    self._render_viewer_views()  # color at once from what main holds
                 self._request_viewer_volume()
                 return
             if not enabled:
@@ -6804,8 +6951,8 @@ HOOK_NO_PREVIEW_TEXT = "This hook has no preview: the whole series is reconstruc
 
 
 def _lut(name: str) -> np.ndarray:
-    """uint8 colour table for a layer's ``cmap`` (core.colormaps.table): (256, 3), or (256, 4) for a saved
-    map with transparent parts; unknown names give grey."""
+    """uint8 color table for a layer's ``cmap`` (core.colormaps.table): (256, 3), or (256, 4) for a saved
+    map with transparent parts; unknown names give gray."""
     return _colormaps.table(name)
 
 

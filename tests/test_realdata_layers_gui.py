@@ -22,7 +22,16 @@ from brkraw_viewer.app.controller import viewer as viewer_module
 from brkraw_viewer.app.controller.viewer import ViewerController
 from brkraw_viewer.app.services import memory_limit, viewer_config
 from brkraw_viewer.app.workers import convert_worker
-from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequest
+from brkraw_viewer.app.workers.protocol import (
+    FullLoadProgress,
+    FullLoadRequest,
+    FullLoadResult,
+    LoadVolumeRequest,
+    LoadVolumeResult,
+    ReloadDatasetRequest,
+    TimecourseRequest,
+    TimecourseResult,
+)
 from brkraw_viewer.ui.main import MainWindow
 
 from test_realdata_gui import (  # noqa: F401
@@ -49,9 +58,12 @@ def real(tmp_path_factory, gui_gate_strict):
     mp.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     mp.setattr(memory_limit, "installed_memory", lambda: (64 * GB, False))
     mp.setattr(Path, "home", classmethod(lambda cls: home))
+    mp.setattr(viewer_config, "resolve_cache_dir", lambda: home / "cache")  # scan cache
+    mp.setattr(viewer_module, "resolve_cache_dir", lambda: home / "cache")  # its own imported name
     mp.setattr(viewer_module.brkapi.hook, "resolve_hook", lambda name: {})
     stores = (convert_worker._meta_cache, convert_worker._held_recos, convert_worker._held_scans,
-              convert_worker._held_hook_keys, convert_worker._held_hook_data, convert_worker._loader_cache)
+              convert_worker._held_hook_keys, convert_worker._held_hook_data, convert_worker._loader_cache,
+              convert_worker._full_scans, convert_worker._held_partial)
     for store in stores:
         store.clear()
     from brkraw_viewer.ui import assets as _assets
@@ -62,14 +74,29 @@ def real(tmp_path_factory, gui_gate_strict):
         root.geometry("1280x900+0+0")
         ctrl = ViewerController()
 
+        unknown = []  # request types the stand-in does not know
+
         def submit(req):  # the real worker functions answer at once, in this process
             out = _Queue()
             if isinstance(req, LoadVolumeRequest):
                 convert_worker._process_load_volume(req, out)
-                ctrl._on_volume_result(out.items[0])
+            elif isinstance(req, FullLoadRequest):
+                convert_worker._process_full_load(req, out)
             elif isinstance(req, TimecourseRequest):
                 convert_worker._process_timecourse(req, out)
-                ctrl._on_timecourse_result(out.items[0])
+            elif isinstance(req, ReloadDatasetRequest):
+                convert_worker._reload_dataset(req.path)
+            else:
+                unknown.append(type(req).__name__)  # the controller catches some errors
+                raise AssertionError(f"unexpected worker request: {type(req).__name__}")
+            handlers = {
+                LoadVolumeResult: ctrl._on_volume_result,
+                FullLoadProgress: ctrl._on_full_load_progress,
+                FullLoadResult: ctrl._on_full_load_result,
+                TimecourseResult: ctrl._on_timecourse_result,
+            }
+            for item in out.items:  # every message, in the order the worker put it
+                handlers[type(item)](item)
 
         ctrl._worker = SimpleNamespace(submit=submit, log_queue=None, check_results=lambda: None)
         win = MainWindow(root, ctrl)
@@ -84,6 +111,7 @@ def real(tmp_path_factory, gui_gate_strict):
         mp.undo()
         for store in stores:
             store.clear()
+    assert not unknown, f"unexpected worker requests: {unknown}"
 
 
 def _report(test, **kv):
@@ -150,6 +178,7 @@ def test_roi_timecourse_with_overlay_present(real):
     g = real
     app = g.ctrl
     t0 = time.monotonic()
+    assert app.viewer_api.loading.full_load(wait=True, timeout=LOAD_LIMIT)  # a ROI set by the API waits for it
     mask, affine = _threshold_mask(app)
     lid = app.layers_api.add_overlay(mask, affine, name="mask", kind="label")
     try:

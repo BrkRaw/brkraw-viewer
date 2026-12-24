@@ -14,7 +14,7 @@ ITKSNAP_SUFFIX = "_itksnap.txt"
 
 
 def palette_color(index: int) -> Tuple[int, int, int]:
-    """The default colour of label index >= 1."""
+    """The default color of label index >= 1."""
     return PALETTE[(int(index) - 1) % len(PALETTE)]
 
 
@@ -175,7 +175,7 @@ def read_table_file(path: Union[str, Path]) -> Dict[int, dict]:
 
 
 def read_label_table(nifti_path: Union[str, Path]) -> Optional[Dict[int, dict]]:
-    """Names and colours of a label NIfTI: ``.labels.json``, else an ITK-SNAP file, else None (palette)."""
+    """Names and colors of a label NIfTI: ``.labels.json``, else an ITK-SNAP file, else None (palette)."""
     table = read_sidecar(nifti_path)
     if table is not None:
         return table

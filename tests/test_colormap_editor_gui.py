@@ -1,4 +1,4 @@
-"""The colour map editor in a real window (BRKRAW_VIEWER_SMOKE=1, a display)."""
+"""The colormap editor in a real window (BRKRAW_VIEWER_SMOKE=1, a display)."""
 from __future__ import annotations
 
 import json
@@ -27,6 +27,7 @@ def home(monkeypatch, tmp_path):
 def _open(gui):
     img = _add_image(gui)
     _select(gui, img)
+    gui.win.tabs.get_tab("Viewer")._tab_instance.top.sections["Colormap"].set_expanded(True)
     card = gui.layers.colormap_card
     assert str(card.edit_button.cget("state")) == "normal"
     card.edit_button.invoke()
@@ -36,11 +37,11 @@ def _open(gui):
 
 def test_the_button_opens_one_editor_with_the_rows_of_the_mockup(home, gui):  # noqa: F811
     _img, card, editor = _open(gui)
-    assert editor.title() == "Colour map editor"
+    assert editor.title() == "Colormap editor"
     texts = [str(w.cget("text")) for w in _walk(editor)
              if isinstance(w, (ttk.Label, ttk.Button, ttk.Radiobutton))]
     for text in ("Start from", "Name", "one-direction map: Low at the left, High at the right", "Low (0.0)",
-                 "High (1.0)", "#", "Position", "Colour", "Remove", "+ Add stop", "Reverse", "At Low", "Map colour",
+                 "High (1.0)", "#", "Position", "Color", "Remove", "+ Add stop", "Reverse", "At Low", "Map color",
                  "White", "Transparent", "Steps", "Smooth", colormap_editor.NOTE, "Cancel", "Save as pair\u2026"):
         assert text in texts, text
     assert editor.path_var.get().endswith("my-map.json")
@@ -58,7 +59,7 @@ def test_edit_stops_and_save_lists_the_map(home, gui, monkeypatch):  # noqa: F81
     assert len(editor.rows) == 5
     editor.rows[2]["remove"].invoke()
     editor.reverse_button.invoke()
-    monkeypatch.setattr(colormap_editor.colour_picker, "ask_colour", lambda *a, **k: (0, 255, 0))
+    monkeypatch.setattr(colormap_editor.color_picker, "ask_color", lambda *a, **k: (0, 255, 0))
     editor.rows[0]["swatch"].invoke()
     editor.rows[0]["var"].set("0.1")
     editor.low_var.set("transparent")
@@ -70,9 +71,9 @@ def test_edit_stops_and_save_lists_the_map(home, gui, monkeypatch):  # noqa: F81
     assert not editor.winfo_exists()
     doc = json.loads((home / "viewer" / "colormaps" / "mine.json").read_text(encoding="utf-8"))
     assert doc["low"] == "transparent" and doc["steps"] == 6 and doc["stops"][0] == [0.1, "#00ff00"]
-    assert "mine" in card.pos_combo.cget("values") and "mine" in gui.layers.cmap_combo.cget("values")
-    card.pos_cmap.set("mine")
-    card.pos_combo.event_generate("<<ComboboxSelected>>")
+    assert "mine" in card.neg_combo.cget("values") and "mine" in gui.layers.cmap_combo.cget("values")
+    gui.layers.cmap_var.set("mine")
+    gui.layers.cmap_combo.event_generate("<<ComboboxSelected>>")
     gui.root.update()
     assert gui.ctrl._layers.get(img).cmap == "mine"
 

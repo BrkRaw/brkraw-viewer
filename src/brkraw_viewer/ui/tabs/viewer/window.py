@@ -32,6 +32,8 @@ class ViewerTab:
         self.right = ViewerRightPanel(self.frame, callbacks=self._cb, tool_box=self.top.tool_box)
         self.right.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=(8, 0))
         self.top.layers_box.colorbar_sink = self.right.set_colorbar
+        self.top.layers_box.colorbar_size_source = self.right.color_bar_size
+        self.right.color_bar.set_save_command(self.top.layers_box.save_shown_color_bar)
 
         self.last_status = ""  # the status line moved to the Status panel under the scan tree
 
@@ -83,20 +85,8 @@ class ViewerTab:
     def set_3d(self, provider, key=None) -> None:
         self.right.set_3d(provider, key)
 
-    def set_subject_enabled(self, enabled: bool) -> None:
-        self.top.set_subject_enabled(enabled)
-
-    def set_space(self, space: str) -> None:
-        self.top.set_space(space)
-
-    def set_space_locked(self, locked: bool, tooltip: str = "") -> None:
-        self.top.set_space_locked(locked, tooltip)
-
     def set_status(self, text: str) -> None:
         self.last_status = str(text)
-
-    def set_subject_values(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
-        self.top.set_subject_values(subject_type, pose_primary, pose_secondary)
 
     def set_rgb_state(self, *, enabled: bool, active: bool) -> None:
         self.top.set_rgb_state(enabled=enabled, active=active)

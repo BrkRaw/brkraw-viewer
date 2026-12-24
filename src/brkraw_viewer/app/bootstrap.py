@@ -38,7 +38,7 @@ def fit_geometry(
 
     Returns ``(width, height, x, y, min_width, min_height)``. The size is the request capped by
     the area minus ``margin`` on every side, the minimum size is capped the same way, and the
-    window is centred in the area and never leaves it.
+    window is centered in the area and never leaves it.
     """
     ax, ay, aw, ah = (int(v) for v in area)
     max_w = max(aw - 2 * margin, 1)

@@ -95,7 +95,7 @@ def label_series(data: np.ndarray, labels: np.ndarray) -> Dict[int, Dict[str, np
 
 
 def column_tag(index: int, name: str = "") -> str:
-    """Column suffix of a label: the index, plus the sanitised name when set."""
+    """Column suffix of a label: the index, plus the sanitized name when set."""
     clean = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name or "").strip()).strip("_")
     return f"{int(index)}_{clean}" if clean else f"{int(index)}"
 

@@ -1,4 +1,4 @@
-"""Scans without reconstructed data are listed grey and cannot be selected (WI-0300)."""
+"""Scans without reconstructed data are listed gray and cannot be selected (WI-0300)."""
 
 from __future__ import annotations
 

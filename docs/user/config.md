@@ -42,7 +42,7 @@ viewer:
   shows the folder and `brkraw cache clear` removes it.
 - `viewer.cache.hook_memory_percent`: the hook notice ("Converter hook peak" below).
 - `viewer.hook.auto_apply`: default `false`: the **Apply** button of the converter hook starts off for every scan you
-  open. `true` restores the earlier behaviour (on when the scan has a usable hook). It is in the Config tab under
+  open. `true` restores the earlier behavior (on when the scan has a usable hook). It is in the Config tab under
   **Viewer > Display**. See [Controls](viewer.md#controls).
 - `viewer.plugins.installer`: default `auto`; `pip` or `uv` forces that installer. It is also the **Installer** choice of
   the [Plugin manager](plugins.md#actions), which writes it.

@@ -100,8 +100,8 @@ class _Plot:
 class _Win:
     """Stands in for a ROI plot window (the controller's ROI path is Tk-free)."""
 
-    def __init__(self, colour="#000000"):
-        self.colour = colour
+    def __init__(self, color="#000000"):
+        self.color = color
         self.lines = None
         self.meta = None
         self.message = None

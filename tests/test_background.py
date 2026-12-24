@@ -18,13 +18,13 @@ from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phan
 WHITE = (255, 255, 255)
 
 
-def test_default_colour_map_and_crosshair_follow_the_background():
+def test_default_colormap_and_crosshair_follow_the_background():
     assert bg.normalize_background(None) == bg.normalize_background("blue") == "black"
     assert bg.default_cmap("gray", "white") == "gray_r" and bg.default_cmap("gray_r", "black") == "gray"
     assert bg.default_cmap("hot", "white") == bg.default_cmap("hot", "black") == "hot"
-    assert bg.drawn_crosshair_colour((255, 255, 255), "white") == bg.DARK_CROSSHAIR
-    assert bg.drawn_crosshair_colour((200, 0, 0), "white") == (200, 0, 0)
-    assert bg.drawn_crosshair_colour((255, 255, 255), "black") == (255, 255, 255)
+    assert bg.drawn_crosshair_color((255, 255, 255), "white") == bg.DARK_CROSSHAIR
+    assert bg.drawn_crosshair_color((200, 0, 0), "white") == (200, 0, 0)
+    assert bg.drawn_crosshair_color((255, 255, 255), "black") == (255, 255, 255)
 
 
 def test_inverted_gray_is_white_outside_the_data_and_when_hidden():
@@ -99,29 +99,18 @@ def test_picking_the_shown_gray_keeps_it_on_white(win):
     assert style.cmap == "gray"
 
 
-def _pick_cmap_on_card(gui, name):
-    """The user's pick in the positive row of the Colormap card, base row selected."""
-    gui.layers.tree.selection_set(gui.ctrl._layers.ids()[0])
-    gui.root.update()
-    card = gui.layers.colormap_card
-    card.pos_cmap.set(name)
-    card.pos_combo.event_generate("<<ComboboxSelected>>")
-    gui.root.update()
-
-
-@pytest.mark.parametrize("pick", [_pick_cmap, _pick_cmap_on_card], ids=["layer_box", "colormap_card"])
-def test_the_first_pick_of_gray_on_white_is_kept(win, pick):
+def test_the_first_pick_of_gray_on_white_is_kept(win):
     style = win.ctrl.state.viewer.style
     _toggle(win, "white")
     assert style.cmap == "gray_r"
-    pick(win, "gray")
+    _pick_cmap(win, "gray")
     assert style.cmap == "gray"
     _toggle(win, "black")
     _toggle(win, "white")
     assert style.cmap == "gray"
 
 
-def test_base_colour_map_follows_unless_the_user_chose_one(win):
+def test_base_colormap_follows_unless_the_user_chose_one(win):
     style = win.ctrl.state.viewer.style
     _toggle(win, "white")
     assert style.cmap == "gray_r" and win.views["xy"]._last_base.ndim == 3

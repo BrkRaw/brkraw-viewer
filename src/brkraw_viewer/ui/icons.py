@@ -1,4 +1,4 @@
-"""Vector icons for the Viewer, rasterised with Pillow (anti-aliased, display-scaling aware).
+"""Vector icons for the Viewer, rasterized with Pillow (anti-aliased, display-scaling aware).
 
 Every icon is defined once as vector geometry in a 24x24 unit box (strokes with round caps and joins,
 filled polygons, circles, arcs) and drawn supersampled, then reduced with LANCZOS into an RGBA
@@ -176,7 +176,7 @@ def _fill() -> List[Op]:
 
 
 def _movie() -> List[Op]:
-    """A film strip (a frame with perforations on both sides) with a small down arrow below, centred."""
+    """A film strip (a frame with perforations on both sides) with a small down arrow below, centered."""
     ops: List[Op] = [
         _poly([(3, 2.5), (21, 2.5), (21, 14.5), (3, 14.5)], 1.8),
         _line((7.5, 2.5), (7.5, 14.5), 1.4),
@@ -282,7 +282,7 @@ def render(name: str, size: int, color: str = NORMAL) -> Image.Image:
 
 
 def get_icon(master: tk.Misc, name: str, color: str = NORMAL, size: Optional[int] = None) -> ImageTk.PhotoImage:
-    """A cached ``PhotoImage`` of icon ``name`` (cached per root by name, size and colour)."""
+    """A cached ``PhotoImage`` of icon ``name`` (cached per root by name, size and color)."""
     px = int(size) if size else pixel_size(master)
     root = master.winfo_toplevel()
     cache: Dict[Any, ImageTk.PhotoImage] = root.__dict__.setdefault("_brkraw_vector_icons", {})
@@ -295,7 +295,7 @@ def get_icon(master: tk.Misc, name: str, color: str = NORMAL, size: Optional[int
 def contact_sheet(
     sizes: Sequence[int] = (16, 32), cols: int = 8, colors: Sequence[str] = (NORMAL, DISABLED, ACCENT)
 ) -> Image.Image:
-    """All icons at each size and colour on a white sheet, for a visual check."""
+    """All icons at each size and color on a white sheet, for a visual check."""
     names = ICON_NAMES
     rows: List[Tuple[int, str, List[str]]] = []
     for s in sizes:

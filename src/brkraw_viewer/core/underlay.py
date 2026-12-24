@@ -39,7 +39,7 @@ def subdivision(under: Grid, shown: Grid, max_dim: int = MAX_RENDER_DIM) -> Tupl
 def render_grid(under: Grid, shown: Grid, max_dim: int = MAX_RENDER_DIM) -> Tuple[Grid, Tuple[int, int, int]]:
     """``(R, n)``: the underlay grid with every voxel cut into ``n[k]`` pixels along axis ``k``.
 
-    Pixel ``j`` of voxel ``i`` is render index ``i * n + j``; its centre is the underlay index
+    Pixel ``j`` of voxel ``i`` is render index ``i * n + j``; its center is the underlay index
     ``i + (j + 0.5) / n - 0.5``, so voxel borders coincide with pixel borders."""
     n = subdivision(under, shown, max_dim)
     a = np.array(under.affine, dtype=np.float64)
@@ -81,7 +81,7 @@ def shown_index_of(
 def view_index_of(
     shown_affine: np.ndarray, shown_index: Sequence[float], render_affine: np.ndarray, render_shape: Sequence[int]
 ) -> Tuple[int, int, int]:
-    """The render pixel containing the centre of shown voxel ``shown_index`` (clamped to the grid)."""
+    """The render pixel containing the center of shown voxel ``shown_index`` (clamped to the grid)."""
     m = _index_map(shown_affine, render_affine)
     r = m[:3, :3] @ np.asarray(shown_index, dtype=np.float64) + m[:3, 3]
     idx = np.floor(r + 0.5 + _EPS).astype(np.int64)
@@ -131,7 +131,7 @@ def map_roi_geometry(
     """A ROI of one slice expressed on another grid (``matrix``: source index -> destination index).
 
     Returns ``(geometry, axis, index)`` in the destination's slice layout. A rectangle keeps the
-    pixels whose centres fall inside it; ValueError when the grids are not axis-aligned."""
+    pixels whose centers fall inside it; ValueError when the grids are not axis-aligned."""
     m = np.asarray(matrix, dtype=np.float64)
     perm = axis_map(m)
     if perm is None:
@@ -145,7 +145,7 @@ def map_roi_geometry(
     dst_axis = perm[int(axis)]
     dst_index = int(math.floor(scale[int(axis)] * float(index) + offset[int(axis)] + 0.5 + _EPS))
     dst_axes = _others(dst_axis)
-    per_axis: dict = {}  # destination axis -> (centre or lo, radius or hi)
+    per_axis: dict = {}  # destination axis -> (center or lo, radius or hi)
     if shape == "rect":
         bounds = {src_axes[0]: (min(g[0], g[1]), max(g[0], g[1])), src_axes[1]: (min(g[2], g[3]), max(g[2], g[3]))}
         for k, (lo, hi) in bounds.items():
@@ -159,10 +159,10 @@ def map_roi_geometry(
             per_axis[perm[k]] = (float(first), float(last))
         out = (per_axis[dst_axes[0]][0], per_axis[dst_axes[0]][1], per_axis[dst_axes[1]][0], per_axis[dst_axes[1]][1])
     else:
-        centres = {src_axes[0]: g[0], src_axes[1]: g[1]}
+        centers = {src_axes[0]: g[0], src_axes[1]: g[1]}
         radii = {src_axes[0]: g[2], src_axes[1]: g[3]}
-        for k in centres:
-            per_axis[perm[k]] = (scale[k] * centres[k] + offset[k], abs(scale[k]) * radii[k])
+        for k in centers:
+            per_axis[perm[k]] = (scale[k] * centers[k] + offset[k], abs(scale[k]) * radii[k])
         out = (per_axis[dst_axes[0]][0], per_axis[dst_axes[1]][0], per_axis[dst_axes[0]][1], per_axis[dst_axes[1]][1])
     return out, dst_axis, dst_index
 
@@ -179,7 +179,7 @@ def roi_mask_from_view(
 ) -> Tuple[np.ndarray, Tuple[float, ...], int, int]:
     """A ROI drawn on render slice ``index`` of ``axis`` as a mask of the shown scan's voxels.
 
-    The mask covers the voxels of the shown scan's slice whose centres fall inside the ROI. Returns
+    The mask covers the voxels of the shown scan's slice whose centers fall inside the ROI. Returns
     ``(mask, geometry on the shown grid, shown axis, shown slice index)``; ValueError for a bad ROI,
     oblique axes, or when the render slice does not meet the shown volume."""
     # validates shape and geometry on the render slice

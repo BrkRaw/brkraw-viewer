@@ -10,7 +10,7 @@ from brkraw_viewer.core import background as bg
 
 class BackgroundMixin:
     # instance dict entries made on first use: ``_background`` (the choice) and ``_cmap_chosen``
-    # (the image styles, "base" and "underlay", whose colour map the user chose)
+    # (the image styles, "base" and "underlay", whose colormap the user chose)
 
     def viewer_background(self) -> str:
         """``"black"`` (default) or ``"white"``."""
@@ -25,7 +25,7 @@ class BackgroundMixin:
         self._render_viewer_views()
 
     def _push_background(self) -> None:
-        """Set the default colour maps of the background and tell the view."""
+        """Set the default colormaps of the background and tell the view."""
         name = self.viewer_background()
         chosen = self.__dict__.get("_cmap_chosen", ())
         styles = (("base", getattr(self.state.viewer, "style", None)), ("underlay", self._ul_style))
@@ -40,7 +40,7 @@ class BackgroundMixin:
             push(name)
 
     def on_viewer_cmap_chosen(self, row_id: str) -> None:
-        """The user picked a colour map for a row, the shown one included: the background keeps it.
+        """The user picked a colormap for a row, the shown one included: the background keeps it.
 
         Only the view's selection event calls this; programmatic style changes are not a choice.
         """
@@ -53,5 +53,5 @@ class BackgroundMixin:
     def drawn_crosshair_style(self) -> dict:
         """The saved crosshair style as drawn on the present background."""
         style = dict(self.viewer_crosshair_style())
-        style["color"] = bg.drawn_crosshair_colour(style.get("color"), self.viewer_background())
+        style["color"] = bg.drawn_crosshair_color(style.get("color"), self.viewer_background())
         return style

@@ -4,12 +4,12 @@ Same set-up as tests/test_paint_tool_gui.py (a real ``MainWindow``, a synthetic 
 through the faked worker, mouse input by ``event_generate`` on the view canvases). Runs only with a
 display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.md).
 
-- the box sits in the side panel between Orientation and the end of the list; the axis bar above the views has no
+- the box sits in the side panel between Colormap and the end of the list; the axis bar above the views has no
   ROI or Paint boxes;
 - the modes Crosshair (default), Selection and Drawing; the shape row shows only in Selection;
 - Selection is sticky: each drag adds a ROI (R1, R2, ...), the mode stays until another mode or Esc;
 - Drawing: the left button paints, the right button erases (voxel values asserted);
-- the colour button of the painted label: callback, new colour, Cancel, bad rgb;
+- the color button of the painted label: callback, new color, Cancel, bad rgb;
 - leaving Drawing ends a stroke, leaving Selection drops a drag (the ROIs stay);
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from tkinter import ttk
 
-from brkraw_viewer.ui.components import colour_picker
+from brkraw_viewer.ui.components import color_picker
 
 import numpy as np
 import pytest
@@ -38,11 +38,11 @@ def _frame_by_text(root, text):
     return found[0]
 
 
-def test_box_sits_after_orientation(gui):
+def test_box_sits_after_colormap(gui):
     gui.root.update()
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
     sections = tab.top.sections
-    assert list(sections) == ["Control", "Orientation", "ROI tool", "Segment tool"]  # Layers is pinned below
+    assert list(sections) == ["Control", "Colormap", "ROI tool", "Segment tool"]  # Layers is pinned below
     box = tab.top.tool_box
     assert box.master is sections["ROI tool"].body
     assert box.winfo_ismapped()
@@ -56,7 +56,7 @@ def test_axis_bar_has_no_roi_or_paint_boxes(gui):
     for w in _walk(gui.right):
         if isinstance(w, (ttk.Radiobutton, ttk.Button, ttk.Label)):
             texts.add(str(w.cget("text")))
-    assert not texts & {"ROI", "Paint", "Erase", "Off", "Brush", "Undo", "Square", "Circle", "Colour"}
+    assert not texts & {"ROI", "Paint", "Erase", "Off", "Brush", "Undo", "Square", "Circle", "Color"}
     assert {"X", "Y", "Z"} <= texts  # the axis boxes stay
 
 
@@ -70,8 +70,9 @@ def test_one_roi_toggle_and_the_crosshair_default(gui):
     assert list(box.all_tool_buttons) == ["crosshair", "square", "brush", "eraser", "fill", "lasso"]
     tips = {t: str(b.tooltip.text) for t, b in box.all_tool_buttons.items() if hasattr(b, "tooltip")}
     assert tips == {
-        "square": "ROI", "brush": "Brush", "eraser": "Eraser", "fill": "Fill",
-        "lasso": "Lasso / polygon (double-click closes)",
+        "square": "ROI (press again or Esc to leave)", "brush": "Brush (press again or Esc to leave)",
+        "eraser": "Eraser (press again or Esc to leave)", "fill": "Fill (press again or Esc to leave)",
+        "lasso": "Lasso / polygon (double-click closes; press again or Esc to leave)",
     }
     assert not box.all_tool_buttons["crosshair"].winfo_ismapped()
     assert "circle" not in box.all_tool_buttons and str(box.add_button.cget("text")) == "+ Add ROI"
@@ -117,7 +118,6 @@ def test_paint_target_needs_an_editable_label_layer(gui):
 
 def test_a_drag_redraws_the_selected_roi_and_add_roi_makes_the_next(gui):
     ctrl, box = gui.ctrl, gui.box
-    before = gui.idx()
     gui.roi("square")  # the tool stays on between drags
     gui.stroke((5, 4), (12, 14))
     assert [r["id"] for r in ctrl.rois()] == ["R1"]
@@ -139,7 +139,7 @@ def test_a_drag_redraws_the_selected_roi_and_add_roi_makes_the_next(gui):
     assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"] and ctrl._roi["id"] == "R2"
     gui.stroke((4, 4), (8, 12))  # and then drags redraw the selected R2
     assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"]
-    assert gui.idx() == before  # selecting never moved the crosshair
+    assert gui.idx()[:2] == (12, 8)  # the release of the last drag moved the crosshair
     assert len(gui.views["xy"].roi_outlines()) == 2
     gui.key("<Escape>")  # Esc returns to the crosshair tool; the ROIs stay
     assert box.mode == "crosshair" and _pressed(box) == ["crosshair"] and len(ctrl.rois()) == 2
@@ -160,13 +160,14 @@ def test_drawing_left_drag_paints_and_right_drag_erases(gui):
     gui.btn = 1
     gui.stroke((5, 4), (5, 14))  # rows = y, cols = x of the axial view
     assert data[4:15, 5, z].tolist() == [1] * 11
-    assert gui.idx() == crosshair  # no crosshair move while drawing
+    crosshair = (14, 5, z)  # the release moved the crosshair; the slice stays
+    assert gui.idx() == crosshair
 
     gui.btn = 3
     gui.stroke((5, 8), (5, 10))  # the right button erases
     assert data[4:15, 5, z].tolist() == [1] * 4 + [0] * 3 + [1] * 4
     assert set(np.unique(data)) == {0, 1}
-    assert gui.idx() == crosshair
+    assert gui.idx() == (10, 5, z)
     gui.key("<Control-z>")  # an erase stroke is one undo step, as before
     assert data[4:15, 5, z].tolist() == [1] * 11
     gui.key("<Control-z>")
@@ -191,7 +192,7 @@ def test_a_stroke_of_one_button_ignores_the_other_button(gui):
     assert data[4, 5, z] == 1 and data[5, 5, z] == 1 and data[6, 5, z] == 0 and data[8, 5, z] == 0
 
 
-def test_colour_button_sets_the_label_colour(gui, monkeypatch):
+def test_color_button_sets_the_label_color(gui, monkeypatch):
     ctrl, paint = gui.ctrl, gui.paint
     assert str(paint.color_button.cget("state")) == "disabled"  # no paint target
     assert ctrl.viewer_paint_color() is None
@@ -207,7 +208,7 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
         seen.append(kw)
         return (10, 200, 30)
 
-    monkeypatch.setattr(colour_picker, "ask_colour", fake)
+    monkeypatch.setattr(color_picker, "ask_color", fake)
     paint.color_button.invoke()
     gui.root.update()
     assert len(seen) == 1
@@ -215,7 +216,7 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
     assert ctrl.viewer_paint_color() == (10, 200, 30) and paint.color == (10, 200, 30)
     assert str(paint.color_button.cget("bg")) == "#0ac81e"
 
-    gui.paint.brush_var.set(1)  # the colour survives painting
+    gui.paint.brush_var.set(1)  # the color survives painting
     gui.box.all_tool_buttons["brush"].invoke()
     gui.btn = 1
     gui.press(5, 4)
@@ -225,9 +226,9 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
     assert data[4, 5, z] == 1
     planes = ctrl._layer_planes(ctrl._display_grid(), gui.idx(), ctrl.state.viewer.frame_index)
     rgb = np.asarray(planes["xy"][0][0])
-    assert tuple(int(round(float(c))) for c in rgb[5, 4][:3]) == (10, 200, 30)  # drawn in the chosen colour
+    assert tuple(int(round(float(c))) for c in rgb[5, 4][:3]) == (10, 200, 30)  # drawn in the chosen color
 
-    monkeypatch.setattr(colour_picker, "ask_colour", lambda *a, **kw: None)  # Cancel
+    monkeypatch.setattr(color_picker, "ask_color", lambda *a, **kw: None)  # Cancel
     paint.color_button.invoke()
     gui.root.update()
     assert ctrl.viewer_paint_color() == (10, 200, 30)
@@ -295,8 +296,9 @@ def test_painting_unpresses_the_tools_and_a_tool_turns_painting_off(gui):
     assert box.mode == "drawing" and _pressed(box) == ["brush"] and gui.paint.active
     for tool, mode in (("square", "selection"), ("crosshair", "crosshair")):
         for paint_tool in ("brush", "eraser", "fill"):
-            box.all_tool_buttons[paint_tool].invoke()
-            gui.root.update()
+            if paint_tool not in _pressed(box):  # a press on the pressed button leaves the tool
+                box.all_tool_buttons[paint_tool].invoke()
+                gui.root.update()
             assert _pressed(box) == [paint_tool] and box.mode == "drawing" and gui.paint.tool == paint_tool
         box.all_tool_buttons[tool].invoke()  # the ROI tool or the crosshair state turns painting off
         gui.root.update()
@@ -331,7 +333,7 @@ def test_escape_and_crosshair_button_return_to_navigation(gui):
 
 
 def _resolved_field(tree) -> str:
-    """The colour the empty hint must use: Treeview fieldbackground, else its background, else white."""
+    """The color the empty hint must use: Treeview fieldbackground, else its background, else white."""
     style = ttk.Style(tree)
     return str(style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background") or "white")
 
@@ -358,7 +360,7 @@ def test_segment_box_keeps_rows_and_table_headings_without_data(gui):
     widget.set_expanded(True)
     gui.root.update()
     assert [str(paint.table.heading(c, "text")) for c in ("#0", "index", "name", "voxels", "visible")] == [
-        "Colour", "Index", "Name", "Voxels", "Show"]
+        "Color", "Index", "Name", "Voxels", "Show"]
     assert paint.table.winfo_ismapped() and paint.empty_label.winfo_ismapped()
     assert str(paint.add_button.cget("state")) == "disabled"
     assert _resolved_field(paint.table) == str(

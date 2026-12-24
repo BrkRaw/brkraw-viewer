@@ -2,7 +2,7 @@
 //!
 //! It reproduces `NumpyRenderer._march` of `brkraw_viewer.core.render3d` pixel by pixel: every pixel is an
 //! independent ray, so rays run in parallel with rayon. The Python side prepares all arrays (the
-//! `_Prepared` layers, pixel coordinates) and quantises the returned float accumulators.
+//! `_Prepared` layers, pixel coordinates) and quantizes the returned float accumulators.
 use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -44,7 +44,7 @@ struct Cfg {
     spacing32: [f32; 3],
     rot: [[f64; 3]; 3],
     rot32: [[f32; 3]; 3],
-    centre: [f64; 3],
+    center: [f64; 3],
     light: [f32; 3],
     ambient: f32,
     early_stop: f32,
@@ -118,7 +118,7 @@ fn interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
     slope * (x - xp[j]) + fp[j]
 }
 
-/// Gradient of the indicator of `lab` (Sobel-weighted 3x3x2 neighbourhood) at the nearest voxel.
+/// Gradient of the indicator of `lab` (Sobel-weighted 3x3x2 neighborhood) at the nearest voxel.
 fn normals(flat: &[i32], g: Grid, pos: &[f64; 3], lab: i32) -> [f32; 3] {
     let dims = [g.nx, g.ny, g.nz];
     let mut idx = [0usize; 3];
@@ -196,7 +196,7 @@ fn render_pixel(cfg: &Cfg, layers: &[Layer], u: f64, v: f64) -> [f32; 4] {
     let mut origin = [0f64; 3];
     let mut dvox = [0f64; 3];
     for k in 0..3 {
-        origin[k] = cfg.centre[k] + (u * cfg.rot[0][k] + v * cfg.rot[1][k]) / cfg.spacing[k];
+        origin[k] = cfg.center[k] + (u * cfg.rot[0][k] + v * cfg.rot[1][k]) / cfg.spacing[k];
         dvox[k] = cfg.rot[2][k] / cfg.spacing[k];
     }
     let dims = [g.nx as f64, g.ny as f64, g.nz as f64];
@@ -354,7 +354,7 @@ fn parse_layer(t: &Bound<'_, PyTuple>) -> PyResult<Layer> {
 /// March every ray; returns an `(width * height, 4)` float32 array: accumulated RGB (0..255 scale,
 /// premultiplied by coverage) and accumulated alpha (0..1), the numpy path's `acc_c` and `acc_a`.
 #[pyfunction]
-#[pyo3(signature = (shape, cols, rows, rot, spacing, centre, step, linear, light, ambient, early_stop, reference, wstep, layers))]
+#[pyo3(signature = (shape, cols, rows, rot, spacing, center, step, linear, light, ambient, early_stop, reference, wstep, layers))]
 #[allow(clippy::too_many_arguments)]
 fn march<'py>(
     py: Python<'py>,
@@ -363,7 +363,7 @@ fn march<'py>(
     rows: PyReadonlyArray1<f64>,
     rot: PyReadonlyArray1<f64>,
     spacing: PyReadonlyArray1<f64>,
-    centre: PyReadonlyArray1<f64>,
+    center: PyReadonlyArray1<f64>,
     step: f64,
     linear: bool,
     light: PyReadonlyArray1<f32>,
@@ -381,10 +381,10 @@ fn march<'py>(
     let rows: Vec<f64> = rows.as_array().iter().copied().collect();
     let r: Vec<f64> = rot.as_array().iter().copied().collect();
     let sp: Vec<f64> = spacing.as_array().iter().copied().collect();
-    let ce: Vec<f64> = centre.as_array().iter().copied().collect();
+    let ce: Vec<f64> = center.as_array().iter().copied().collect();
     let li: Vec<f32> = light.as_array().iter().copied().collect();
     if r.len() != 9 || sp.len() != 3 || ce.len() != 3 || li.len() != 3 {
-        return Err(pyo3::exceptions::PyValueError::new_err("rot, spacing, centre and light: unexpected lengths"));
+        return Err(pyo3::exceptions::PyValueError::new_err("rot, spacing, center and light: unexpected lengths"));
     }
     let mut parsed = Vec::with_capacity(layers.len());
     for t in &layers {
@@ -406,7 +406,7 @@ fn march<'py>(
         spacing32: [sp[0] as f32, sp[1] as f32, sp[2] as f32],
         rot: rot_m,
         rot32,
-        centre: [ce[0], ce[1], ce[2]],
+        center: [ce[0], ce[1], ce[2]],
         light: [li[0], li[1], li[2]],
         ambient,
         early_stop,
@@ -436,6 +436,6 @@ fn version() -> &'static str {
 fn brkraw_viewer_accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(march, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
-    m.add("__version__", "0.6.0b4")?;
+    m.add("__version__", "0.6.0rc1")?;
     Ok(())
 }

@@ -1,4 +1,4 @@
-"""Shared colour picker dialog: palette pick, RGB/hex validation, OK/Cancel (needs a display)."""
+"""Shared color picker dialog: palette pick, RGB/hex validation, OK/Cancel (needs a display)."""
 from __future__ import annotations
 
 import tkinter as tk
@@ -6,8 +6,8 @@ import tkinter as tk
 import pytest
 
 from brkraw_viewer.core import labeltable
-from brkraw_viewer.ui.components import colour_picker
-from brkraw_viewer.ui.components.colour_picker import ColourPicker, parse_colour, to_hex
+from brkraw_viewer.ui.components import color_picker
+from brkraw_viewer.ui.components.color_picker import ColorPicker, parse_color, to_hex
 
 
 @pytest.fixture
@@ -21,15 +21,15 @@ def root(gui_gate):
 
 
 def test_parse_and_hex():
-    assert parse_colour("#0ac81e") == (10, 200, 30)
-    assert parse_colour("0AC81E") == (10, 200, 30)
-    assert parse_colour("#12345") is None and parse_colour("#gggggg") is None and parse_colour(None) is None
-    assert parse_colour((1, 2, 300)) is None and parse_colour((1, 2)) is None
+    assert parse_color("#0ac81e") == (10, 200, 30)
+    assert parse_color("0AC81E") == (10, 200, 30)
+    assert parse_color("#12345") is None and parse_color("#gggggg") is None and parse_color(None) is None
+    assert parse_color((1, 2, 300)) is None and parse_color((1, 2)) is None
     assert to_hex((10, 200, 30)) == "#0ac81e"
 
 
 def test_palette_grid_and_pick(root):
-    dlg = ColourPicker(root, (1, 2, 3))
+    dlg = ColorPicker(root, (1, 2, 3))
     assert len(dlg.palette_buttons) == len(labeltable.PALETTE)
     rows = {b.grid_info()["row"] for b in dlg.palette_buttons}
     assert rows == {0, 1}
@@ -42,7 +42,7 @@ def test_palette_grid_and_pick(root):
 
 
 def test_rgb_and_hex_validation(root):
-    dlg = ColourPicker(root, "#102030")
+    dlg = ColorPicker(root, "#102030")
     assert dlg.set_channel(0, "255") and dlg.rgb == (255, 0x20, 0x30)
     assert not dlg.set_channel(1, "256") and dlg.rgb == (255, 0x20, 0x30)
     assert not dlg.set_channel(2, "abc") and dlg.rgb == (255, 0x20, 0x30)
@@ -57,17 +57,17 @@ def test_rgb_and_hex_validation(root):
 
 
 def test_cancel_and_transient(root):
-    dlg = ColourPicker(root, (5, 6, 7))
+    dlg = ColorPicker(root, (5, 6, 7))
     assert str(dlg.transient()) == str(root)
     dlg.palette_buttons[0].invoke()
     dlg.cancel_button.invoke()
     assert dlg.result is None
 
 
-def test_ask_colour_returns_result(root, monkeypatch):
+def test_ask_color_returns_result(root, monkeypatch):
     # Never block: replace the modal wait with an immediate OK/Cancel on the dialog.
     action = {"name": "ok"}
     monkeypatch.setattr(tk.Misc, "wait_window", lambda self, w=None: getattr(w, action["name"])())
-    assert colour_picker.ask_colour(root, (9, 9, 9)) == (9, 9, 9)
+    assert color_picker.ask_color(root, (9, 9, 9)) == (9, 9, 9)
     action["name"] = "cancel"
-    assert colour_picker.ask_colour(root, (9, 9, 9)) is None
+    assert color_picker.ask_color(root, (9, 9, 9)) is None

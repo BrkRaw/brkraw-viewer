@@ -30,7 +30,7 @@ def test_coarser_underlay_is_cut_to_the_scan_voxel_size():
     grid, n = ul.render_grid(COARSE, SHOWN)
     assert n == (2, 2, 2)
     assert grid.shape == (10, 8, 4)
-    # pixel borders coincide with underlay voxel borders: pixel 0 and 1 centres lie +-0.5 mm from voxel 0's
+    # pixel borders coincide with underlay voxel borders: pixel 0 and 1 centers lie +-0.5 mm from voxel 0's
     assert np.allclose(grid.affine[:3, :3], np.eye(3))
     assert np.allclose(grid.affine[:3, 3], (0.5 - 0.5, 0.5 - 0.5, 0.5 - 0.5))
 
@@ -84,12 +84,12 @@ def test_axis_map_and_oblique():
     assert ul.axis_map(oblique) is None
 
 
-def test_roi_drawn_on_the_underlay_measures_the_scan_voxels_whose_centres_fall_inside():
+def test_roi_drawn_on_the_underlay_measures_the_scan_voxels_whose_centers_fall_inside():
     # render pixels 0..3 along u span world [-0.5, 1.5]: scan voxels 0 and 1; pixels 0..1 along v: voxel 0 only
     mask, geom, axis, index = ul.roi_mask_from_view(
         "rect", (0, 3, 0, 1), 2, 5, FINE.affine, SHOWN.affine, SHOWN.shape, FINE.shape
     )
-    assert axis == 2 and index == 2  # pixel 5 of z has its centre at 2.25 mm: scan slice 2
+    assert axis == 2 and index == 2  # pixel 5 of z has its center at 2.25 mm: scan slice 2
     assert mask.shape == (10, 8)
     assert int(mask.sum()) == 2 and mask[0, 0] and mask[1, 0]
     assert geom == (0.0, 1.0, 0.0, 0.0)
@@ -99,7 +99,7 @@ def test_ellipse_roi_on_the_underlay():
     mask, geom, axis, index = ul.roi_mask_from_view(
         "ellipse", (8.0, 8.0, 4.0, 4.0), 2, 4, FINE.affine, SHOWN.affine, SHOWN.shape, FINE.shape
     )
-    # centre pixel 8 is 3.75 mm: scan voxel 4 (centre 4.0 mm) is inside; radius 4 px = 2 mm
+    # center pixel 8 is 3.75 mm: scan voxel 4 (center 4.0 mm) is inside; radius 4 px = 2 mm
     assert mask[4, 4]
     assert mask.sum() >= 9 and not mask[0, 0]
     assert axis == 2 and index == 2
@@ -122,5 +122,5 @@ def test_map_roi_geometry_scan_to_render():
     m = np.linalg.inv(FINE.affine) @ SHOWN.affine  # scan index -> render index
     geom, axis, index = ul.map_roi_geometry("rect", (2, 5, 1, 3), 2, 2, m)
     assert axis == 2 and index == 5  # world 2.0 -> render 4.5 -> 5
-    # scan pixels 2..5 span world [1.5, 5.5] -> render pixels 4..11 (centres 1.75 .. 5.25)
+    # scan pixels 2..5 span world [1.5, 5.5] -> render pixels 4..11 (centers 1.75 .. 5.25)
     assert geom == (4.0, 11.0, 2.0, 7.0)

@@ -1,6 +1,9 @@
 name: Publish Package
 
 # Only code on main or release/X.Y.Z is published (check_release_ref.py).
+# The engine (brkraw-viewer-accel) is uploaded first, then the viewer, which cannot be installed without it.
+# Each upload is tried at most three times. With `installers` on (release.yml), the installer workflows
+# start after the viewer upload has succeeded; "Re-run failed jobs" then finishes a failed publish.
 
 on:
   workflow_dispatch:
@@ -14,6 +17,11 @@ on:
         description: "Tag to publish (optional, the package version without v, e.g. 0.5.0)"
         required: false
         type: string
+      installers:
+        description: "Start the Windows and macOS installer workflows after the viewer upload"
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       target:
@@ -24,6 +32,11 @@ on:
         description: "Tag to publish (optional, the package version without v, e.g. 0.5.0)"
         required: false
         type: string
+      installers:
+        description: "Start the Windows and macOS installer workflows after the viewer upload"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -78,10 +91,134 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
 
+  # The accelerator is uploaded before the viewer, which depends on it: a failed accelerator build or
+  # upload shows as a red job and stops the viewer upload.
+  publish-accel:
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-latest
+    needs: [accel]
+    permissions:
+      id-token: write
+    environment:
+      name: ${{ inputs.target || 'pypi' }}
+      url: https://${{ (inputs.target == 'pypi' || github.event_name == 'release') && 'pypi.org' || 'test.pypi.org' }}/p/brkraw-viewer-accel
+    steps:
+      - name: Download accelerator wheels and sdist
+        uses: actions/download-artifact@v4
+        with:
+          pattern: accel-*
+          merge-multiple: true
+          path: dist/
+      # The retries below skip existing files, so an already published version must fail here.
+      # A re-run is not checked: it may follow a partly finished upload.
+      - name: Check the files are not on the index yet
+        if: ${{ github.run_attempt == 1 }}
+        env:
+          HOST: ${{ inputs.target == 'pypi' && 'pypi.org' || 'test.pypi.org' }}
+          PROJECT: brkraw-viewer-accel
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.request
+          url = "https://%s/simple/%s/" % (os.environ["HOST"], os.environ["PROJECT"])
+          request = urllib.request.Request(url, headers={"Accept": "application/vnd.pypi.simple.v1+json"})
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      published = {f["filename"] for f in json.load(response)["files"]}
+                  break
+              except (OSError, ValueError) as error:
+                  if isinstance(error, urllib.error.HTTPError) and error.code == 404:
+                      published = set()
+                      break
+                  print("::warning::cannot read %s: %s" % (url, error))
+                  time.sleep(20)
+          else:
+              sys.exit(0)  # the upload itself reports an unreachable index
+          found = sorted(published.intersection(os.listdir("dist")))
+          if found:
+              line = "Already published on %s: %s. Nothing was uploaded." % (os.environ["HOST"], ", ".join(found))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  summary.write(line + "\n")
+              sys.exit("::error::" + line)
+          PY
+      - name: Publish to TestPyPI
+        id: testpypi1
+        if: ${{ inputs.target == 'testpypi' }}
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: ${{ github.run_attempt > 1 }}
+      - name: Pause before TestPyPI try 2
+        if: ${{ inputs.target == 'testpypi' && steps.testpypi1.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to TestPyPI (try 2)
+        id: testpypi2
+        if: ${{ inputs.target == 'testpypi' && steps.testpypi1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+      - name: Pause before TestPyPI try 3
+        if: ${{ inputs.target == 'testpypi' && steps.testpypi2.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to TestPyPI (try 3)
+        id: testpypi3
+        if: ${{ inputs.target == 'testpypi' && steps.testpypi2.outcome == 'failure' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+      - name: Publish to PyPI
+        id: pypi1
+        if: ${{ inputs.target == 'pypi' }}
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: ${{ github.run_attempt > 1 }}
+      - name: Pause before PyPI try 2
+        if: ${{ inputs.target == 'pypi' && steps.pypi1.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to PyPI (try 2)
+        id: pypi2
+        if: ${{ inputs.target == 'pypi' && steps.pypi1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+      - name: Pause before PyPI try 3
+        if: ${{ inputs.target == 'pypi' && steps.pypi2.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to PyPI (try 3)
+        id: pypi3
+        if: ${{ inputs.target == 'pypi' && steps.pypi2.outcome == 'failure' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+      - name: Say what to re-run
+        if: ${{ failure() && (steps.testpypi3.outcome == 'failure' || steps.pypi3.outcome == 'failure') }}
+        run: |
+          echo "The accelerator upload failed in all three tries, so the viewer was not uploaded and no installer was started. Use 'Re-run failed jobs' on this run: it uploads the accelerator again, then the viewer, and then starts the installers if this run was to start them." >> "$GITHUB_STEP_SUMMARY"
+
   publish:
     if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
     runs-on: ubuntu-latest
-    needs: [build]
+    needs: [build, publish-accel]
     permissions:
       id-token: write
       contents: write
@@ -97,44 +234,147 @@ jobs:
         id: target
         run: |
           echo "target=${{ inputs.target }}" >> "$GITHUB_OUTPUT"
+      # The retries below skip existing files, so an already published version must fail here.
+      # A re-run is not checked: it may follow a partly finished upload.
+      - name: Check the files are not on the index yet
+        if: ${{ github.run_attempt == 1 }}
+        env:
+          HOST: ${{ inputs.target == 'pypi' && 'pypi.org' || 'test.pypi.org' }}
+          PROJECT: brkraw-viewer
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.request
+          url = "https://%s/simple/%s/" % (os.environ["HOST"], os.environ["PROJECT"])
+          request = urllib.request.Request(url, headers={"Accept": "application/vnd.pypi.simple.v1+json"})
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      published = {f["filename"] for f in json.load(response)["files"]}
+                  break
+              except (OSError, ValueError) as error:
+                  if isinstance(error, urllib.error.HTTPError) and error.code == 404:
+                      published = set()
+                      break
+                  print("::warning::cannot read %s: %s" % (url, error))
+                  time.sleep(20)
+          else:
+              sys.exit(0)  # the upload itself reports an unreachable index
+          found = sorted(published.intersection(os.listdir("dist")))
+          if found:
+              line = "Already published on %s: %s. Nothing was uploaded." % (os.environ["HOST"], ", ".join(found))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  summary.write(line + "\n")
+              sys.exit("::error::" + line)
+          PY
       - name: Publish to TestPyPI
+        id: testpypi1
         if: ${{ steps.target.outputs.target == 'testpypi' }}
+        continue-on-error: true
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
           repository-url: https://test.pypi.org/legacy/
+          skip-existing: ${{ github.run_attempt > 1 }}
+      - name: Pause before TestPyPI try 2
+        if: ${{ steps.target.outputs.target == 'testpypi' && steps.testpypi1.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to TestPyPI (try 2)
+        id: testpypi2
+        if: ${{ steps.target.outputs.target == 'testpypi' && steps.testpypi1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+      - name: Pause before TestPyPI try 3
+        if: ${{ steps.target.outputs.target == 'testpypi' && steps.testpypi2.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to TestPyPI (try 3)
+        id: testpypi3
+        if: ${{ steps.target.outputs.target == 'testpypi' && steps.testpypi2.outcome == 'failure' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
       - name: Publish to PyPI
+        id: pypi1
         if: ${{ steps.target.outputs.target == 'pypi' }}
+        continue-on-error: true
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+          skip-existing: ${{ github.run_attempt > 1 }}
+      - name: Pause before PyPI try 2
+        if: ${{ steps.target.outputs.target == 'pypi' && steps.pypi1.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to PyPI (try 2)
+        id: pypi2
+        if: ${{ steps.target.outputs.target == 'pypi' && steps.pypi1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+      - name: Pause before PyPI try 3
+        if: ${{ steps.target.outputs.target == 'pypi' && steps.pypi2.outcome == 'failure' }}
+        run: |
+          rm -f dist/*.publish.attestation
+          sleep 60
+      - name: Publish to PyPI (try 3)
+        id: pypi3
+        if: ${{ steps.target.outputs.target == 'pypi' && steps.pypi2.outcome == 'failure' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+      - name: Say what to re-run
+        if: ${{ failure() && (steps.testpypi3.outcome == 'failure' || steps.pypi3.outcome == 'failure') }}
+        run: |
+          echo "The viewer upload failed in all three tries, so no installer was started. Use 'Re-run failed jobs' on this run: it uploads again and then starts the installers if this run was to start them." >> "$GITHUB_STEP_SUMMARY"
 
-  # The accelerator is uploaded after the viewer, in its own job: a failed accelerator build or upload
-  # shows as a red job and can never stop the viewer upload.
-  publish-accel:
-    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+  # One job each, so that re-running a failed start never starts the other installer again.
+  start-windows-installer:
+    if: ${{ inputs.installers && github.repository == 'BrkRaw/brkraw-viewer' }}
     runs-on: ubuntu-latest
-    needs: [accel, publish]
+    needs: [publish]
     permissions:
-      id-token: write
-    environment:
-      name: ${{ inputs.target || 'pypi' }}
-      url: https://${{ (inputs.target == 'pypi' || github.event_name == 'release') && 'pypi.org' || 'test.pypi.org' }}/p/brkraw-viewer-accel
+      actions: write
     steps:
-      - name: Download accelerator wheels and sdist
-        uses: actions/download-artifact@v4
-        with:
-          pattern: accel-*
-          merge-multiple: true
-          path: dist/
-      - name: Publish to TestPyPI
-        if: ${{ inputs.target == 'testpypi' }}
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/
-          repository-url: https://test.pypi.org/legacy/
-      - name: Publish to PyPI
-        if: ${{ inputs.target == 'pypi' }}
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/
+      - name: Trigger Windows installer workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if echo "$TAG" | grep -Eq '(a|b|rc)[0-9]*$'; then prerelease=true; else prerelease=false; fi
+          gh workflow run windows-installer.yml --repo "$REPO" --ref "$TAG" \
+            -f viewer_version="$TAG" \
+            -f prerelease="$prerelease" \
+            -f attach_tag="$TAG"
+
+  start-macos-installer:
+    if: ${{ inputs.installers && github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-latest
+    needs: [publish]
+    permissions:
+      actions: write
+    steps:
+      - name: Trigger macOS installer workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if echo "$TAG" | grep -Eq '(a|b|rc)[0-9]*$'; then prerelease=true; else prerelease=false; fi
+          gh workflow run macos-installer.yml --repo "$REPO" --ref "$TAG" \
+            -f viewer_version="$TAG" \
+            -f prerelease="$prerelease" \
+            -f attach_tag="$TAG"

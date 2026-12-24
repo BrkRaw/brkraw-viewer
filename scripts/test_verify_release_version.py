@@ -46,12 +46,38 @@ class Accel(unittest.TestCase):
         for version, cargo in (("9.8.7b4", "9.8.7-beta.4"), ("9.8.7", "9.8.7")):
             self.prepare(version)
             self.assertIsNone(vrv.check(version, self.root))
-            self.assertIn(f'"brkraw-viewer-accel=={version}"', (self.root / "pyproject.toml").read_text())
+            pyproject = (self.root / "pyproject.toml").read_text()
+            self.assertIn(f'"brkraw-viewer-accel=={version}; implementation_name', pyproject)
+            self.assertIn(f'"brkraw-viewer-accel=={version}"', pyproject)
             self.assertIn(f'version = "{version}"', (self.root / "src/accel/pyproject.toml").read_text())
             self.assertIn(f'm.add("__version__", "{version}")', (self.root / "src/accel/src/lib.rs").read_text())
             cargo_text = (self.root / "src/accel/Cargo.toml").read_text()
             self.assertIn(f'version = "{cargo}"', cargo_text)
             self.assertIn('pyo3 = { version = "0.22"', cargo_text)
+
+    def test_a_wrong_or_missing_pin_is_named(self):
+        self.prepare("9.8.7b4")
+        dependency, extra = "[project].dependencies", "[accel] extra"
+        for old, new, named, other in (
+            ('accel==9.8.7b4;', 'accel==9.8.7b3;', dependency, extra),
+            ('accel==9.8.7b4"', 'accel==9.8.7b3"', extra, dependency),
+            ('"brkraw-viewer-accel==9.8.7b4;', '"other==9.8.7b4;', dependency, extra),
+            ('"brkraw-viewer-accel==9.8.7b4"', '"other==9.8.7b4"', extra, dependency),
+        ):
+            self.replace("pyproject.toml", old, new)
+            reason = vrv.check("9.8.7b4", self.root)
+            self.assertIn(named, reason)
+            self.assertNotIn(other, reason)
+            self.replace("pyproject.toml", new, old)
+        self.assertIsNone(vrv.check("9.8.7b4", self.root))
+
+    def test_release_prep_refuses_a_missing_pin(self):
+        text = (self.root / "pyproject.toml").read_text(encoding="utf-8")
+        start = text.index('  "brkraw-viewer-accel==')
+        end = text.index("\n", start) + 1
+        (self.root / "pyproject.toml").write_text(text[:start] + text[end:], encoding="utf-8")
+        with self.assertRaisesRegex(rp.ReleasePrepError, "dependencies"):
+            self.prepare("9.8.7b4")
 
     def test_each_disagreement_is_refused(self):
         self.prepare("9.8.7b4")
@@ -60,7 +86,6 @@ class Accel(unittest.TestCase):
             ("src/accel/Cargo.toml", "9.8.7-beta.4", "9.8.7b4"),
             ("src/accel/src/lib.rs", '"9.8.7b4"', '"9.8.7b3"'),
             ("src/accel/src/lib.rs", '"__version__"', '"__other__"'),
-            ("pyproject.toml", "accel==9.8.7b4", "accel==9.8.7b3"),
         ):
             self.replace(rel, old, new)
             self.assertIn(rel, vrv.check("9.8.7b4", self.root))

@@ -79,7 +79,7 @@ class LayerHandle:
         ownership and the handle holds a reference to the caller's numpy.ndarray (no conversion).
         Lifetime: the stored array lives until remove_overlay or the layer is dropped.
         Mutation: a copy=False array is mutated only on the Tk main thread, followed by
-        set_overlay(layer_id) with no fields to refresh; cached windows and label colours are
+        set_overlay(layer_id) with no fields to refresh; cached windows and label colors are
         recomputed only then. space None means the base layer's space; another value is refused.
         """
         _check_copy(copy)

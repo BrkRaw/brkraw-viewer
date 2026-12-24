@@ -1,3 +1,49 @@
+# Release v0.6.0rc1
+
+Date: 2026-12-24
+
+This is the first release candidate of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b4
+
+Summary
+
+- The side panel is clearer: colors have a panel of their own, and Orientation is at the top of the left panel.
+- ROI and paint tools work in Mosaic, drawing is easier, and the 3D view has an axis guide.
+- You can save the color bar as a picture and load a dataset that is open in ParaVision.
+
+What you see
+
+- A new Colormap panel below Control holds the negative map, the color strip, the color bar switch and the colormap editor. It is folded at first.
+- Orientation is at the top of the left panel, above the scan list, and is folded at first.
+- Each color setting is in one place: colormap, range and opacity in Control, the rest in the Colormap panel.
+- Label plots show whole label names where there is room, and the label list and the table have matching widths.
+- The TR line shows the value without the parameter name. Point at it to see where the value comes from.
+- Mosaic: the ROI tool and the paint tools work on the tiles. End sets the last slice, and Order turns the slices round by direction.
+- The 3D view has an axis guide at the top left. Press one of its ends to look from that side.
+- Drawing tools: when you release the button, the crosshair goes to that point.
+- Press the tool button again or press Esc to leave a tool. Leaving a paint tool goes back to the scan.
+- Fast strokes on tilted layers no longer have gaps.
+- Only values between: Brush, Fill and Lasso can paint only the voxels in a value range that you set.
+- The colormap editor makes random colors for N labels. You can apply them to a label layer.
+- The color bar is as high as the views and has the color of the window.
+- You can save the color bar as a PNG file in a size that you choose.
+- A new "ParaVision session..." entry in the Load menu loads a dataset that is open in ParaVision.
+- The manual has new pictures of the window with real data.
+- Closing the window while the views are being redrawn no longer shows errors.
+- The Apple Silicon installer for macOS is now built on an Intel Mac.
+- The texts of the program and the manual are now in American spelling.
+- For extension writers: in viewer API 1.3, rois.list() gives "color" instead of "colour", and plots.show takes "color" and still reads "colour" with a warning.
+- The faster 3D engine is now installed with the viewer; no extra option is needed.
+
+Known limits
+
+- The Apple Silicon installer was built and its files were checked, but it was not installed and started automatically. Reports are welcome at https://github.com/brkraw/brkraw-viewer/issues.
+- The ParaVision session entry was tested with a stand-in for ParaVision, not on a console. Reports are welcome at the same address.
+- Rodent scans of ParaVision 5.1 may need Type and Pose set by hand.
+
 # Release v0.6.0b4
 
 Date: 2026-12-23

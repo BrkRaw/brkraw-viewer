@@ -93,7 +93,7 @@ def builtin_fields() -> List[Field]:
         _f("viewer.view.flatten_frame_groups", "bool", "Viewer > Display", "Scans with several frame axes (5 or more dimensions): one frame slider over all frames in the order of brkraw convert -F (off: one slider per frame group)."),
         _f("viewer.view3d.step", "float", "Viewer > 3D view", "Ray step of the 3D view in voxels (smaller is finer and slower).", range=(0.25, 8), default=1.0),
         _f("viewer.view3d.ambient", "float", "Viewer > 3D view", "Ambient light share of the shaded 3D surfaces (0 to 1).", range=(0, 1), default=0.35),
-        _f("viewer.view3d.background", "choice", "Viewer > 3D view", "Background colour of the 3D view while the Control box is on Black (White there wins).", choices=["black", "gray", "white"], default="black"),
+        _f("viewer.view3d.background", "choice", "Viewer > 3D view", "Background color of the 3D view while the Control box is on Black (White there wins).", choices=["black", "gray", "white"], default="black"),
         _f("viewer.cache.memory_limit_mb", "str", "Viewer > Cache", "Ask before a load larger than this (MB; \"auto\" = 16 % of memory; 0 = never ask)."),
         _f("viewer.cache.hook_memory_percent", "int", "Viewer > Cache", "Ask when a hook's peak passes this percent of memory (0 = off).", range=(0, 100)),
         _f("viewer.registry.path", "str", "Registry", "Registry file (relative to the config folder)."),

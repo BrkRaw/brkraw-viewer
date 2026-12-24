@@ -1490,7 +1490,7 @@ def _process_load_volume(task: LoadVolumeRequest, output_queue: multiprocessing.
         elif enable_hook:
             # The hook is read once, for every frame, and the worker keeps the result; main
             # gets the frame it shows (``_hook_block``). Never ask the hook for one frame: a
-            # hook such as sordino honours ``frames=`` and the slider would then show it
+            # hook such as sordino honors ``frames=`` and the slider would then show it
             # frozen. A request for the held result (a later frame) reads nothing.
             held = _held_hook_data.get(reco_key)
             if held is not None and held[0] == this_hook:

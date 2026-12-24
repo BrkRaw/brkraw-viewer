@@ -54,7 +54,7 @@ def test_oblique_uses_the_closest_world_axis():
     aff = _aff([(c, s, 0), (-s, c, 0), (0, 0, -1)])  # 20 degrees about z, z flipped
     assert axis_direction_labels(aff, "subject_ras") == [("L", "R"), ("P", "A"), ("S", "I")]
     assert axis_direction_labels(aff, "scanner") == [("x-", "x+"), ("y-", "y+"), ("z+", "z-")]
-    # an oblique permuted one (axis 0 mostly along y, tilted towards x)
+    # an oblique permuted one (axis 0 mostly along y, tilted toward x)
     aff = _aff([(s, c, 0), (c, -s, 0), (0, 0, 1)])
     assert axis_direction_labels(aff, "subject_ras") == [("P", "A"), ("L", "R"), ("I", "S")]
 
@@ -78,7 +78,7 @@ def test_no_affine_no_labels():
 # ----- the drawn views -----
 
 SHAPE = (32, 28, 6, 3)
-CENTRE = np.array([(n - 1) / 2.0 for n in SHAPE[:3]])
+CENTER = np.array([(n - 1) / 2.0 for n in SHAPE[:3]])
 
 
 def _slab_data(axis: int, index: int):
@@ -175,9 +175,9 @@ def _truth(affine, axis, index, space):
     """The label of the side a slab at ``index`` of raw array ``axis`` should be drawn on, from the raw affine alone."""
     a3 = affine[:3, :3]
     world = lambda ijk: a3 @ np.asarray(ijk, float) + affine[:3, 3]
-    ijk = CENTRE.copy()
+    ijk = CENTER.copy()
     ijk[axis] = index
-    diff = world(ijk) - world(CENTRE)
+    diff = world(ijk) - world(CENTER)
     w = int(np.argmax(np.abs(a3[:, axis])))  # the world axis this array axis follows
     names = RAS if space == "subject_ras" else XYZ
     return names["xyz"[w]][1 if diff[w] > 0 else 0]
@@ -254,7 +254,7 @@ def test_checkbox_removes_and_restores_labels_and_is_saved(monkeypatch, tmp_path
         top = g.win.tabs.get_tab("Viewer")._tab_instance.top
         assert top._dir_labels_var.get() is True
         assert top.direction_labels_check.master is top.control_frame  # in Control (WI-0673), not Orientation
-        assert top.orientation_frame.grid_slaves(row=4) == []
+        assert g.win.orientation.frame.grid_slaves(row=4) == []
         assert int(top.direction_labels_check.grid_info()["row"]) < int(top._zoom_entry.master.grid_info()["row"])
         assert all(v.direction_label_texts() for v in g.views.values())
         top.direction_labels_check.invoke()
@@ -304,12 +304,12 @@ def test_labels_sit_at_the_middle_of_each_edge_over_the_image(monkeypatch, tmp_p
         cw, ch = vp.get_canvas_size()
         items = vp.direction_label_items()
         canvas = vp._canvas
-        centre = {s: ((canvas.bbox(i)[0] + canvas.bbox(i)[2]) / 2, (canvas.bbox(i)[1] + canvas.bbox(i)[3]) / 2)
+        center = {s: ((canvas.bbox(i)[0] + canvas.bbox(i)[2]) / 2, (canvas.bbox(i)[1] + canvas.bbox(i)[3]) / 2)
                   for s, i in items.items()}
-        assert abs(centre["top"][0] - cw / 2) <= 2 and abs(centre["bottom"][0] - cw / 2) <= 2
-        assert abs(centre["left"][1] - ch / 2) <= 2 and abs(centre["right"][1] - ch / 2) <= 2
-        assert centre["left"][0] < cw / 4 and centre["right"][0] > 3 * cw / 4
-        assert centre["top"][1] < ch / 4 and centre["bottom"][1] > 3 * ch / 4
+        assert abs(center["top"][0] - cw / 2) <= 2 and abs(center["bottom"][0] - cw / 2) <= 2
+        assert abs(center["left"][1] - ch / 2) <= 2 and abs(center["right"][1] - ch / 2) <= 2
+        assert center["left"][0] < cw / 4 and center["right"][0] > 3 * cw / 4
+        assert center["top"][1] < ch / 4 and center["bottom"][1] > 3 * ch / 4
         # above the image (and the layers): later in the display list than the image item
         order = list(canvas.find_all())
         assert all(order.index(i) > order.index(vp._img_id) for i in items.values())

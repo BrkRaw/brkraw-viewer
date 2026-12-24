@@ -80,13 +80,15 @@ SUPPORT="$HOME/Library/Application Support/BrkRaw"
 export UV_TOOL_DIR="$SUPPORT/tools" UV_TOOL_BIN_DIR="$SUPPORT/bin"
 export UV_PYTHON_INSTALL_DIR="$SUPPORT/python" UV_CACHE_DIR="$SUPPORT/cache"
 UV=/Applications/BrkRaw.app/Contents/Resources/uv-arm64   # uv-x86_64 on Intel
-"$UV" tool install brkraw --with "brkraw-viewer[accel]" --with <plugin> --python 3.12 --force
+"$UV" tool install brkraw --with brkraw-viewer --with <plugin> --python 3.12 --force
 ```
 
-Replace `<plugin>` with the plugin package name. Keep `[accel]`: it is the Rust engine of the 3D view, which the app
-installs; outside the app the matching command is `pip install "brkraw-viewer[accel]"`. If you also have your own `uv`, you can use it with the
+Replace `<plugin>` with the plugin package name. The Rust engine of the 3D view comes with `brkraw-viewer`, so no
+extra option is needed. Outside the app, `pip install brkraw-viewer` brings the engine on CPython 3.10 or newer on
+Windows (64-bit Intel/AMD), macOS and Linux (x86_64, aarch64); elsewhere, and with `BRKRAW_VIEWER_3D=numpy`, the
+3D view is drawn with numpy: the same picture, but slower. If you also have your own `uv`, you can use it with the
 same environment variables. A reinstall of the app version (see Updating) resets the environment to the
-bundled packages, so repeat this step afterwards.
+bundled packages, so repeat this step afterward.
 
 ## Updating
 

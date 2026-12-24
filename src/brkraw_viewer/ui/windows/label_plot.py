@@ -47,6 +47,7 @@ class LabelPlotBody:
         self._hidden: set[int] = set()
         self._markers: list = []
         self._check_vars: dict[int, tk.BooleanVar] = {}
+        self._row_widgets: list[tuple] = []  # (check box, color box, name label, full text) per listed label
         self._plots: list[PlotCanvas] = []
         self._plot_rows = 0
 
@@ -92,7 +93,7 @@ class LabelPlotBody:
         return [
             {
                 "value": int(e["value"]),
-                "colour": e["colour"],
+                "color": e["color"],
                 "n": int(e["n_voxels"]) if e.get("n_voxels") is not None else None,
                 "on": int(e["value"]) not in self._hidden,
             }
@@ -121,7 +122,7 @@ class LabelPlotBody:
         self._render()
 
     def set_data(self, entries: Sequence[dict], x: Sequence[float], *, single_frame: bool) -> None:
-        """``entries``: dicts with value, colour (hex), n_voxels, mean, sd, sem, stats; ``x``: frame axis."""
+        """``entries``: dicts with value, color (hex), n_voxels, mean, sd, sem, stats; ``x``: frame axis."""
         self._entries = [dict(e) for e in entries]
         self._x = list(x)
         self._single = bool(single_frame)
@@ -148,15 +149,21 @@ class LabelPlotBody:
         for child in list(self.list_frame.winfo_children()):
             child.destroy()
         self._check_vars = {}
+        self._row_widgets = []
         for e in self._entries:
             value = int(e["value"])
             row = ttk.Frame(self.list_frame)
             row.pack(fill="x", anchor="w")
             var = tk.BooleanVar(master=self.list_frame, value=value not in self._hidden)
             self._check_vars[value] = var
-            ttk.Checkbutton(row, variable=var, command=lambda v=value: self._toggled(v)).pack(side=tk.LEFT)
-            tk.Label(row, text="  ", background=e["colour"], width=2).pack(side=tk.LEFT, padx=(0, 4))
-            ttk.Label(row, text=f"{value}{' ' + str(e['name']) if e.get('name') else ''}{'  n=' + str(int(e['n_voxels'])) if e.get('n_voxels') is not None else ''}").pack(side=tk.LEFT)
+            check = ttk.Checkbutton(row, variable=var, command=lambda v=value: self._toggled(v))
+            check.pack(side=tk.LEFT)
+            swatch = tk.Label(row, text="  ", background=e["color"], width=2)
+            swatch.pack(side=tk.LEFT, padx=(0, 4))
+            text = f"{value}{' ' + str(e['name']) if e.get('name') else ''}{'  n=' + str(int(e['n_voxels'])) if e.get('n_voxels') is not None else ''}"
+            name = ttk.Label(row, text=text)
+            name.pack(side=tk.LEFT)
+            self._row_widgets.append((check, swatch, name, text))
 
     def _render_table(self) -> None:
         for item in self.table.get_children():
@@ -177,7 +184,7 @@ class LabelPlotBody:
 
     @staticmethod
     def _band(e: dict) -> tuple:
-        """(low, high, colour) = mean -/+ 1 SEM; SEM from the entry's ``sem`` or SD/sqrt(n)."""
+        """(low, high, color) = mean -/+ 1 SEM; SEM from the entry's ``sem`` or SD/sqrt(n)."""
         import numpy as np
 
         mean = np.asarray(e["mean"], dtype=float)
@@ -185,7 +192,7 @@ class LabelPlotBody:
             sem = np.asarray(e["sem"], dtype=float)
         else:
             sem = np.full(mean.shape, np.nan)
-        return mean - sem, mean + sem, e["colour"]
+        return mean - sem, mean + sem, e["color"]
 
     def _clear_plots(self) -> None:
         for child in list(self.plot_area.winfo_children()):
@@ -226,7 +233,7 @@ class LabelPlotBody:
             canvas.set_lines(
                 x=self._x,
                 ys=[e["mean"] for e in visible],
-                styles=[LineStyle(color=e["colour"], width=2) for e in visible],
+                styles=[LineStyle(color=e["color"], width=2) for e in visible],
                 meta=PlotMeta(title=self._title, x_label=self._x_label, y_label=self._y_label),
                 y_fmt=lambda v: f"{v:.1E}",
                 ylim=self.yrange.ylim,
@@ -241,7 +248,7 @@ class LabelPlotBody:
             canvas.set_lines(
                 x=self._x,
                 ys=[e["mean"]],
-                styles=[LineStyle(color=e["colour"], width=2)],
+                styles=[LineStyle(color=e["color"], width=2)],
                 meta=PlotMeta(title=f"Label {int(e['value'])}{' ' + str(e['name']) if e.get('name') else ''}", x_label=self._x_label if last else "", y_label=self._y_label),
                 y_fmt=lambda v: f"{v:.1E}",
                 ylim=self.yrange.ylim,

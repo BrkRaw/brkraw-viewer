@@ -7,21 +7,22 @@ a glass shell shows or hides correctly from every angle. Layer modes:
 - ``composite``: image alpha compositing along the ray with an opacity transfer function (``tf``).
 - ``surface``: mask surface (``volume > 0``), shaded with gradient normals; ``glass=True`` draws a
   translucent shell with edge emphasis (entry and exit surfaces both show).
-- ``atlas``: per-label surfaces (integer label volume), label colours, a chosen label subset.
+- ``atlas``: per-label surfaces (integer label volume), label colors, a chosen label subset.
 
 Conventions: volumes are 3D arrays in one common grid (``shape`` identical for all layers); voxel
-centres sit on integer indices; the identity camera looks along +axis 2, image columns follow axis 0 and
+centers sit on integer indices; the identity camera looks along +axis 2, image columns follow axis 0 and
 image rows follow axis 1, so ``image[row, col]`` shows ``volume[col, row, :]`` (a transposed projection).
 That identity camera has axis 1 pointing down the image, i.e. upside down against the viewer's 2D X-Y slice
 view (which draws ``(y, x)`` with y increasing upward). The viewer therefore starts and resets on
 :func:`default_camera` (``rot = diag(1, -1, -1)``: axis 0 to the right, axis 1 up, looking along -axis 2 from
 the +axis 2 side), whose image is the 2D X-Y view with the same up direction and left-right.
-``Camera.rot`` maps world offsets from the volume centre (spacing applied) to view coordinates
+``Camera.rot`` maps world offsets from the volume center (spacing applied) to view coordinates
 ``(right, down, depth)``.
 
 The engine sits behind :class:`Renderer`; :func:`set_renderer` replaces the engine behind the same
-:func:`render` call. The optional Rust accelerator (``brkraw_viewer_accel``) is installed automatically when it
-imports (``BRKRAW_VIEWER_3D=numpy`` forces numpy); numpy stays the fallback on any error.
+:func:`render` call. The Rust engine (``brkraw_viewer_accel``) comes with the viewer wherever a wheel of it is
+published and is used when it imports (``BRKRAW_VIEWER_3D=numpy`` forces numpy); numpy is the fallback,
+also on any error.
 """
 import logging
 import os
@@ -44,7 +45,7 @@ class Layer3D:
 
     ``tf`` is a piecewise-linear opacity transfer function, control points ``(x, opacity)`` with ``x`` the
     value position in ``[vmin, vmax]`` scaled to ``[0, 1]``; outside the span of the points a sample is fully
-    transparent. ``labels`` (atlas) selects the drawn labels (None = all non-zero). ``color`` colours a
+    transparent. ``labels`` (atlas) selects the drawn labels (None = all non-zero). ``color`` colors a
     mask surface (default: the top of ``lut``); ``label_colors`` is an ``(n, 3)`` uint8 table (default: the
     viewer's label palette).
     """
@@ -87,8 +88,8 @@ class Layer3D:
 
 @dataclass
 class Settings3D:
-    """Global 3D settings: ``step`` in voxels (full quality), headlight ``light`` (view space, towards the
-    light), ``ambient`` share, ``background`` colour and the early-ray-termination ``early_stop`` opacity."""
+    """Global 3D settings: ``step`` in voxels (full quality), headlight ``light`` (view space, toward the
+    light), ``ambient`` share, ``background`` color and the early-ray-termination ``early_stop`` opacity."""
 
     step: float = 1.0
     light: Tuple[float, float, float] = (0.3, -0.4, -1.0)
@@ -285,7 +286,7 @@ class _Prepared:
                             self.sel[int(v)] = True
                 table = lay.label_colors
                 if table is None:
-                    table = colormaps.label_colour_table(n)
+                    table = colormaps.label_color_table(n)
                 table = np.asarray(table, dtype=np.float32)
                 if len(table) < n:  # extend by cycling
                     table = table[(np.arange(n)) % len(table)]
@@ -302,7 +303,7 @@ class _Prepared:
 
 
 def _normals(flat: np.ndarray, shape, pos: np.ndarray, lab: np.ndarray) -> np.ndarray:
-    """Gradient of the indicator of ``lab`` (Sobel-weighted 3x3x2 neighbourhood) at the nearest voxels; this
+    """Gradient of the indicator of ``lab`` (Sobel-weighted 3x3x2 neighborhood) at the nearest voxels; this
     points into the object. ``(n, 3)`` float32 in voxel units."""
     nx, ny, nz = shape
     idx = [np.clip(np.floor(pos[:, a] + 0.5), 0, shape[a] - 1).astype(np.intp) for a in range(3)]
@@ -379,8 +380,8 @@ class NumpyRenderer(Renderer):
         uu, vv = np.meshgrid(cols, rows)  # (h, w)
         u = uu.reshape(-1)
         v = vv.reshape(-1)
-        centre = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
-        origin = centre + (u[:, None] * rot[0][None, :] + v[:, None] * rot[1][None, :]) / spacing
+        center = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
+        origin = center + (u[:, None] * rot[0][None, :] + v[:, None] * rot[1][None, :]) / spacing
         dvox = rot[2] / spacing  # per world unit of depth (rot[2] is unit length)
         # Slab test against the voxel box [-0.5, n - 0.5] on every axis.
         lo = -0.5 * np.ones(3)
@@ -561,7 +562,7 @@ class AccelRenderer(NumpyRenderer):
         m = float(min(width, height))
         cols = (np.arange(width) + 0.5 - width / 2.0 - camera.pan[0] * m) / scale
         rows = (np.arange(height) + 0.5 - height / 2.0 - camera.pan[1] * m) / scale
-        centre = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
+        center = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
         light = np.asarray(st.light, dtype=np.float64)
         light = (light / max(np.linalg.norm(light), 1e-9)).astype(np.float32)
         ref = float(np.min(spacing))
@@ -585,7 +586,7 @@ class AccelRenderer(NumpyRenderer):
                                float(lay.glass_alpha)))
         out = self._mod.march(
             tuple(int(n) for n in shape), np.ascontiguousarray(cols), np.ascontiguousarray(rows),
-            np.ascontiguousarray(rot.reshape(-1)), np.ascontiguousarray(spacing), np.ascontiguousarray(centre),
+            np.ascontiguousarray(rot.reshape(-1)), np.ascontiguousarray(spacing), np.ascontiguousarray(center),
             float(step), bool(linear), light, float(st.ambient), float(st.early_stop), ref, step * ref, layers)
         out = np.asarray(out)
         if out.shape != (width * height, 4):
@@ -694,7 +695,7 @@ def tf_remove_point(tf: Sequence[Tuple[float, float]], index: int) -> Tuple[Tupl
 
 
 def tf_move_point(tf: Sequence[Tuple[float, float]], index: int, x: float, a: float) -> Tuple[Tuple[float, float], ...]:
-    """Move control point ``index``; it stays between its neighbours so the order never changes."""
+    """Move control point ``index``; it stays between its neighbors so the order never changes."""
     pts = [(float(p[0]), float(p[1])) for p in tf]
     if not 0 <= index < len(pts):
         return tuple(pts)

@@ -226,8 +226,8 @@ class MovieExportDialog(tk.Toplevel):
         self._gif_note.configure(text=self._gif_message() if self.format_name() == "gif" else "")
 
     def _gif_message(self) -> str:
-        """GIF is lossless only up to 256 colours; the popup says so before the data is known."""
-        return "GIF is lossless for up to 256 colours; with more it says: " + mv.GIF_WARNING
+        """GIF is lossless only up to 256 colors; the popup says so before the data is known."""
+        return "GIF is lossless for up to 256 colors; with more it says: " + mv.GIF_WARNING
 
     def settings(self) -> Dict[str, Any]:
         n = self._n

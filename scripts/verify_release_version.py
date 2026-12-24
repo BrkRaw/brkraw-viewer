@@ -6,8 +6,10 @@ the tag must be X.Y.Z or X.Y.Z(a|b|rc)N, with no leading "v", and equal to
 ``project.version`` in ``pyproject.toml`` of the checked-out commit.
 The accelerator (brkraw-viewer-accel) is released with the viewer, so
 ``src/accel/pyproject.toml``, ``src/accel/Cargo.toml`` (Cargo form of the
-version), the ``__version__`` line of ``src/accel/src/lib.rs`` and the
-``[accel]`` extra pin must carry the same version.
+version), the ``__version__`` line of ``src/accel/src/lib.rs`` and both
+``brkraw-viewer-accel==`` pins of ``pyproject.toml`` (the one in
+``[project].dependencies`` and the one of the ``[accel]`` extra) must carry the
+same version.
 Exit 0 when they match, 1 otherwise. The tag comes from ``--tag`` or the
 ``TAG`` environment variable.
 """
@@ -19,7 +21,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?$")
@@ -27,7 +29,17 @@ ACCEL_PYPROJECT_REL = "src/accel/pyproject.toml"
 ACCEL_CARGO_REL = "src/accel/Cargo.toml"
 ACCEL_LIB_REL = "src/accel/src/lib.rs"
 CARGO_PRE = {"a": "alpha", "b": "beta", "rc": "rc"}
-ACCEL_PIN_RE = re.compile(r"""["']brkraw-viewer-accel\s*==\s*([^"'\s;,]+)\s*["']""")
+# One quoted requirement, with or without an environment marker.
+ACCEL_PIN_RE = re.compile(
+    r"""(?P<q>["'])brkraw-viewer-accel\s*==\s*(?P<version>[^"'\s;,]+)\s*(?:;(?:(?!(?P=q))[^\n])*)?(?P=q)"""
+)
+# The two arrays of pyproject.toml that pin the engine: (name in messages, start of the array).
+ACCEL_PIN_PLACES = (
+    ("the brkraw-viewer-accel== pin in [project].dependencies of pyproject.toml", r"^dependencies\s*=\s*"),
+    ("the brkraw-viewer-accel== pin of the [accel] extra in pyproject.toml", r"^accel\s*=\s*"),
+)
+# A TOML array of strings; a "]" inside a string or a comment does not end it.
+ARRAY_RE = r"""\[(?:\s|,|#[^\n]*|"[^"\n]*"|'[^'\n]*')*\]"""
 # The ``version`` line of the [package] table (dependency versions are not at a line start).
 CARGO_VERSION_RE = re.compile(
     r"""(^\[package\][^\n]*\n(?:(?!\[)[^\n]*\n)*?version\s*=\s*)["']([^"']+)["']""", re.MULTILINE
@@ -48,7 +60,7 @@ def cargo_version(version: str) -> str:
 
 
 def read_version(root: Path) -> Optional[str]:
-    text = (root / "pyproject.toml").read_text(encoding="utf-8").lstrip("﻿")
+    text = (root / "pyproject.toml").read_text(encoding="utf-8").lstrip("\ufeff")
     match = re.search(r"^version\s*=\s*[\"']([^\"']+)[\"']", text, re.MULTILINE)
     return match.group(1) if match else None
 
@@ -61,8 +73,18 @@ def _search(root: Path, rel: str, pattern: "re.Pattern[str]", group: int = 1) ->
     return match.group(group) if match else None
 
 
+def find_accel_pins(text: str) -> "List[Tuple[str, Optional[Tuple[int, int]]]]":
+    """Return (name, span of the pinned version or None) for each place in ACCEL_PIN_PLACES."""
+    pins = []
+    for what, start in ACCEL_PIN_PLACES:
+        array = re.search(start + "(" + ARRAY_RE + ")", text, re.MULTILINE)
+        match = ACCEL_PIN_RE.search(text, *array.span(1)) if array else None
+        pins.append((what, match.span("version") if match else None))
+    return pins
+
+
 def check_accel(version: str, root: Path) -> Optional[str]:
-    """Return None when the accelerator versions and the extra pin agree with ``version``."""
+    """Return None when the accelerator versions and both pins agree with ``version``."""
     project_version = re.compile(r"""^version\s*=\s*["']([^"']+)["']""", re.MULTILINE)
     found = (
         ("the version in " + ACCEL_PYPROJECT_REL, version,
@@ -71,8 +93,12 @@ def check_accel(version: str, root: Path) -> Optional[str]:
          _search(root, ACCEL_CARGO_REL, CARGO_VERSION_RE, 2)),
         ("the __version__ line in " + ACCEL_LIB_REL, version,
          _search(root, ACCEL_LIB_REL, LIB_VERSION_RE, 2)),
-        ("the brkraw-viewer-accel== pin of the [accel] extra in pyproject.toml", version,
-         _search(root, "pyproject.toml", ACCEL_PIN_RE)),
+    )
+    path = root / "pyproject.toml"
+    text = path.read_text(encoding="utf-8").lstrip("\ufeff")
+    found += tuple(
+        (what, version, text[slice(*span)] if span else None)
+        for what, span in find_accel_pins(text)
     )
     wrong = [f"{what} is {got!r}, expected {want!r}" for what, want, got in found if got != want]
     return "; ".join(wrong) or None

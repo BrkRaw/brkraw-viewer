@@ -6,7 +6,7 @@ from brkraw_viewer.core import render3d as r3
 
 N = 28
 SIZE = (48, 40)
-# Accumulators are RGB on a 0..255 scale and alpha on 0..1; 1e-4 of the colour range is 0.0255.
+# Accumulators are RGB on a 0..255 scale and alpha on 0..1; 1e-4 of the color range is 0.0255.
 RGB_TOL = 0.05
 ALPHA_TOL = 2e-4
 

@@ -1,7 +1,7 @@
 """Grids and on-demand slice resampling.
 
 A layer's grid is ``(shape[:3], A)``: ``A`` maps voxel index -> world mm in one named
-space, integer indices are voxel centres. The display grid ``D = (S_D, A_D)`` is the base
+space, integer indices are voxel centers. The display grid ``D = (S_D, A_D)`` is the base
 layer after ``reorient_to_ras`` (axis permutation and flips only). A pixel of a display
 slice with display index ``d`` reads the layer at ``l = M d`` with
 ``M = inv(A_L) @ A_D``. Only the displayed slice is sampled; nothing resampled is kept.
@@ -122,7 +122,7 @@ def _fill_dtype(volume: np.ndarray, fill: object) -> np.dtype:
 
 
 def sample_nearest(volume: np.ndarray, coords: np.ndarray, fill: object = 0) -> np.ndarray:
-    """Nearest-neighbour sampling: ``idx = floor(l + 0.5)`` (round half up), valid when
+    """Nearest-neighbor sampling: ``idx = floor(l + 0.5)`` (round half up), valid when
     ``0 <= idx <= n - 1`` on every axis, else ``fill``. Keeps the volume dtype unless the
     fill is NaN and the volume is integer (then float64)."""
     vol = np.asarray(volume)

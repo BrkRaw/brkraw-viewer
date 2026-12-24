@@ -59,7 +59,7 @@ def roi_mask(shape: str, slice_shape: Tuple[int, int], geometry: Sequence[float]
         Size (nu, nv) of the display slice in pixels.
     geometry : sequence of float
         For "rect": (u0, u1, v0, v1), inclusive pixel bounds; the corners may be given in either order.
-        For "ellipse": (cu, cv, ru, rv), centre and radii in pixels.
+        For "ellipse": (cu, cv, ru, rv), center and radii in pixels.
 
     Returns
     -------
@@ -171,7 +171,7 @@ def check_thickness(thickness: int) -> int:
 def roi_slice_range(index: int, thickness: int, n_axis: int) -> Tuple[int, int]:
     """Slices a ROI covers along its slice axis as ``(first, last)``, both inclusive.
 
-    ``thickness`` slices are centred on ``index`` and clipped to ``0..n_axis - 1`` (never wrapped), so a
+    ``thickness`` slices are centered on ``index`` and clipped to ``0..n_axis - 1`` (never wrapped), so a
     ROI at an end of the volume keeps the slices that exist. ValueError for an even or zero thickness,
     an empty axis, or an index outside the axis.
     """

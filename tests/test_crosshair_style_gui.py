@@ -1,4 +1,4 @@
-"""Control section: crosshair style row (colour, width, line style, gap) and the RGB state indicator."""
+"""Control section: crosshair style row (color, width, line style, gap) and the RGB state indicator."""
 
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ def _setup(gui, monkeypatch):
     return store, tab
 
 
-def _lines(vp, colour):
+def _lines(vp, color):
     c = vp._canvas
-    return [i for i in c.find_all() if c.type(i) == "line" and c.itemcget(i, "fill") == colour]
+    return [i for i in c.find_all() if c.type(i) == "line" and c.itemcget(i, "fill") == color]
 
 
 def test_row_changes_the_drawn_lines_and_persists(gui, monkeypatch):
@@ -73,14 +73,14 @@ def test_three_frame_scan_opens_with_rgb_off_and_declared_rgb_opens_on(env):
     from test_external_image import _Spy, AFFINE, _arr
     api = env.viewer_api
     spy = env._view = _Spy()
-    api.open_external(_arr((6, 5, 4, 3)), AFFINE, name="scan")  # a 3-repetition scan looks like colour
+    api.open_external(_arr((6, 5, 4, 3)), AFFINE, name="scan")  # a 3-repetition scan looks like color
     assert env.state.viewer.rgb_mode is False
     env.on_viewer_rgb_toggle(True)  # the user opts in
     assert env.state.viewer.rgb_mode is True
     env.on_viewer_rgb_toggle(False)
     env._render_viewer_views()
     assert env.state.viewer.rgb_mode is False  # a click sticks
-    env._viewer_volume = _arr((6, 5, 4, 3)).copy()  # a new volume from a source that declares colour
+    env._viewer_volume = _arr((6, 5, 4, 3)).copy()  # a new volume from a source that declares color
     env._declares_rgb = lambda: True
     env._render_viewer_views()
     assert env.state.viewer.rgb_mode is True

@@ -1,7 +1,7 @@
-"""Colour bar and preview strip of the signed colour maps (no GUI).
+"""Color bar and preview strip of the signed colormaps (no GUI).
 
 A ``spec`` is ``{"cmap", "window", "negative", "neg_cmap", "neg_window"}`` with the window in use.
-The colours come from :func:`~brkraw_viewer.core.composite.signed_rgba`, so the bar shows what is drawn.
+The colors come from :func:`~brkraw_viewer.core.composite.signed_rgba`, so the bar shows what is drawn.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ CHECKER = ((255, 255, 255), (190, 190, 190))
 
 
 def bar_axis(spec: Mapping) -> Tuple[float, float]:
-    """The value range of the bar: with the negative map on it is symmetric, so 0 is in the centre."""
+    """The value range of the bar: with the negative map on it is symmetric, so 0 is in the center."""
     pos, neg = effective_ranges(spec["window"], spec["negative"], spec.get("neg_window"))
     if not spec["negative"]:
         return pos  # type: ignore[return-value]
@@ -42,7 +42,7 @@ def format_tick(value: float) -> str:
     return f"{float(value) + 0.0:.3g}"
 
 
-def bar_colours(spec: Mapping, n: int) -> Tuple[np.ndarray, np.ndarray]:
+def bar_colors(spec: Mapping, n: int) -> Tuple[np.ndarray, np.ndarray]:
     """``(rgb uint8 (n, 3), shown bool (n,))`` of ``n`` values rising along :func:`bar_axis`."""
     rgb, a = _bar_rgba(spec, n)
     return rgb.astype(np.uint8), a > 0
@@ -57,11 +57,17 @@ def _bar_rgba(spec: Mapping, n: int) -> Tuple[np.ndarray, np.ndarray]:
     )
 
 
+def bar_rgba(spec: Mapping, n: int) -> np.ndarray:
+    """``(n, 4)`` uint8 colors and alpha of ``n`` values rising along :func:`bar_axis`."""
+    rgb, a = _bar_rgba(spec, n)
+    return np.dstack([rgb[None, :, :], np.floor(a[None, :, None] * 255.0 + 0.5)])[0].astype(np.uint8)
+
+
 def bar_image(
     spec: Mapping, length: int, thickness: int, cell: int = 4, gap: Optional[Tuple[int, int, int]] = None
 ) -> np.ndarray:
     """``(thickness, length, 3)`` uint8 strip, values rising to the right; transparent parts are checkered,
-    or filled with the colour ``gap``."""
+    or filled with the color ``gap``."""
     rgb, a = _bar_rgba(spec, length)
     yy, xx = np.mgrid[0:int(thickness), 0:int(length)]
     if gap is None:

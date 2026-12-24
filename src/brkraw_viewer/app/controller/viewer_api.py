@@ -1,6 +1,8 @@
-"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.2).
+"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.3).
 
-1.2 adds signed colour maps to the layer style (``layers.get_style`` / ``set_style``, ``LayerInfo``).
+1.3 spells the key ``color`` in ``rois.list()`` and ``plots.show``; ``plots.show`` still reads the
+``"colour"`` of 1.2, with a DeprecationWarning.
+1.2 adds signed colormaps to the layer style (``layers.get_style`` / ``set_style``, ``LayerInfo``).
 
 One facade with ``layers``, ``rois``, ``view``, ``timecourse``, ``loading``, ``movie`` and ``events``. Every call is main-thread
 only (RuntimeError elsewhere); bad input raises ValueError and is never clamped silently.
@@ -14,6 +16,7 @@ import re
 import sys
 from pathlib import Path
 import time
+import warnings
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .layers_api import _main_thread
@@ -23,7 +26,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("brkraw_viewer.viewer_api")
 
-API_VERSION = "1.2"
+API_VERSION = "1.3"
+_COLOR_KEY_1_2 = "colour"  # read by plots.show when a dict has no "color"
 EVENT_NAMES = (
     "crosshair_changed",
     "frame_changed",
@@ -94,12 +98,12 @@ class ROIsAPI:
 
     def list(self) -> List[dict]:
         """ROIs in creation order: ``id``, ``shape``, ``geometry`` (list of numbers), ``axis``, ``index``,
-        ``thickness`` (slices), ``n`` (voxels in all its slices) and ``colour``."""
+        ``thickness`` (slices), ``n`` (voxels in all its slices) and ``color``."""
         _main_thread()
         return [
             {"id": r["id"], "shape": r["shape"], "geometry": [float(v) for v in r["geometry"]],
              "axis": r["axis"], "index": r["index"], "thickness": int(r["thickness"]),
-             "n": int(r["n_mask"]), "colour": r["colour"]}
+             "n": int(r["n_mask"]), "color": r["color"]}
             for r in self._ctl.rois()
         ]
 
@@ -133,7 +137,7 @@ class ROIsAPI:
         index: Optional[int] = None,
         thickness: Optional[int] = None,
     ) -> None:
-        """Redraw ROI ``roi_id`` in place (id, colour and tab stay); an argument left None keeps its value.
+        """Redraw ROI ``roi_id`` in place (id, color and tab stay); an argument left None keeps its value.
 
         Fires ``roi_changed`` for the redraw and again when the new timecourse is in. ValueError for an unknown ROI, a ROI without a drawing yet, a ROI drawn on
         the underlay, or bad geometry, axis, index or thickness (nothing changes then)."""
@@ -523,7 +527,21 @@ class PlotsAPI:
         return vals
 
     @staticmethod
-    def _markers(markers: Optional[Sequence[dict]]) -> List[tuple]:
+    def _color(d: dict, old_read: Optional[list] = None) -> Any:
+        """The color of a marker or entry dict: "color", where "#rrggbb" text is turned into (r, g, b);
+        without that key the one of API 1.2, noted in ``old_read``."""
+        if "color" not in d:
+            color = d.get(_COLOR_KEY_1_2)
+            if color is not None and old_read is not None:
+                old_read.append(True)
+            return color
+        color = d["color"]
+        if isinstance(color, str) and re.fullmatch("#[0-9a-fA-F]{6}", color):
+            return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+        return color
+
+    @staticmethod
+    def _markers(markers: Optional[Sequence[dict]], old_read: Optional[list] = None) -> List[tuple]:
         """Validate ``markers`` into (start, end|None, "#rrggbb", label|None) tuples."""
         if markers is None:
             return []
@@ -547,21 +565,21 @@ class PlotsAPI:
             label = m.get("label")
             if label is not None and not isinstance(label, str):
                 raise ValueError(f"markers[{k}].label: got {label!r}, expected str or None")
-            colour = m.get("colour")
-            if colour is not None:
+            color = PlotsAPI._color(m, old_read)
+            if color is not None:
                 try:
-                    r, g, b = (int(c) for c in colour)
+                    r, g, b = (int(c) for c in color)
                     if not all(0 <= c <= 255 for c in (r, g, b)):
                         raise ValueError
                 except (TypeError, ValueError):
-                    raise ValueError(f"markers[{k}].colour: got {colour!r}, expected (r, g, b) 0-255 or None") from None
+                    raise ValueError(f"markers[{k}].color: got {color!r}, expected (r, g, b) 0-255 or None") from None
                 hexc = "#%02x%02x%02x" % (r, g, b)
             elif label in by_label:
                 hexc = by_label[label][0]
             else:
                 pr, pg, pb = _LABEL_PALETTE[len(by_label) % len(_LABEL_PALETTE)]
                 hexc = "#%02x%02x%02x" % (int(pr), int(pg), int(pb))
-            if label not in by_label or colour is not None:
+            if label not in by_label or color is not None:
                 by_label.setdefault(label, (hexc,))
             out.append((start, end, hexc, label))
         return out
@@ -577,16 +595,17 @@ class PlotsAPI:
         window: str = "extension",
         markers: Optional[Sequence[dict]] = None,
     ) -> str:
-        """Show one curve per entry (``value``, ``name``, ``colour`` (r, g, b) or None, ``mean``,
+        """Show one curve per entry (``value``, ``name``, ``color`` (r, g, b) or None, ``mean``,
         ``sem`` or None; the band is mean -/+ sem). Re-showing a ``window`` key replaces its data.
         Returns the window key. ValueError on bad input (x, mean and sem must have equal length).
 
         ``markers``: list of dicts ``start`` (x units), ``end`` (None: dashed vertical line at start;
-        > start: light background band), ``label``, ``colour`` (r, g, b) or None (one colour per label,
+        > start: light background band), ``label``, ``color`` (r, g, b) or None (one color per label,
         default palette by label order). Display only: the exported CSV is unchanged."""
         _main_thread()
         xs = self._seq("x", x)
-        marks = self._markers(markers)
+        old_read: list = []
+        marks = self._markers(markers, old_read)
         rows = []
         for k, e in enumerate(entries):
             if not isinstance(e, dict) or "value" not in e or "mean" not in e:
@@ -595,25 +614,28 @@ class PlotsAPI:
             mean = self._seq(f"entries[{k}].mean", e["mean"], len(xs))
             sem = e.get("sem")
             sem = self._seq(f"entries[{k}].sem", sem, len(xs)) if sem is not None else None
-            colour = e.get("colour")
-            if colour is None:
+            color = self._color(e, old_read)
+            if color is None:
                 from .viewer import _LABEL_PALETTE
-                colour = _LABEL_PALETTE[k % len(_LABEL_PALETTE)]
+                color = _LABEL_PALETTE[k % len(_LABEL_PALETTE)]
             try:
-                r, g, b = (int(c) for c in colour)
+                r, g, b = (int(c) for c in color)
                 if not all(0 <= c <= 255 for c in (r, g, b)):
                     raise ValueError
             except (TypeError, ValueError):
-                raise ValueError(f"entries[{k}].colour: got {colour!r}, expected (r, g, b) 0-255 or None") from None
+                raise ValueError(f"entries[{k}].color: got {color!r}, expected (r, g, b) 0-255 or None") from None
             fin = [v for v in mean if math.isfinite(v)]
             mu = sum(fin) / len(fin) if fin else None
             sd = math.sqrt(sum((v - mu) ** 2 for v in fin) / (len(fin) - 1)) if len(fin) > 1 and mu is not None else None
             rows.append({
-                "value": value, "name": str(e.get("name") or ""), "colour": "#%02x%02x%02x" % (r, g, b),
+                "value": value, "name": str(e.get("name") or ""), "color": "#%02x%02x%02x" % (r, g, b),
                 "n_voxels": None, "mean": mean, "sem": sem if sem is not None else [float("nan")] * len(xs),
                 "sd": sd, "stats": {"mean": mu, "sd": sd, "min": min(fin) if fin else None,
                                     "max": max(fin) if fin else None, "tsnr": None},
             })
+        if old_read:
+            warnings.warn(f'plots.show: the key "{_COLOR_KEY_1_2}" is deprecated, use "color"',
+                          DeprecationWarning, stacklevel=2)
         key = str(window)
         win = self._wins.get(key)
         if win is None or not win.exists():

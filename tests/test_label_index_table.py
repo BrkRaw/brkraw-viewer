@@ -100,16 +100,16 @@ def test_select_makes_the_index_active_and_unknown_is_refused(ctrl):
     _bad(e, "index")
 
 
-def test_recolour_changes_the_image_overlay_per_index(ctrl):
+def test_recolor_changes_the_image_overlay_per_index(ctrl):
     lid, data = _two_index_layer(ctrl)
     ctrl.on_viewer_label_color(1, (1, 2, 3))
     ctrl.on_viewer_label_color(2, [9, 8, 7])
-    colours = ctrl._label_colors(ctrl._layers.get(lid), data)
-    assert colours[1] == (1, 2, 3) and colours[2] == (9, 8, 7)
+    colors = ctrl._label_colors(ctrl._layers.get(lid), data)
+    assert colors[1] == (1, 2, 3) and colors[2] == (9, 8, 7)
     assert ctrl.label_table(lid)[1]["rgb"] == (1, 2, 3)
     ctrl.on_viewer_label_select(1)
     assert ctrl.viewer_paint_color() == (1, 2, 3)
-    assert ctrl.on_viewer_paint_color((5, 5, 5))  # the colour button recolours the active index
+    assert ctrl.on_viewer_paint_color((5, 5, 5))  # the color button recolors the active index
     assert ctrl.label_table(lid)[1]["rgb"] == (5, 5, 5) and ctrl.label_table(lid)[2]["rgb"] == (9, 8, 7)
 
 
@@ -171,7 +171,7 @@ def test_remove_with_confirm_clears_voxels_and_is_undoable(ctrl, monkeypatch):
     assert ctrl.active_label_index(lid) == 2
     assert ctrl.on_viewer_paint_undo()
     assert set(np.unique(data)) == {0, 1, 2}
-    assert ctrl.label_table(lid)[1]["name"] == ""  # the name and colour went with the index
+    assert ctrl.label_table(lid)[1]["name"] == ""  # the name and color went with the index
     assert ctrl.label_table(lid)[1]["rgb"] == labeltable.palette_color(1)
 
 
@@ -276,7 +276,7 @@ def test_viewer_api_exposes_the_table(ctrl):
     assert api.label_table(lid)[2] == {"name": "wm", "rgb": (7, 7, 7), "voxels": 1}
 
 
-# ---- S5: colours and names reach the label plot, statistics and CSV ----
+# ---- S5: colors and names reach the label plot, statistics and CSV ----
 
 class _Win:
     def __init__(self):
@@ -295,7 +295,7 @@ class _Win:
         return [e["value"] for e in self.entries or []]
 
 
-def test_label_plot_has_one_entry_per_index_with_its_colour_and_name(ctrl):
+def test_label_plot_has_one_entry_per_index_with_its_color_and_name(ctrl):
     lid, _data = _two_index_layer(ctrl)
     ctrl.set_label_color(lid, 1, (1, 2, 3))
     ctrl.set_label_name(lid, 2, "wm")
@@ -304,8 +304,8 @@ def test_label_plot_has_one_entry_per_index_with_its_colour_and_name(ctrl):
     ctrl._update_label_plot()
     by_value = {e["value"]: e for e in win.entries}
     assert sorted(by_value) == [1, 2]
-    assert by_value[1]["colour"] == "#010203" and by_value[1]["name"] == ""
-    assert by_value[2]["colour"] == "#%02x%02x%02x" % labeltable.palette_color(2) and by_value[2]["name"] == "wm"
+    assert by_value[1]["color"] == "#010203" and by_value[1]["name"] == ""
+    assert by_value[2]["color"] == "#%02x%02x%02x" % labeltable.palette_color(2) and by_value[2]["name"] == "wm"
     ctrl._label_series = {v: {"n_voxels": np.array([1]), "mean": np.array([1.0]), "sd": np.array([0.0]),
                               "sem": np.array([0.0]), "n": np.array([1])} for v in (1, 2)}
     text = ctrl.labels_csv()
@@ -315,9 +315,9 @@ def test_label_plot_has_one_entry_per_index_with_its_colour_and_name(ctrl):
 def test_csv_columns_are_named_by_index_and_name():
     s = {v: {"n_voxels": np.array([2]), "mean": np.array([1.0]), "sd": np.array([0.5]),
              "sem": np.array([0.3]), "n": np.array([2])} for v in (1, 2)}
-    text = labels_csv_text(layer="L", scan=1, reco=1, values=[1, 2], series=s, names={2: "grey matter/left"})
+    text = labels_csv_text(layer="L", scan=1, reco=1, values=[1, 2], series=s, names={2: "gray matter/left"})
     header = [ln for ln in text.splitlines() if ln.startswith("frame")][0]
-    assert header == "frame,mean_1,sd_1,sem_1,n_1,mean_2_grey_matter_left,sd_2_grey_matter_left,sem_2_grey_matter_left,n_2_grey_matter_left"
+    assert header == "frame,mean_1,sd_1,sem_1,n_1,mean_2_gray_matter_left,sd_2_gray_matter_left,sem_2_gray_matter_left,n_2_gray_matter_left"
     plain = labels_csv_text(layer="L", scan=1, reco=1, values=[1], series=s)
     assert "frame,mean_1,sd_1,sem_1,n_1" in plain
 

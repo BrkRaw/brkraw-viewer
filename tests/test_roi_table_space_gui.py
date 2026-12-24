@@ -61,10 +61,10 @@ def test_swatch_column_is_tight_and_starts_at_the_left_edge(gui):
     assert str(tree.cget("style")) == rtb.ROI_TREE_STYLE
 
 
-def test_swatch_click_selects_through_the_colour_handler(gui):
+def test_swatch_click_selects_through_the_color_handler(gui):
     tab, box = _box(gui)
     asked = []
-    box.choose_colour = lambda roi_id: asked.append(roi_id)
+    box.choose_color = lambda roi_id: asked.append(roi_id)
     x, y, w, h = box.tree.bbox("R2", "#0")
     box.tree.event_generate("<Button-1>", x=x + w // 2, y=y + h // 2)
     gui.root.update()
@@ -72,9 +72,8 @@ def test_swatch_click_selects_through_the_colour_handler(gui):
 
 
 def test_space_buttons_follow_the_api(gui):
-    tab, _box_ = _box(gui)
     ctrl = gui.ctrl
-    top = tab.top
+    top = gui.win.orientation
     requests = []
     real = ctrl._request_viewer_volume
 
@@ -93,9 +92,8 @@ def test_space_buttons_follow_the_api(gui):
 
 
 def test_space_button_click_still_works(gui):
-    tab, _box_ = _box(gui)
     ctrl = gui.ctrl
-    top = tab.top
+    top = gui.win.orientation
     top._space_radios["raw"].invoke()
     gui.root.update()
     assert ctrl.state.viewer.space == "raw"

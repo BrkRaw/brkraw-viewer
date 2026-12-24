@@ -13,10 +13,10 @@ def otsu_threshold(values: np.ndarray, bins: int = 256) -> Optional[float]:
     if v.size == 0 or not v.max() > v.min():
         return None
     counts, edges = np.histogram(v, bins=bins)
-    centres = (edges[:-1] + edges[1:]) / 2.0
+    centers = (edges[:-1] + edges[1:]) / 2.0
     w0 = np.cumsum(counts).astype(np.float64)
     w1 = w0[-1] - w0
-    s0 = np.cumsum(counts * centres)
+    s0 = np.cumsum(counts * centers)
     with np.errstate(divide="ignore", invalid="ignore"):
         between = w0 * w1 * (s0 / w0 - (s0[-1] - s0) / w1) ** 2
     between = np.nan_to_num(between[:-1], nan=0.0, posinf=0.0)

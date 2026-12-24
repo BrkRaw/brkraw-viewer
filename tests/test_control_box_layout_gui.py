@@ -84,10 +84,10 @@ def test_crosshair_tooltips(gui):
     panel = _panel(gui)
     by_widget = {t.widget: t.text for t in panel._ch_tips}
     assert by_widget == {
-        panel._ch_swatch: "Crosshair colour",
+        panel._ch_swatch: "Crosshair color",
         panel._ch_style: "Line style",
         panel._ch_width: "Line width in pixels",
-        panel._ch_gap: "Leave the centre of the crosshair open",
+        panel._ch_gap: "Leave the center of the crosshair open",
     }
 
 
@@ -269,7 +269,7 @@ def test_narrow_panel_wraps_gap_and_comes_back(gui):
         _settle(gui, 10)
         gap, sw, chk = panel._ch_gap, panel._ch_swatch, panel._ch_check
         assert gap.winfo_rooty() >= chk.winfo_rooty() + chk.winfo_height() - 2  # a second line
-        assert abs(gap.winfo_rootx() - sw.winfo_rootx()) <= 8  # under the colour button
+        assert abs(gap.winfo_rootx() - sw.winfo_rootx()) <= 8  # under the color button
         limit = _right(panel.control_frame)
         for w in _crosshair_widgets(panel) + [panel.direction_labels_check, panel._zoom_entry,
                                               box.opacity_entry, box.auto_button, box.preset_combo]:

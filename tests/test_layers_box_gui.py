@@ -63,6 +63,16 @@ def _add_label(gui, name="lab"):
     return lid
 
 
+def _shows_auto(box, window) -> bool:
+    """Min and Max hold the automatic range ``window``, in gray."""
+    texts = (box.min_var.get(), box.max_var.get()) == (f"{window[0]:g}", f"{window[1]:g}")
+    return texts and all(str(e.cget("foreground")) == "#767676" for e in (box.min_entry, box.max_entry))
+
+
+def _auto_window(gui, layer_id):
+    return gui.ctrl.viewer_style_info(layer_id)["used"]
+
+
 def _listed(gui):
     return list(gui.layers.tree.get_children())
 
@@ -243,12 +253,12 @@ def test_colormap_and_range_apply_to_an_image_layer(gui):
     assert _state(box.cmap_combo) == "readonly" and _state(box.min_entry) == "normal"
     _select(gui, lab)  # a label layer follows its index table: source text, no combo, no range
     assert not box.cmap_combo.grid_info() and not box.range_frame.grid_info()
-    assert box.source_var.get() == "Label table (Segment tool)"
+    assert box.source_var.get() == "Label table"
     _select(gui, img)
     assert _state(box.cmap_combo) == "readonly"
     assert _state(box.min_entry) == "normal" and _state(box.max_entry) == "normal"
     assert tuple(box.cmap_combo.cget("values")) == ALL_CMAPS
-    assert box.cmap_var.get() == "gray" and box.min_var.get() == box.max_var.get() == ""
+    assert box.cmap_var.get() == "gray" and _shows_auto(box, _auto_window(gui, img))
 
     box.cmap_var.set("hot")
     box.min_var.set("10")
@@ -278,7 +288,7 @@ def test_colormap_and_range_apply_to_an_image_layer(gui):
 
     _select(gui, lab)  # the row shows its own values when it is selected again
     _select(gui, img)
-    assert box.cmap_var.get() == "blue" and box.min_var.get() == box.max_var.get() == ""
+    assert box.cmap_var.get() == "blue" and _shows_auto(box, _auto_window(gui, img))
 
 
 def test_invalid_ranges_change_nothing_and_show_an_error(gui):
@@ -416,7 +426,7 @@ def test_underlay_row_follows_the_underlay_and_hides_it(gui):
     ids = _listed(gui)
     assert ids[-1] == "__underlay__"
     row = [r for r in ctrl.viewer_layer_rows() if r["id"] == "__underlay__"][0]
-    assert row["kind"] == "underlay" and str(row["name"]).startswith("underlay: ")
+    assert row["kind"] == "underlay" and row["name"] == "S2 R1"
     assert not (row["can_up"] or row["can_down"] or row["can_delete"])
     assert _value(gui, "__underlay__") == "42"
     gui.layers.toggle_visible("__underlay__")
@@ -577,7 +587,7 @@ def test_changes_apply_at_once_without_an_apply_button(gui):
     box.cmap_combo.event_generate("<<ComboboxSelected>>")
     gui.root.update()
     assert ctrl._layers.get(img).cmap == "viridis"
-    assert box._preview_name == "viridis"  # the preview strip follows
+    assert box.colormap_card.preview.spec["cmap"] == "viridis"  # the preview strip follows
     gui.win.tabs.get_tab("Viewer")._tab_instance.top.sections["Control"].set_expanded(True)  # entries must be mapped
     gui.root.update()
     box.min_var.set("4")  # Enter applies
@@ -644,7 +654,7 @@ def test_range_presets_and_auto(gui):
     assert ctrl._layers.get(img).window == (float(data.min()), float(data.max()))
     box._on_auto()
     gui.root.update()
-    assert ctrl._layers.get(img).window is None and box.min_var.get() == box.max_var.get() == ""
+    assert ctrl._layers.get(img).window is None and _shows_auto(box, _auto_window(gui, img))
     _select(gui, ctrl._layers.ids()[0])  # the base scan: presets and Auto apply to it too
     box.preset_var.set("Full range")
     box.preset_combo.event_generate("<<ComboboxSelected>>")
@@ -673,7 +683,7 @@ def test_label_layer_shows_its_source_and_loads_a_table(gui, tmp_path, monkeypat
     ctrl._layer_data[lab][:] = 0
     ctrl._layer_data[lab][1:3, 1:3, :] = 1
     _select(gui, lab)
-    assert box.source_var.get() == "Label table (Segment tool)"
+    assert box.source_var.get() == "Label table"
     assert box.cmap_source_label.grid_info() and box.lut_button.grid_info()
     assert not box.cmap_combo.grid_info() and not box.range_frame.grid_info()
     f = tmp_path / "t_dseg.tsv"

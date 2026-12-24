@@ -66,13 +66,13 @@ class OverlaysAPI:
 
     def set_param(self, owner: str, plane: str, array2d, cmap: str = "viridis", alpha: float = 1.0,
                   vmin: Optional[float] = None, vmax: Optional[float] = None, zindex: int = 0) -> None:
-        """Show a parametric 2D array through a colour map; NaN pixels stay transparent."""
+        """Show a parametric 2D array through a colormap; NaN pixels stay transparent."""
         _main_thread()
         arr = self._check(owner, plane, array2d, ())
         if arr.dtype.kind not in "biuf":
             raise ValueError(f"array dtype: got {arr.dtype}, expected a numeric dtype")
         if not isinstance(cmap, str):
-            raise ValueError(f"cmap: got {cmap!r}, expected a colour map name")
+            raise ValueError(f"cmap: got {cmap!r}, expected a colormap name")
         try:
             alpha = float(alpha)
         except (TypeError, ValueError):
@@ -169,11 +169,11 @@ class OverlaysAPI:
                         from ...core.composite import window_to_index
 
                         idx = window_to_index(e.data, e.vmin, e.vmax)
-                        colours = np.asarray(_lut(e.cmap), dtype=np.uint8)
-                        rgb = colours[idx, :3].astype(np.float32)
+                        colors = np.asarray(_lut(e.cmap), dtype=np.uint8)
+                        rgb = colors[idx, :3].astype(np.float32)
                         a = np.where(np.isfinite(e.data), np.float32(e.alpha), np.float32(0.0)).astype(np.float32)
-                        if colours.shape[1] == 4:  # a saved map with transparent parts
-                            a = (a * (colours[idx, 3] / np.float32(255.0))).astype(np.float32)
+                        if colors.shape[1] == 4:  # a saved map with transparent parts
+                            a = (a * (colors[idx, 3] / np.float32(255.0))).astype(np.float32)
                         out[plane].append((rgb, a))
                 except Exception:
                     logger.warning("Overlay of %r on %s dropped", owner, plane, exc_info=True)

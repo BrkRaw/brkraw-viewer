@@ -4,7 +4,8 @@
 What it changes (and nothing else):
 
 - ``pyproject.toml``: ``version``, the ``Development Status`` classifier (if present) and
-  the ``[accel]`` extra pin ``brkraw-viewer-accel==<version>``
+  both engine pins ``brkraw-viewer-accel==<version>`` (``[project].dependencies``,
+  whose environment marker is kept, and the ``[accel]`` extra)
 - ``src/accel/pyproject.toml`` and ``src/accel/Cargo.toml``: the accelerator version
   (Cargo form in ``Cargo.toml``: 0.6.0b4 -> 0.6.0-beta.4)
 - ``src/accel/src/lib.rs``: the engine's ``__version__`` line
@@ -120,10 +121,15 @@ def update_pyproject(text: str, version: str) -> str:
 
 
 def update_accel_pin(text: str, version: str) -> str:
-    return _sub_once(
-        _verify.ACCEL_PIN_RE.pattern, f'"brkraw-viewer-accel=={version}"', text,
-        f"the brkraw-viewer-accel== pin in {PYPROJECT_REL}",
-    )
+    """Write ``version`` into both engine pins; refuse when one of them is missing."""
+    pins = _verify.find_accel_pins(text)
+    for what, span in pins:
+        if span is None:
+            raise ReleasePrepError(f"Could not find {what}.")
+    # From the end of the file, so that the earlier span stays valid.
+    for _what, (start, end) in sorted(pins, key=lambda pin: pin[1], reverse=True):
+        text = text[:start] + version + text[end:]
+    return text
 
 
 def update_accel_pyproject(text: str, version: str) -> str:

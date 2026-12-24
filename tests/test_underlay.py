@@ -150,7 +150,7 @@ def test_timecourse_and_roi_statistics_are_unchanged_by_the_underlay(uenv):
 def test_roi_drawn_on_the_underlay_covers_the_functional_voxels_inside_it(uenv):
     _show(uenv)
     assert uenv._ul_cursor[2] == 5 and uenv.state.viewer.z_index == 2
-    # render pixels 0..3 x 0..1 span -0.5..1.5 mm x -0.5..0.5 mm: scan voxels (0,0) and (1,0) have their centres inside
+    # render pixels 0..3 x 0..1 span -0.5..1.5 mm x -0.5..0.5 mm: scan voxels (0,0) and (1,0) have their centers inside
     uenv.on_viewer_roi_set("rect", (0, 3, 0, 1), 2)
     roi = uenv._roi
     assert roi is not None and roi["axis"] == 2 and roi["index"] == 2 and roi["n"] == 2

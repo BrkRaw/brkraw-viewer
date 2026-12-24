@@ -269,7 +269,7 @@ def test_toggle_changes_only_the_selected_roi_both_ways(env):  # noqa: F811
     r1, r2 = env._rois["R1"], env._rois["R2"]
     assert r1["thickness"] == 3 and r1["n"] == 18 and r2["thickness"] == 1 and r2["n"] == 4
     assert env.roi_timecourse()["n_mask"] == 18 and [r["thickness"] for r in env.rois()] == [3, 1]
-    assert (r1["id"], r1["colour"]) == ("R1", env.rois()[0]["colour"]) and r1["mask"].sum() == 6
+    assert (r1["id"], r1["color"]) == ("R1", env.rois()[0]["color"]) and r1["mask"].sum() == 6
     env.on_viewer_roi_thickness(False)
     assert r1["thickness"] == 1 and r1["n"] == 6 and env.roi_timecourse()["n_mask"] == 6
     assert r2["thickness"] == 1 and env.roi_timecourse()["values"] == pytest.approx(
@@ -347,7 +347,7 @@ def test_gui_checkbox_off_by_default_in_the_row_and_the_drag_follows_it(gui):  #
     ctrl, box = gui.ctrl, gui.box
     assert box.three_check.cget("text") == "\u00b11 slice" and box.three_var.get() is False
     assert int(box.three_check.grid_info()["row"]) == 0  # in the ROI / + Add ROI row
-    assert str(box.all_tool_buttons["square"].tooltip.text) == "ROI"
+    assert str(box.all_tool_buttons["square"].tooltip.text) == "ROI (press again or Esc to leave)"
     gui.roi("square")
     gui.stroke((5, 4), (12, 14))
     assert gui.pump(lambda: ctrl.roi_timecourse() is not None)
@@ -360,7 +360,7 @@ def test_gui_checkbox_off_by_default_in_the_row_and_the_drag_follows_it(gui):  #
     ctrl.on_viewer_axis_change("z", roi["index"])
 
 
-def test_gui_click_makes_the_selected_roi_three_slices_outline_on_neighbours_not_beyond(gui):  # noqa: F811
+def test_gui_click_makes_the_selected_roi_three_slices_outline_on_neighbors_not_beyond(gui):  # noqa: F811
     ctrl, box = gui.ctrl, gui.box
     gui.roi("square")
     gui.stroke((5, 4), (12, 14))
