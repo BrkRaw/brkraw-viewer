@@ -4,6 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from brkraw import api as brkapi
 from brkraw_viewer.ui.components.collapsible import CollapsibleSection
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, compact, label_minsize, two_columns
 
@@ -54,7 +55,7 @@ class OrientationSection(ttk.Frame):
         self.space_lock_tip = ""
 
         ttk.Label(self.frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
-        self._subject_type_var = tk.StringVar(master=self, value="Biped")
+        self._subject_type_var = tk.StringVar(master=self, value=brkapi.DEFAULT_SUBJECT_TYPE)
         self._subject_type_combo = ttk.Combobox(
             self.frame,
             textvariable=self._subject_type_var,

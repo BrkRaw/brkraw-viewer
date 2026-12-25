@@ -6564,7 +6564,7 @@ class ViewerController(
         if visu_pars is None:
             return
         subj_type, subj_pose = brkapi.affine_resolver.get_subject_type_and_position(visu_pars)
-        subj_type = subj_type or "Biped"
+        subj_type = subj_type or brkapi.DEFAULT_SUBJECT_TYPE
         if subj_pose and "_" in subj_pose:
             primary, secondary = subj_pose.split("_", 1)
         else:

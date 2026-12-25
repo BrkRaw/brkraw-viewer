@@ -1,3 +1,74 @@
+# Release v0.6.0
+
+Date: 2026-12-24
+
+This is the final release of 0.6.0.
+
+Requires brkraw >=0.6.2,<0.7
+
+Changes since 0.5.0
+
+Summary
+
+- New layouts: 2x2, a single view and a Mosaic of slices, beside the three views in a row.
+- A new 3D view with an axis guide and a cut-away, drawn by a faster engine that comes with the viewer.
+- Easier ROI and painting work, with a Timecourse panel under the views.
+- Color maps for positive and negative values, a color map editor, and a color bar that you can save.
+- A large scan opens at once as a preview, and the viewer comes back as you left it.
+
+What you see
+
+Window and layout
+- Layouts: 1x3 (the default), 2x2, single view and Mosaic. In Mosaic you set the orientation, slices, columns and order.
+- The control boxes are in a side panel on the right. Orientation is at the top of the left panel. Panels and boxes fold.
+- The next start looks like the last session, and the Presets menu saves named settings. No dataset is reopened.
+
+Images and colors
+- The values shown are now scaled values, not the stored numbers.
+- A layer can have a positive and a negative color map. The Colormap panel has a color map editor, with random colors for labels.
+- A color bar stands right of the views; you can save it as a PNG picture. The background can be black or white.
+- You can switch on direction labels at the edges of the views.
+
+Labels and ROIs
+- One square ROI tool, which can also cover the slice before and after. ROI and paint tools also work on Mosaic tiles.
+- Fast paint strokes no longer leave gaps, and painting can be limited to a value range. Press Esc to leave a tool.
+
+Timecourse
+- A panel under the views shows the crosshair voxel, each ROI and each label, with statistics and CSV export.
+
+3D
+- MIP, composite, mask and atlas surfaces and a glass brain. Turn, move and zoom the view, and save a PNG picture.
+- Press an end of the axis guide to look from that side. Cut away along X, Y and Z, or hide what lies outside a rough brain mask.
+
+Movies
+- Play or save a movie along the frames or along X, Y or Z, as APNG or GIF. Stop goes back to where you began.
+
+Loading
+- A scan with many frames first shows its first frame. Full load reads all of it, with a progress bar and Cancel.
+- Scans with five or more dimensions can be viewed, and frame groups can be flattened.
+- "ParaVision session..." in the Load menu opens a dataset that is open in ParaVision.
+- The converter hook is not applied until you press Apply. A setting can turn it on by default.
+
+Installation
+- The faster 3D engine comes with the viewer on common computers; no extra option is needed.
+- The plugin manager lets you choose pip or uv and says which one it uses.
+
+Extensions
+- Extensions open from the Extensions menu, each in its own window; the Extensions tab is gone.
+- For extension writers: viewer API 1.3 offers much more to read and control, and spells the key "color".
+
+Changes since 0.6.0rc1
+
+- A scan without a recorded subject type is now shown as Quadruped (was Biped), as brkraw 0.6.2 reads it.
+- This applies in the view and in the Convert tab. For a human scan, choose Biped by hand.
+- It needs brkraw 0.6.2.
+
+Known limits
+
+- The Apple Silicon installer was built and its files were checked, but it was not installed and started automatically. Reports are welcome at https://github.com/brkraw/brkraw-viewer/issues.
+- The ParaVision session entry was tested with a stand-in for ParaVision, not on a console. Reports are welcome at the same address.
+- For rodent scans of ParaVision 5.1, the Type is now right by default. The Pose may still need to be set by hand.
+
 # Release v0.6.0rc1
 
 Date: 2026-12-24

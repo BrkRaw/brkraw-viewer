@@ -5,6 +5,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Optional, Any
 
+from brkraw import api as brkapi
+
 
 class ConvertTab:
     TITLE = "Convert"
@@ -59,7 +61,7 @@ class ConvertTab:
         self._convert_sidecar_format_var.trace_add("write", lambda *_: self._on_sidecar_change())
         self._use_viewer_orientation_var = tk.BooleanVar(master=parent, value=True)
         self._space_var = tk.StringVar(master=parent, value="scanner")
-        self._subject_type_var = tk.StringVar(master=parent, value="Biped")
+        self._subject_type_var = tk.StringVar(master=parent, value=brkapi.DEFAULT_SUBJECT_TYPE)
         self._pose_primary_var = tk.StringVar(master=parent, value="Head")
         self._pose_secondary_var = tk.StringVar(master=parent, value="Supine")
         self._flip_x_var = tk.BooleanVar(master=parent, value=False)

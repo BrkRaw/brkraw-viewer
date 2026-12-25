@@ -4,17 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brkraw-viewer"
-version = "0.6.0rc1"
+version = "0.6.0"
 description = "BrkRaw scan viewer plugin for brkraw CLI."
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-  "brkraw>=0.6.2b1,<0.7",
+  "brkraw>=0.6.2,<0.7",
   "nibabel>=5.0",
   "pillow>=10.0",
   "ruamel.yaml>=0.17.0",
   # The Rust 3D engine, exactly where publish.yml builds a wheel; elsewhere the viewer draws with numpy.
-  "brkraw-viewer-accel==0.6.0rc1; implementation_name == 'cpython' and python_version >= '3.10' and ((sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
+  "brkraw-viewer-accel==0.6.0; implementation_name == 'cpython' and python_version >= '3.10' and ((sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
 ]
 authors = [{name = "BrkRaw"}]
 license = {text = "MIT"}
@@ -26,7 +26,7 @@ classifiers = [
 
 [project.optional-dependencies]
 accel = [
-  "brkraw-viewer-accel==0.6.0rc1",
+  "brkraw-viewer-accel==0.6.0",
 ]
 docs = [
   "mkdocs-material>=9.5.0",
