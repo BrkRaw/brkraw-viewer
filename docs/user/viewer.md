@@ -379,8 +379,9 @@ are at hand on every tab. It is folded at first; its title shows the space in us
   to the values taken from the scan.
 - **Flip**: per-axis visual flip for quick inspection.
 
-Rodent scans of old ParaVision versions (5.1) record no subject type, and the recorded position can be wrong, so choose
-Type and Pose by hand there (a wrong pose also swaps left and right).
+Rodent scans of old ParaVision versions (5.1) record no subject type; the viewer takes such a scan as **Quadruped**,
+as brkraw does. For a human scan without a recorded type, choose **Biped** by hand. The recorded position can be wrong
+in these old scans, so also choose the Pose by hand there (a wrong pose also swaps left and right).
 
 The other controls:
 

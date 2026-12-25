@@ -6,7 +6,7 @@ visualization controls such as overlays and colormaps to a viewport.
 Given the current structure, the two most important points are:
 
 1. To read and drive the core Viewer tab (crosshair, ROIs, layers, plane overlays, events), use the supported
-   `app.viewer_api` (version 1.2): see section 6 and [viewer-api.md](viewer-api.md).
+   `app.viewer_api` (version 1.3): see section 6 and [viewer-api.md](viewer-api.md).
 2. To draw a view of your own, create a `ViewportCanvas` inside your extension window.
 
 ## 1) What a hook can do
@@ -203,7 +203,7 @@ my-extension = "my_pkg.viewer_hook:MyViewerHook"
 
 ## 6) The official API: `viewer_api`
 
-`app.viewer_api` (version 1.2) lets an extension read and drive the core Viewer tab without private fields.
+`app.viewer_api` (version 1.3) lets an extension read and drive the core Viewer tab without private fields.
 [viewer-api.md](viewer-api.md) is the full reference; this section shows the plane overlays and the lifecycle.
 The viewer calls no `on_viewer_ready` or `on_viewer_invalidated` method on a hook: subscribe to the
 `viewer_ready` and `viewer_invalidated` events instead.

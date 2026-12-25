@@ -112,15 +112,12 @@ On macOS, use the `.dmg` installer (Apple silicon and Intel; the app is not
 notarized, so macOS asks you to confirm the first open); see
 [Install on macOS](docs/install-macos.md).
 
-The viewer needs Python 3.9 or newer and `brkraw` 0.6.2b1 or newer, below 0.7 (the
+The viewer needs Python 3.9 or newer and `brkraw` 0.6.2 or newer, below 0.7 (the
 `brkraw` 0.6 API; older `brkraw` releases are not supported by this version).
 
-To install a beta (a pre-release) from TestPyPI with pip or uv, let the
-dependencies come from PyPI:
+To install the final release from PyPI with pip:
 
-    pip install --pre brkraw-viewer \
-        --index-url https://test.pypi.org/simple/ \
-        --extra-index-url https://pypi.org/simple/
+    pip install brkraw-viewer
 
 For development and testing, install in editable mode:
 
@@ -221,7 +218,7 @@ archives using `Load` (folder or archive file).
   and timecourses are fast, and frees it when another scan is selected. It keeps the
   loader of every dataset opened earlier until the viewer is closed.
 - Extensions open from the Extensions menu, each in its own window, and use
-  `viewer_api` to work with the Viewer tab; `viewer_api` is version 1.2 and may still change (see
+  `viewer_api` to work with the Viewer tab; `viewer_api` is version 1.3 and may still change (see
   `docs/dev/viewer-api.md`).
 
 ---

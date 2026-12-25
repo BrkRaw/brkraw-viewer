@@ -436,6 +436,6 @@ fn version() -> &'static str {
 fn brkraw_viewer_accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(march, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
-    m.add("__version__", "0.6.0rc1")?;
+    m.add("__version__", "0.6.0")?;
     Ok(())
 }
