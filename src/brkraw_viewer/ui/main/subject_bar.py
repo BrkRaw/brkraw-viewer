@@ -12,7 +12,7 @@ from brkraw_viewer.ui.windows.hook_options import refresh_open_dialog, show_hook
 NO_HOOK_NAME = "none"
 HOOK_GAP_PX = 24
 HOOK_SLOT_CHARS = 24
-_GREY = "#8a8a8a"
+_GRAY = "#8a8a8a"
 
 
 class SubjectBar(ttk.Frame):
@@ -76,7 +76,7 @@ class SubjectBar(ttk.Frame):
         self._hook_slot = ttk.Frame(self.hook_frame)
         self._hook_slot.pack(side="left", padx=(6, 6))
         self._hook_name_label = tk.Label(
-            self._hook_slot, textvariable=self._hook_display_var, fg=_GREY, anchor="w", padx=0
+            self._hook_slot, textvariable=self._hook_display_var, fg=_GRAY, anchor="w", padx=0
         )
         sizer = ttk.Combobox(self._hook_slot, width=HOOK_SLOT_CHARS)
         self._hook_slot_width = max(int(sizer.winfo_reqwidth()), 1)
@@ -88,7 +88,7 @@ class SubjectBar(ttk.Frame):
         self._hook_name_label.bind("<Enter>", self._show_hook_tip, add="+")
         self._hook_name_label.bind("<Leave>", self._hide_hook_tip, add="+")
         self._hook_name_fg = str(self._hook_name_label.cget("fg"))
-        self._hook_name_label.configure(fg=_GREY)
+        self._hook_name_label.configure(fg=_GRAY)
         self._hook_check = icon_check(
             self.hook_frame,
             "play",
@@ -103,11 +103,45 @@ class SubjectBar(ttk.Frame):
         )
         self._hook_options_button.pack(side="left", padx=(4, 0))
 
+        # Extensions menu: right of the Hook controls; each pick opens the extension in its own window.
+        self._extensions: Any = None
+        self.extensions_button = ttk.Menubutton(self, text="Extensions", direction="below")
+        self.extensions_button.pack(side="left", padx=(HOOK_GAP_PX, 0))
+        self.extensions_menu = tk.Menu(self.extensions_button, tearoff=False, postcommand=self.refresh_extensions_menu)
+        self.extensions_button.configure(menu=self.extensions_menu)
+
         ttk.Button(
             self, 
             text="Study Info", 
             command=on_open_study_info
         ).pack(side="right")
+
+    # ---- extensions menu ------------------------------------------------------------------
+
+    def bind_extensions(self, manager: Any) -> None:
+        """Attach the ExtensionWindows manager that the menu lists and opens."""
+        self._extensions = manager
+        self.refresh_extensions_menu()
+
+    def refresh_extensions_menu(self) -> None:
+        menu = self.extensions_menu
+        menu.delete(0, "end")
+        manager = self._extensions
+        names = manager.names() if manager is not None else []
+        disabled = set(manager.disabled_entries()) if manager is not None else set()
+        if not names:
+            menu.add_command(label="No extensions installed", state="disabled")
+        for name in names:
+            label = name + (" (open)" if name in manager.open_names() else "")
+            menu.add_command(
+                label=label,
+                state="disabled" if name in disabled else "normal",
+                command=lambda n=name: manager.open(n),
+            )
+        menu.add_separator()
+        if manager is not None:
+            menu.add_command(label="Install extensions...", command=manager.open_manager)
+            menu.add_command(label="Reload", command=manager.reload)
 
     # ---- hook controls (one state shared with the Convert tab) ----------------------------
 
@@ -202,7 +236,7 @@ class SubjectBar(ttk.Frame):
         self._hook_enabled_var.set(bool(enabled) if has_hook else False)
         state = "normal" if allow_toggle and has_hook else "disabled"
         try:
-            self._hook_name_label.configure(fg=self._hook_name_fg if has_hook else _GREY)
+            self._hook_name_label.configure(fg=self._hook_name_fg if has_hook else _GRAY)
         except Exception:
             pass
         for widget in (self._hook_check,):

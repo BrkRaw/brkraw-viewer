@@ -1,4 +1,4 @@
-"""Shared colour picker: a fixed palette grid plus an RGB editor (sliders, entries, hex, old/new preview)."""
+"""Shared color picker: a fixed palette grid plus an RGB editor (sliders, entries, hex, old/new preview)."""
 from __future__ import annotations
 
 import re
@@ -9,11 +9,11 @@ from typing import Optional, Sequence, Tuple, Union
 from brkraw_viewer.core import labeltable
 
 RGB = Tuple[int, int, int]
-PALETTE_COLUMNS = 6  # 12 palette colours -> 2 rows
+PALETTE_COLUMNS = 6  # 12 palette colors -> 2 rows
 _HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 
-def parse_colour(value: Union[str, Sequence[float], None]) -> Optional[RGB]:
+def parse_color(value: Union[str, Sequence[float], None]) -> Optional[RGB]:
     """``#rrggbb`` text or an (r, g, b) sequence to an int tuple; None when invalid."""
     if value is None:
         return None
@@ -36,14 +36,14 @@ def to_hex(rgb: Sequence[int]) -> str:
     return "#%02x%02x%02x" % tuple(int(c) for c in rgb)
 
 
-class ColourPicker(tk.Toplevel):
+class ColorPicker(tk.Toplevel):
     """Modal-style dialog; ``result`` is an (r, g, b) tuple after OK, None after Cancel or close."""
 
-    def __init__(self, parent: tk.Misc, initial: Union[str, Sequence[float], None] = None, title: str = "Colour") -> None:
+    def __init__(self, parent: tk.Misc, initial: Union[str, Sequence[float], None] = None, title: str = "Color") -> None:
         super().__init__(parent)
         self.title(title)
         self.result: Optional[RGB] = None
-        self._old: RGB = parse_colour(initial) or (255, 0, 0)
+        self._old: RGB = parse_color(initial) or (255, 0, 0)
         self._rgb: RGB = self._old
         self._busy = False
         try:
@@ -148,7 +148,7 @@ class ColourPicker(tk.Toplevel):
         return True
 
     def set_hex(self, text: str) -> bool:
-        rgb = parse_colour(text)
+        rgb = parse_color(text)
         if rgb is None:
             self._apply(self._rgb)
             return False
@@ -164,9 +164,9 @@ class ColourPicker(tk.Toplevel):
         self.destroy()
 
 
-def ask_colour(parent: tk.Misc, initial: Union[str, Sequence[float], None] = None, title: str = "Colour") -> Optional[RGB]:
+def ask_color(parent: tk.Misc, initial: Union[str, Sequence[float], None] = None, title: str = "Color") -> Optional[RGB]:
     """Show the picker modally; the chosen (r, g, b), or None on Cancel."""
-    dlg = ColourPicker(parent, initial, title)
+    dlg = ColorPicker(parent, initial, title)
     try:
         dlg.grab_set()
     except tk.TclError:

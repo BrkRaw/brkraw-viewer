@@ -78,7 +78,7 @@ def test_start_launches_one_daemon_process_and_is_idempotent(manager):
     assert len(_Proc.instances) == 1
     proc = _Proc.instances[0]
     assert proc.started and proc.daemon and proc.target is wm.run_worker
-    assert proc.args == (manager._input_queue, manager._output_queue, manager.log_queue)
+    assert proc.args == (manager._input_queue, manager._output_queue, manager.log_queue, manager._cancel_event, manager._blocking_event)
     assert manager.is_alive()
 
 
@@ -141,3 +141,27 @@ def test_unknown_results_and_missing_callbacks_are_ignored(monkeypatch):
     m._output_queue.put(_Any.make(ConvertResult))
     m.check_results()
     assert m._output_queue.empty()
+
+
+def test_cancel_restarts_the_worker_when_a_hook_call_cannot_be_interrupted(monkeypatch):
+    from brkraw_viewer.app.workers.protocol import FullLoadRequest, FullLoadResult
+
+    _Proc.instances = []
+    monkeypatch.setattr(wm.multiprocessing, "Process", _Proc)
+    got = []
+    m = wm.WorkerManager(on_full_load_result=got.append)
+    m._input_queue = queue.Queue()
+    m._output_queue = queue.Queue()
+    m.submit(FullLoadRequest(job_id="f1", path="/d", scan_id=1, reco_id=1, hook_name="h"))
+    m._input_queue.get_nowait()
+    m._input_queue.put("queued behind the load")
+    # an interruptible load: only the flag is set
+    m.cancel_full_load()
+    assert m._cancel_event.is_set() and len(_Proc.instances) == 1 and not _Proc.instances[0].terminated
+    # the worker is inside a hook that reports no progress: Cancel ends and restarts it
+    m._blocking_event.set()
+    m.cancel_full_load()
+    assert _Proc.instances[0].terminated and len(_Proc.instances) == 2 and _Proc.instances[1].started
+    assert m.is_alive() and not m._blocking_event.is_set() and not m._cancel_event.is_set()
+    assert m._input_queue.get_nowait() == "queued behind the load"  # requests behind the load are kept
+    assert len(got) == 1 and isinstance(got[0], FullLoadResult) and got[0].job_id == "f1" and got[0].cancelled

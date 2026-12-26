@@ -77,15 +77,14 @@ def _which_none(_n):
     return None
 
 
-def test_commands_uv_and_pip():
-    assert p.build_command("install", "a", python="/py", which=_which_uv) == [
-        "/bin/uv", "pip", "install", "--python", "/py", "a"]
-    assert p.build_command("install", "a", python="/py", which=_which_none) == [
-        "/py", "-m", "pip", "install", "a"]
-    assert p.build_command("remove", "a", python="/py", which=_which_uv) == [
-        "/bin/uv", "pip", "uninstall", "--python", "/py", "a"]
-    assert p.build_command("remove", "a", python="/py", which=_which_none) == [
-        "/py", "-m", "pip", "uninstall", "-y", "a"]
+def test_commands_uv_and_pip(monkeypatch):
+    monkeypatch.delenv("BRKRAW_UV", raising=False)
+    uv = {"python": "/py", "which": _which_uv, "installer": "uv"}
+    pip = {"python": "/py", "which": _which_none, "installer": "pip", "has_pip": lambda _p: True}
+    assert p.build_command("install", "a", **uv) == ["/bin/uv", "pip", "install", "--python", "/py", "a"]
+    assert p.build_command("install", "a", **pip) == ["/py", "-m", "pip", "install", "a"]
+    assert p.build_command("remove", "a", **uv) == ["/bin/uv", "pip", "uninstall", "--python", "/py", "a"]
+    assert p.build_command("remove", "a", **pip) == ["/py", "-m", "pip", "uninstall", "-y", "a"]
 
 
 def test_commands_testpypi_prerelease():
@@ -96,7 +95,8 @@ def test_commands_testpypi_prerelease():
     assert p.TESTPYPI_ARGS == (
         "--index-url", "https://pypi.org/simple/", "--extra-index-url", "https://test.pypi.org/simple/")
     assert c[-1] == "a"
-    c = p.build_command("install", "a", index="testpypi", prerelease=True, python="/py", which=_which_none)
+    c = p.build_command("install", "a", index="testpypi", prerelease=True, python="/py", installer="pip",
+                        has_pip=lambda _p: True)
     assert "--pre" in c and "--prerelease" not in c
     with pytest.raises(ValueError):
         p.build_command("bogus", "a")
@@ -245,3 +245,115 @@ def test_local_file_catalog_url(tmp_path):
     for url in (str(f), f.as_uri()):
         entries, src = p.load_catalog(url)
         assert src == url and [e.name for e in entries] == ["x", "y"]
+
+
+def _env(tmp_path, cfg):
+    prefix = tmp_path / "env"
+    prefix.mkdir()
+    if cfg is not None:
+        (prefix / "pyvenv.cfg").write_text(cfg)
+    return str(prefix)
+
+
+@pytest.mark.parametrize("cfg,pip,want", [
+    ("home = /x\nuv = 0.11.7\n", True, "uv"),
+    ("home = /x\nuv = 0.11.7\n", False, "uv"),
+    ("home = /x\ninclude-system-site-packages = false\n", True, "pip"),
+    ("home = /x\n", False, "uv"),
+    (None, True, "pip"),  # conda or system Python
+])
+def test_auto_installer(tmp_path, monkeypatch, cfg, pip, want):
+    monkeypatch.delenv("BRKRAW_UV", raising=False)
+    kw = {"prefix": _env(tmp_path, cfg), "has_pip": lambda _p: pip, "which": _which_uv}
+    plan = p.plan_installer("auto", "/py", **kw)
+    assert plan.installer == want and plan.problem is None
+    assert plan.summary() == f"Installs with {want} into /py"
+    cmd = p.build_command("install", "a", python="/py", **kw)
+    assert cmd[:2] == (["/bin/uv", "pip"] if want == "uv" else ["/py", "-m"])
+
+
+@pytest.mark.parametrize("cfg", ["uv = 0.11.7\n", "home = /x\n"])
+def test_forced_installer(tmp_path, monkeypatch, cfg):
+    monkeypatch.delenv("BRKRAW_UV", raising=False)
+    kw = {"prefix": _env(tmp_path, cfg), "has_pip": lambda _p: True, "which": _which_uv}
+    for choice in ("pip", "uv"):
+        assert p.plan_installer(choice, "/py", **kw).installer == choice
+    assert p.build_command("install", "a", python="/py", installer="pip", **kw)[:3] == ["/py", "-m", "pip"]
+    assert p.build_command("install", "a", python="/py", installer="uv", **kw)[:2] == ["/bin/uv", "pip"]
+
+
+def test_unusable_installer(tmp_path, monkeypatch):
+    monkeypatch.setattr(p, "find_uv", lambda which=None, **k: None)
+    prefix = _env(tmp_path, "uv = 0.11.7\n")
+    plan = p.plan_installer("auto", "/py", prefix=prefix, has_pip=lambda _p: True)
+    assert plan.installer == "uv" and "no uv was found" in plan.problem
+    assert plan.summary() == "Installs with uv into /py (no uv found)"
+    plan = p.plan_installer("pip", "/py", prefix=prefix, has_pip=lambda _p: False)
+    assert "no pip" in plan.problem
+    with pytest.raises(RuntimeError):
+        p.build_command("install", "a", python="/py", prefix=prefix, has_pip=lambda _p: True)
+
+
+def test_installer_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRKRAW_CONFIG_HOME", str(tmp_path))
+    assert p.configured_installer() == "auto"
+    p.save_installer("pip")
+    assert p.configured_installer() == "pip"
+    (tmp_path / "config.yaml").write_text("viewer:\n  plugins:\n    installer: bogus\n    catalog_url: u\n")
+    assert p.configured_installer() == "auto"
+    p.save_installer("uv")
+    assert p.configured_installer() == "uv" and p.configured_catalog_url() == "u"
+    with pytest.raises(ValueError):
+        p.save_installer("bogus")
+
+
+# Layouts made by tools/windows-installer/install.ps1 and tools/macos-installer/{BrkRaw,install.sh}:
+# a bundled uv, UV_TOOL_DIR=<support>/tools, `uv tool install <brkraw.whl> --with <viewer.whl>`.
+# The tool environment has a pyvenv.cfg with a `uv` key and no pip.
+_TOOL_CFG = "home = x\nimplementation = CPython\nuv = 0.9.5\nversion_info = 3.12.0\ninclude-system-site-packages = false\n"
+
+
+def _touch(path, text=""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return str(path)
+
+
+def _installer_layout(tmp_path, monkeypatch, platform):
+    """Return (interpreter, bundled uv) of an installer layout under tmp_path."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("BRKRAW_UV", raising=False)
+    if platform == "win32":
+        local = home / "AppData" / "Local"
+        monkeypatch.setenv("LOCALAPPDATA", str(local))
+        support = local / "BrkRaw"
+        prefix = support / "tools" / "brkraw"
+        python = _touch(prefix / "Scripts" / "pythonw.exe")
+        uv = _touch(support / "uv.exe")
+    else:
+        support = home / "Library" / "Application Support" / "BrkRaw"
+        prefix = support / "tools" / "brkraw"
+        python = _touch(prefix / "bin" / "python")
+        uv = _touch(home / "Applications" / "BrkRaw.app" / "Contents" / "Resources" / "uv")
+    _touch(prefix / "pyvenv.cfg", _TOOL_CFG)
+    real_isfile = p.os.path.isfile
+    # find_uv joins the Windows location with backslashes.
+    monkeypatch.setattr(p.os.path, "isfile", lambda q: real_isfile(str(q).replace("\\", "/")))
+    monkeypatch.setattr(p.sys, "platform", platform)
+    monkeypatch.setattr(p.sys, "executable", python)
+    monkeypatch.setattr(p.sys, "prefix", str(prefix))
+    return python, uv
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+@pytest.mark.parametrize("from_launcher", [True, False])
+def test_auto_picks_bundled_uv_in_installer_layout(tmp_path, monkeypatch, platform, from_launcher):
+    python, uv = _installer_layout(tmp_path, monkeypatch, platform)
+    if from_launcher:  # launch-viewer.pyw / Contents/MacOS/BrkRaw export BRKRAW_UV
+        monkeypatch.setenv("BRKRAW_UV", uv)
+    plan = p.plan_installer("auto", which=_which_none, has_pip=lambda _py: False)
+    assert plan.installer == "uv" and plan.problem is None and plan.python == python
+    assert plan.uv.replace("\\", "/") == uv
+    cmd = p.build_command("install", "a", which=_which_none, has_pip=lambda _py: False)
+    assert cmd[1:] == ["pip", "install", "--python", python, "a"]

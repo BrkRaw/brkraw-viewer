@@ -93,9 +93,10 @@ def test_controller_answer_carries_sd_and_export_csv(env, tmp_path):  # noqa: F8
     lines = path.read_text().splitlines()
     assert lines[0] == "# ROI: R1" and "# shape: rect" in lines and "# axis: z" in lines
     assert f"# index: {z}" in lines and "# n voxels: 12" in lines
-    assert lines[5] == "# scan: 1" and lines[6] == "# reco: 1"
-    rows = lines[8:]
-    assert lines[7] == "frame,mean,sd,sem,n" and len(rows) == N
+    assert f"# slices: {z}" in lines
+    assert lines[6] == "# scan: 1" and lines[7] == "# reco: 1"
+    rows = lines[9:]
+    assert lines[8] == "frame,mean,sd,sem,n" and len(rows) == N
     assert rows[2].split(",")[0] == "2" and rows[2].split(",")[4] == "12"
     assert float(rows[2].split(",")[1]) == pytest.approx(tc["values"][2], rel=1e-8)
 
@@ -126,7 +127,7 @@ def test_list_entries_carry_n_and_the_mean_of_the_shown_frame(env):  # noqa: F81
     tc = env.roi_timecourse()
     env.state.viewer.frame_index = 3
     env._publish_rois()
-    rid, _colour, shape, n, mean = seen[-1][0]
+    rid, _color, shape, n, mean = seen[-1][0]
     assert (rid, shape, n) == ("R1", "rect", 12)
     assert mean == pytest.approx(tc["values"][3])
     env.state.viewer.frame_index = 0

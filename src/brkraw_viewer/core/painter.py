@@ -4,7 +4,8 @@ The stamp footprint and the Bresenham line are ported from
 ui/components/label_painter.py (_apply_brush, _iter_line_rc).
 """
 
-from typing import List, Optional, Sequence, Tuple
+import itertools
+from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -12,6 +13,8 @@ BRUSH_MODES = ("paint", "erase")
 BRUSH_SHAPES = ("disc", "square")
 
 BBox = Tuple[int, int, int, int]
+
+_STEPS = itertools.count(1)  # orders the undo steps of all editors
 
 
 def _union(a: Optional[BBox], b: Optional[BBox]) -> Optional[BBox]:
@@ -44,6 +47,23 @@ def iter_line_rc(r0: int, c0: int, r1: int, c1: int):
             c += sc
 
 
+def local_range(volume: np.ndarray, index: Sequence[int], radius: int = 1) -> Optional[Tuple[float, float]]:
+    """(smallest, largest) finite value of the box of ``radius`` voxels around ``index``.
+
+    The box is 3 x 3 x 3 for radius 1, cut at the edge of ``volume``. None when ``index`` is outside the
+    volume or the box holds no finite value.
+    """
+    idx = [int(i) for i in index]
+    if any(not 0 <= i < n for i, n in zip(idx, volume.shape)):
+        return None
+    box = volume[tuple(slice(max(0, i - radius), i + radius + 1) for i in idx)]
+    values = np.asarray(box, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return None
+    return float(values.min()), float(values.max())
+
+
 class LabelEditor:
     """Edit an integer 3-D label array in place with a brush and per-stroke undo.
 
@@ -66,13 +86,14 @@ class LabelEditor:
         self.max_undo_bytes = int(max_undo_bytes)
         self.shape = shape
         self.brush_size = 1
-        self.three_d = False  # the brush also spans neighbouring slices (sphere / cube)
+        self.three_d = False  # the brush also spans neighboring slices (sphere / cube)
         self._threshold: Optional[Tuple[float, float]] = None
         self._threshold_source: Optional[np.ndarray] = None
         self._mode = "paint"
         self._label = 1
-        self._undo: List[Tuple[np.ndarray, np.ndarray]] = []
+        self._undo: List[tuple] = []  # (flat indices, old values), or (None, restore) of push_undo
         self._undo_bytes = 0
+        self._stamps: List[int] = []  # one per undo step
         self._active: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None
 
     # -- settings ---------------------------------------------------------
@@ -121,6 +142,8 @@ class LabelEditor:
     def set_threshold(self, low: float, high: float, source: np.ndarray) -> None:
         """Paint only voxels whose ``source`` intensity lies in [low, high] (paint mode only).
 
+        It holds for the brush, :meth:`fill` and :meth:`fill_polygon`.
+
         ``source`` has the shape of the label array (one intensity per label voxel).
         """
         try:
@@ -142,6 +165,24 @@ class LabelEditor:
     @property
     def threshold(self) -> Optional[Tuple[float, float]]:
         return self._threshold
+
+    def _in_range(self, sel: tuple) -> Optional[np.ndarray]:
+        """Which voxels of ``sel`` the threshold lets through; None when it does not apply."""
+        if self._threshold is None or self._mode != "paint" or self._threshold_source is None:
+            return None
+        lo, hi = self._threshold
+        src = self._threshold_source[sel]
+        return (src >= lo) & (src <= hi)  # NaN fails both
+
+    def outside_range(self, axis: int, index: int, row: float, col: float) -> bool:
+        """True when a threshold applies and this voxel of the slice is not in its range."""
+        ra, ca = self._slice_dims(axis)
+        key = [int(index), int(index), int(index)]
+        key[ra], key[ca] = int(round(row)), int(round(col))
+        if any(not 0 <= i < n for i, n in zip(key, self.data.shape)):
+            return False
+        ok = self._in_range(tuple(key))
+        return ok is not None and not bool(ok)
 
     # -- painting ---------------------------------------------------------
     def _value(self) -> int:
@@ -191,10 +232,9 @@ class LabelEditor:
         sel[axis], sel[ra], sel[ca] = slice(i0, i1 + 1), slice(r0, r1 + 1), slice(c0, c1 + 1)
         sel_t = tuple(sel)
         sub = self.data[sel_t]
-        if self._threshold is not None and self._mode == "paint" and self._threshold_source is not None:
-            lo, hi = self._threshold
-            src = self._threshold_source[sel_t]
-            mask = mask & (src >= lo) & (src <= hi)  # NaN fails both
+        ok = self._in_range(sel_t)
+        if ok is not None:
+            mask = mask & ok
         changed = mask & (sub != value)
         nz = np.nonzero(changed)
         if nz[0].size:
@@ -242,8 +282,10 @@ class LabelEditor:
         """2D flood fill (4-connected) of the region around (row, col) in one slice.
 
         The region is every voxel connected to the seed that holds the seed's value; it is set to the
-        active label (0 in erase mode). One undo step. Returns how many voxels changed (0 when the seed
-        is outside the slice or already holds the value).
+        active label (0 in erase mode). With a threshold (paint mode) only the voxels in its range that
+        are connected to the seed inside that region are set; a seed outside the range sets nothing.
+        One undo step. Returns how many voxels changed (0 when the seed is outside the slice or already
+        holds the value).
         """
         value = self._value()
         ra, ca = self._slice_dims(axis)
@@ -260,6 +302,11 @@ class LabelEditor:
         if seed == value:
             return 0
         same = plane == seed
+        ok = self._in_range(tuple(sel))
+        if ok is not None:
+            same = same & ok
+            if not same[r, c]:
+                return 0
         region = np.zeros((h, w), dtype=bool)
         stack = [(r, c)]
         while stack:
@@ -300,8 +347,9 @@ class LabelEditor:
     def fill_polygon(self, axis: int, index: int, points: Sequence[Tuple[float, float]]) -> int:
         """Fill the inside of a closed outline (``points`` as (row, col), at least 3) in one slice.
 
-        Even-odd rule on voxel centres; the outline's own voxels count as inside. The value is the
-        active label (0 in erase mode); the brush size, 3-D option and threshold do not apply.
+        Even-odd rule on voxel centers; the outline's own voxels count as inside. The value is the
+        active label (0 in erase mode); the brush size and 3-D option do not apply. With a threshold
+        (paint mode) only the voxels in its range are set.
         One undo step. Returns how many voxels changed.
         """
         value = self._value()
@@ -337,6 +385,9 @@ class LabelEditor:
         sel[ra] = slice(r0, r1 + 1)
         sel[ca] = slice(c0, c1 + 1)
         sub = self.data[tuple(sel)]
+        ok = self._in_range(tuple(sel))
+        if ok is not None:
+            inside = inside & ok
         rr, cc = np.nonzero(inside & (sub != value))
         if rr.size == 0:
             return 0
@@ -389,10 +440,13 @@ class LabelEditor:
         flat, first = np.unique(flat, return_index=True)  # keep earliest old value per voxel
         old = old[first]
         self._undo.append((flat, old))
+        self._stamps.append(next(_STEPS))
         self._undo_bytes += flat.nbytes + old.nbytes
         while self._undo and self._undo_bytes > self.max_undo_bytes:
             f, o = self._undo.pop(0)
-            self._undo_bytes -= f.nbytes + o.nbytes
+            self._stamps.pop(0)
+            if f is not None:
+                self._undo_bytes -= f.nbytes + o.nbytes
         return True
 
     def cancel_stroke(self) -> bool:
@@ -414,9 +468,27 @@ class LabelEditor:
         if not self._undo:
             return False
         flat, old = self._undo.pop()
+        self._stamps.pop()
+        if flat is None:
+            old()
+            return True
         self._undo_bytes -= flat.nbytes + old.nbytes
         self.data[np.unravel_index(flat, self.data.shape)] = old
         return True
 
+    def push_undo(self, restore: Callable[[], None]) -> None:
+        """One undo step for a change that is not one of voxels: :meth:`undo` calls ``restore``."""
+        if self._active is not None:
+            self.end_stroke()
+        self._undo.append((None, restore))
+        self._stamps.append(next(_STEPS))
+
+    def next_undo_is_voxels(self) -> bool:
+        return self._active is not None or bool(self._undo and self._undo[-1][0] is not None)
+
     def can_undo(self) -> bool:
         return bool(self._undo)
+
+    def last_step(self) -> int:
+        """Order of the step :meth:`undo` takes back, comparable across editors; 0 without one."""
+        return self._stamps[-1] if self._stamps else 0

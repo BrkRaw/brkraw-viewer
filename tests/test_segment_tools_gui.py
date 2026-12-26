@@ -49,10 +49,10 @@ def test_fill_outside_a_ring_takes_the_rest_of_the_slice():
 
 def test_fill_is_four_connected():
     data = np.zeros((5, 5, 1), dtype=np.uint8)
-    data[1, 2, 0] = data[2, 1, 0] = data[2, 3, 0] = data[3, 2, 0] = 1  # a diamond: the centre is diagonal-only
+    data[1, 2, 0] = data[2, 1, 0] = data[2, 3, 0] = data[3, 2, 0] = 1  # a diamond: the center is diagonal-only
     ed = LabelEditor(data)
     ed.label = 2
-    assert ed.fill(2, 0, 2, 2) == 1  # the centre voxel alone: no leak through the diagonal gaps
+    assert ed.fill(2, 0, 2, 2) == 1  # the center voxel alone: no leak through the diagonal gaps
     assert data[2, 2, 0] == 2 and (data == 2).sum() == 1
 
 
@@ -115,7 +115,7 @@ def test_paint_check_is_gone_and_undo_shares_the_tool_row(gui):
 def test_exactly_one_of_six_tools_is_pressed_and_esc_returns_to_crosshair(gui):
     box = gui.box
     _new_layer(gui)
-    order = ["crosshair", "square", "circle", "brush", "eraser", "fill", "circle", "fill"]
+    order = ["crosshair", "square", "brush", "eraser", "fill", "square", "fill"]
     for tool in order:
         box.all_tool_buttons[tool].invoke()
         gui.root.update()

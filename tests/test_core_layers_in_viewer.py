@@ -83,7 +83,7 @@ def test_base_only_sends_no_layers_and_layer0_is_the_display_grid(ctrl):
     np.testing.assert_allclose(ras_display_affine(RAW_AFFINE, raw.shape), a_d, atol=1e-12)
 
 
-def _grey(values, window):
+def _gray(values, window):
     return window_to_index(values, *window)
 
 
@@ -99,7 +99,7 @@ def test_the_scan_itself_as_a_layer_lines_up_pixel_for_pixel(ctrl):
     for plane in ("xy", "xz", "zy"):
         (rgb, a), = layers[plane]
         assert rgb.shape[:2] == views[plane].shape
-        np.testing.assert_array_equal(rgb[..., 0], _grey(views[plane], window))
+        np.testing.assert_array_equal(rgb[..., 0], _gray(views[plane], window))
         assert np.all(a == 1.0)
     ctrl._layers.update(lid, visible=False)
     ctrl._render_viewer_views()
@@ -133,8 +133,8 @@ def test_oblique_linear_field_is_sampled_at_the_display_world_points(ctrl):
     outside = np.any((lidx < -0.5) | (lidx >= np.array(n) - 0.5), axis=-1)
     assert inside.sum() > 10 and outside.sum() > 0
     got = rgb[..., 0][inside].astype(int)
-    want = _grey(expect, window)[inside].astype(int)
-    assert np.max(np.abs(got - want)) <= 1  # float rounding at a grey-level edge
+    want = _gray(expect, window)[inside].astype(int)
+    assert np.max(np.abs(got - want)) <= 1  # float rounding at a gray-level edge
     assert np.all(a[outside] == 0.0)  # outside the layer: transparent (NaN)
 
 

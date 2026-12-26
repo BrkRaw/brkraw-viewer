@@ -176,4 +176,4 @@ def test_status_panel_tr_uses_controller_repetition_time(env, monkeypatch):
     env.dataset.get_scan = lambda sid: env.scan
     monkeypatch.setattr(viewer_mod.brkapi.shape_resolver, "resolve", lambda scan, reco_id: _cycle_info(8, 2000.0))
     env._volume_tr_cache = {}
-    assert env._tr_status() == "2000 ms (scan time / cycles)"
+    assert env._tr_status() == ("2000 ms", "scan time / cycles")

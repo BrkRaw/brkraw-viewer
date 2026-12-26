@@ -42,6 +42,8 @@ class ViewerState:
     subject_type: Optional[str] = None
     subject_pose: Optional[str] = None
     extra_indices: list[int] = field(default_factory=list)
+    # scans with several frame groups: one frame axis over all frames (``viewer.view.flatten_frame_groups``)
+    flatten_frame_groups: bool = False
     hook_locked: bool = False
     # the base scan's style (cmap/window/alpha/interpolation), the same model as the underlay and the layers;
     # style.window is the user (vmin, vmax) of the base image, None = Auto

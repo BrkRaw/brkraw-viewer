@@ -7,6 +7,10 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import Callable, List, Optional
 
 from brkraw_viewer.app.services import plugins as svc
+from brkraw_viewer.ui.components.column_fit import attach_xscroll, cut_text_at, fit_columns, fitted_width
+from brkraw_viewer.ui.components.tooltip import CellTip
+
+_INSTALLER_LABELS = {"auto": "Auto", "pip": "pip", "uv": "uv"}
 
 
 class PluginManagerPanel(ttk.Frame):
@@ -29,7 +33,9 @@ class PluginManagerPanel(ttk.Frame):
         self._polling = False
         self._catalog: List[svc.CatalogEntry] = []
         self._installed: List[svc.InstalledPlugin] = []
+        self._installer = svc.configured_installer()
         self._build()
+        self._show_installer()
         if lazy:
             # Defer the catalog fetch (network) until the panel is first shown.
             self._loaded = False
@@ -53,6 +59,7 @@ class PluginManagerPanel(ttk.Frame):
         for col, title in (("#0", "Name"), ("version", "Version"), ("kinds", "Kinds"), ("eps", "Entry points")):
             self._inst.heading(col, text=title)
         self._inst.grid(row=1, column=0, sticky="nsew", padx=6)
+        attach_xscroll(self._inst)
         ttk.Label(w, text="Available").grid(row=2, column=0, sticky="w", padx=6, pady=(6, 0))
         self._avail = ttk.Treeview(w, columns=("pypi", "kinds", "brkraw", "index", "status", "desc"), height=6)
         for col, title in (
@@ -61,17 +68,35 @@ class PluginManagerPanel(ttk.Frame):
         ):
             self._avail.heading(col, text=title)
         self._avail.grid(row=3, column=0, sticky="nsew", padx=6)
+        attach_xscroll(self._avail)
+        for tree, flex in ((self._inst, "eps"), (self._avail, "desc")):
+            tree.bind("<Configure>", lambda _e, t=tree, f=flex: self._fit(t, f), add=True)
+        # A cut cell (a long description) shows its full text on hover.
+        self._tips = [CellTip(t, lambda x, y, t=t: cut_text_at(t, x, y), wraplength=600)
+                      for t in (self._inst, self._avail)]
+        how = ttk.Frame(w)
+        how.grid(row=4, column=0, sticky="ew", padx=6, pady=(6, 0))
+        ttk.Label(how, text="Installer:").pack(side="left")
+        self._installer_box = ttk.Combobox(
+            how, state="readonly", width=6, values=[_INSTALLER_LABELS[c] for c in svc.INSTALLER_CHOICES])
+        self._installer_box.set(_INSTALLER_LABELS[self._installer])
+        self._installer_box.pack(side="left", padx=4)
+        self._installer_box.bind("<<ComboboxSelected>>", self._installer_chosen)
+        self._installer_line = ttk.Label(how, text="", width=40, anchor="w", justify="left")
+        self._installer_line.pack(side="left", fill="x", expand=True, padx=4)
+        self._installer_line.bind(
+            "<Configure>", lambda e: self._installer_line.configure(wraplength=max(e.width - 4, 100)))
         bar = ttk.Frame(w)
-        bar.grid(row=4, column=0, sticky="ew", padx=6, pady=6)
+        bar.grid(row=5, column=0, sticky="ew", padx=6, pady=6)
         ttk.Button(bar, text="Install", command=self._install).pack(side="left")
         ttk.Button(bar, text="Update", command=self._update).pack(side="left", padx=4)
         ttk.Button(bar, text="Remove", command=self._remove).pack(side="left")
         ttk.Button(bar, text="Install by name...", command=self._install_by_name).pack(side="left", padx=4)
         ttk.Button(bar, text="Refresh", command=self.refresh).pack(side="right")
         self._log = tk.Text(w, height=8, state="disabled")
-        self._log.grid(row=5, column=0, sticky="ew", padx=6, pady=(0, 6))
+        self._log.grid(row=6, column=0, sticky="ew", padx=6, pady=(0, 6))
         self._status = ttk.Label(w, text="")
-        self._status.grid(row=6, column=0, sticky="w", padx=6, pady=(0, 6))
+        self._status.grid(row=7, column=0, sticky="w", padx=6, pady=(0, 6))
 
     def refresh(self) -> None:
         self._catalog, _src = svc.load_catalog(svc.configured_catalog_url(), extra=svc.configured_extra_entries())
@@ -90,6 +115,29 @@ class PluginManagerPanel(ttk.Frame):
                 e.pypi, ", ".join(e.kinds), e.brkraw,
                 e.index + (" (pre)" if e.prerelease else "") + (" (config)" if e.user else ""),
                 svc.entry_status(e, self._installed), e.description))
+        self._fit(self._inst, "eps")
+        self._fit(self._avail, "desc")
+        self._show_installer()
+
+    def _fit(self, tree: ttk.Treeview, flex: str) -> None:
+        # Entry points stay whole; a long description is cut at the window edge.
+        fit_columns(tree, flex, keep_content=flex != "desc")
+
+    def content_width(self) -> int:
+        """Window width that shows both lists without cutting a column."""
+        return max(fitted_width(self._inst, "eps"), fitted_width(self._avail, "desc")) + 12
+
+    def _installer_chosen(self, _event: object = None) -> None:
+        label = self._installer_box.get()
+        self._installer = next((c for c, text in _INSTALLER_LABELS.items() if text == label), "auto")
+        try:
+            svc.save_installer(self._installer)
+        except Exception as exc:  # noqa: BLE001 - the choice still holds for this window
+            self._append(f"Could not save viewer.plugins.installer: {exc}")
+        self._show_installer()
+
+    def _show_installer(self) -> None:
+        self._installer_line.configure(text=svc.plan_installer(self._installer).summary())
 
     def _selected_entry(self) -> Optional[svc.CatalogEntry]:
         sel = self._avail.selection()
@@ -123,12 +171,12 @@ class PluginManagerPanel(ttk.Frame):
             self._run("install", name.strip(), "pypi", False, True)
 
     def _run(self, action: str, spec: str, index: str, pre: bool, ext: bool) -> None:
-        problem = svc.pip_missing_message()
+        problem = svc.pip_missing_message(installer=self._installer)
         if problem:
             messagebox.showerror("Plugins", problem, parent=self.win)
             self._append(problem)
             return
-        cmd = svc.build_command(action, spec, index=index, prerelease=pre)
+        cmd = svc.build_command(action, spec, index=index, prerelease=pre, installer=self._installer)
         loaded = action != "install" and svc.is_extension_loaded(spec)
 
         def confirm(text: str) -> bool:
@@ -210,6 +258,15 @@ class PluginManagerWindow:
         self.win.rowconfigure(0, weight=1)
         self.panel = PluginManagerPanel(self.win, runner=runner, on_changed=on_changed)
         self.panel.grid(row=0, column=0, sticky="nsew")
+        _size_to_content(self.win, self.panel, min_width=820, height=560)
+
+
+def _size_to_content(win: tk.Toplevel, panel: PluginManagerPanel, min_width: int = 640,
+                     height: Optional[int] = None) -> None:
+    """Open wide enough for the columns, within the screen."""
+    win.update_idletasks()
+    width = min(max(panel.content_width(), min_width), win.winfo_screenwidth() - 40)
+    win.geometry(f"{width}x{height or win.winfo_reqheight()}")
 
 
 def open_plugin_manager(
@@ -226,4 +283,5 @@ def open_plugin_manager(
     panel = PluginManagerPanel(win, runner=runner, on_changed=on_changed, kinds=kinds)
     panel.grid(row=0, column=0, sticky="nsew")
     setattr(win, "panel", panel)
+    _size_to_content(win, panel)
     return win

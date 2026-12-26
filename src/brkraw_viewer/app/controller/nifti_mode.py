@@ -197,7 +197,8 @@ class NiftiModeMixin:
         """Show a NIfTI file like an external image (read-only) in the world space of its own affine."""
         src = self._check_nifti_path(path)
         info = niftiinfo.read_info(src)
-        data, affine = niftiinfo.load_volume(src)
+        # a file with several frame axes (more than 4 dimensions) is shown flattened or at the first group of the others
+        data, affine = niftiinfo.load_volume(src, flatten=bool(self.state.viewer.flatten_frame_groups))
         if self._external_name is not None:
             self.close_external()
         self._nifti_current = info
@@ -223,12 +224,12 @@ class NiftiModeMixin:
         self._refresh_space_lock()
 
     def _nifti_status_rows(self, info: niftiinfo.NiftiInfo, zoom: float) -> list:
-        tr = "-" if info.tr is None else f"{info.tr:g} s ({info.tr_source})"
+        tr, tr_source = ("-", "") if info.tr is None else (f"{info.tr:g} s", info.tr_source or "")
         return [
             ("Space", NIFTI_SPACE, False),
             ("Dims", " x ".join(str(int(n)) for n in info.shape), False),
             ("Voxel size", info.voxel_text, False),
-            ("TR", tr, False),
+            ("TR", tr, False, tr_source),
             ("Affine", info.affine_source, False),
             ("Zoom", f"{zoom:.2f}x", False),
             ("Crosshair", "On" if self.state.viewer.show_crosshair else "Off", False),

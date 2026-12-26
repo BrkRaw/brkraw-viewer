@@ -25,7 +25,7 @@ def test_window_rule(bad):
 
 def test_unknown_field_and_layer_style():
     with pytest.raises(ValueError):
-        DisplayStyle().update(colour="red")
+        DisplayStyle().update(color="red")
     lay = Layer(id="a", name="a", kind="image", source="array", space="s", shape=(2, 2, 2),
                 affine=np.eye(4), dtype="float32", cmap="hot", alpha=0.3, window=(0, 1), interpolation="nearest")
     st = DisplayStyle.of(lay)

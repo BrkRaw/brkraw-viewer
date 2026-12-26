@@ -20,7 +20,7 @@ def test_table_is_empty_and_buttons_disabled_without_a_label_layer(gui):
     assert str(gui.paint.remove_button.cget("state")) == "disabled"
 
 
-def test_table_add_select_rename_recolour_and_hide(gui):
+def test_table_add_select_rename_recolor_and_hide(gui):
     lid, _data = _new_layer(gui)
     paint = gui.paint
     assert str(paint.add_button.cget("state")) == "normal"

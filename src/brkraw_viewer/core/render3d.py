@@ -7,17 +7,25 @@ a glass shell shows or hides correctly from every angle. Layer modes:
 - ``composite``: image alpha compositing along the ray with an opacity transfer function (``tf``).
 - ``surface``: mask surface (``volume > 0``), shaded with gradient normals; ``glass=True`` draws a
   translucent shell with edge emphasis (entry and exit surfaces both show).
-- ``atlas``: per-label surfaces (integer label volume), label colours, a chosen label subset.
+- ``atlas``: per-label surfaces (integer label volume), label colors, a chosen label subset.
 
 Conventions: volumes are 3D arrays in one common grid (``shape`` identical for all layers); voxel
-centres sit on integer indices; the identity camera looks along +axis 2, image columns follow axis 0 and
+centers sit on integer indices; the identity camera looks along +axis 2, image columns follow axis 0 and
 image rows follow axis 1, so ``image[row, col]`` shows ``volume[col, row, :]`` (a transposed projection).
-``Camera.rot`` maps world offsets from the volume centre (spacing applied) to view coordinates
+That identity camera has axis 1 pointing down the image, i.e. upside down against the viewer's 2D X-Y slice
+view (which draws ``(y, x)`` with y increasing upward). The viewer therefore starts and resets on
+:func:`default_camera` (``rot = diag(1, -1, -1)``: axis 0 to the right, axis 1 up, looking along -axis 2 from
+the +axis 2 side), whose image is the 2D X-Y view with the same up direction and left-right.
+``Camera.rot`` maps world offsets from the volume center (spacing applied) to view coordinates
 ``(right, down, depth)``.
 
-The engine sits behind :class:`Renderer`; :func:`set_renderer` lets a later accelerator replace
-:class:`NumpyRenderer` behind the same :func:`render` call, numpy stays the fallback.
+The engine sits behind :class:`Renderer`; :func:`set_renderer` replaces the engine behind the same
+:func:`render` call. The Rust engine (``brkraw_viewer_accel``) comes with the viewer wherever a wheel of it is
+published and is used when it imports (``BRKRAW_VIEWER_3D=numpy`` forces numpy); numpy is the fallback,
+also on any error.
 """
+import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -27,6 +35,8 @@ from . import colormaps
 
 MODES = ("mip", "composite", "surface", "atlas")
 QUALITIES = ("fast", "full")
+#: Cut-away that removes nothing: ``(lo, hi)`` of each volume axis as fractions of its length.
+FULL_CLIP = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0))
 
 
 @dataclass
@@ -35,7 +45,7 @@ class Layer3D:
 
     ``tf`` is a piecewise-linear opacity transfer function, control points ``(x, opacity)`` with ``x`` the
     value position in ``[vmin, vmax]`` scaled to ``[0, 1]``; outside the span of the points a sample is fully
-    transparent. ``labels`` (atlas) selects the drawn labels (None = all non-zero). ``color`` colours a
+    transparent. ``labels`` (atlas) selects the drawn labels (None = all non-zero). ``color`` colors a
     mask surface (default: the top of ``lut``); ``label_colors`` is an ``(n, 3)`` uint8 table (default: the
     viewer's label palette).
     """
@@ -78,8 +88,8 @@ class Layer3D:
 
 @dataclass
 class Settings3D:
-    """Global 3D settings: ``step`` in voxels (full quality), headlight ``light`` (view space, towards the
-    light), ``ambient`` share, ``background`` colour and the early-ray-termination ``early_stop`` opacity."""
+    """Global 3D settings: ``step`` in voxels (full quality), headlight ``light`` (view space, toward the
+    light), ``ambient`` share, ``background`` color and the early-ray-termination ``early_stop`` opacity."""
 
     step: float = 1.0
     light: Tuple[float, float, float] = (0.3, -0.4, -1.0)
@@ -93,6 +103,10 @@ class Scene:
     layers: List[Layer3D]
     spacing: Tuple[float, float, float] = (1.0, 1.0, 1.0)
     settings: Settings3D = field(default_factory=Settings3D)
+    #: Cut-away: ``(lo, hi)`` per volume axis (fractions, see :data:`FULL_CLIP`); voxels outside are not drawn.
+    clip: Optional[Tuple[Tuple[float, float], ...]] = None
+    #: Boolean volume in the common grid; only voxels inside it are drawn.
+    mask: Any = None
 
     @property
     def shape(self) -> Tuple[int, int, int]:
@@ -103,6 +117,34 @@ class Scene:
             if tuple(lay.volume.shape) != shape:
                 raise ValueError(f"volume: got shape {lay.volume.shape}, expected {shape} (common grid)")
         return shape  # type: ignore[return-value]
+
+
+def clip_slices(shape: Sequence[int], clip: Sequence[Tuple[float, float]]) -> Tuple[slice, ...]:
+    """The voxel index range each axis keeps for the fractions ``clip``."""
+    out = []
+    for n, (lo, hi) in zip(shape, clip):
+        a = int(round(min(max(float(lo), 0.0), 1.0) * n))
+        b = int(round(min(max(float(hi), 0.0), 1.0) * n))
+        out.append(slice(a, max(a, b)))
+    return tuple(out)
+
+
+def keep_voxels(scene: "Scene") -> Optional[np.ndarray]:
+    """The voxels the cut-away (``scene.clip`` and ``scene.mask``) leaves; None when nothing is cut.
+
+    Both engines apply it to the arrays they march, so the accelerator needs no knowledge of the cut.
+    """
+    shape = scene.shape
+    keep = None
+    if scene.clip is not None and tuple(tuple(p) for p in scene.clip) != FULL_CLIP:
+        keep = np.zeros(shape, dtype=bool)
+        keep[clip_slices(shape, scene.clip)] = True
+    if scene.mask is not None:
+        mask = np.asarray(scene.mask, dtype=bool)
+        if mask.shape != shape:
+            raise ValueError(f"mask: got shape {mask.shape}, expected {shape} (common grid)")
+        keep = mask if keep is None else keep & mask
+    return keep
 
 
 def rotation_matrix(axis: str, degrees: float) -> np.ndarray:
@@ -143,6 +185,11 @@ class Camera:
 
     def panned(self, dx: float, dy: float) -> "Camera":
         return Camera(self.rot, self.zoom, (self.pan[0] + dx, self.pan[1] + dy))
+
+
+def default_camera() -> Camera:
+    """The viewer's upright starting camera: same up and left-right as the 2D X-Y slice view."""
+    return Camera(rot=np.diag([1.0, -1.0, -1.0]))
 
 
 def pixels_per_unit(scene: Scene, camera: Camera, size: Tuple[int, int]) -> float:
@@ -201,7 +248,7 @@ def _sample_linear(flat: np.ndarray, shape, pos: np.ndarray) -> np.ndarray:
 class _Prepared:
     """A layer reduced to what the march needs."""
 
-    def __init__(self, lay: Layer3D, shape) -> None:
+    def __init__(self, lay: Layer3D, shape, keep: Optional[np.ndarray] = None) -> None:
         self.lay = lay
         self.mode = lay.mode
         self.shape = shape
@@ -209,6 +256,8 @@ class _Prepared:
         if lay.mode in ("mip", "composite"):
             vol = np.nan_to_num(np.asarray(lay.volume, dtype=np.float32), nan=float(lay.vmin) - 1.0,
                                 posinf=float(lay.vmax), neginf=float(lay.vmin) - 1.0)
+            if keep is not None:
+                vol[~keep] = float(lay.vmin) - 1.0
             self.flat = np.ascontiguousarray(vol).reshape(-1)
             self.vmin = float(lay.vmin)
             span = float(lay.vmax) - self.vmin
@@ -237,12 +286,14 @@ class _Prepared:
                             self.sel[int(v)] = True
                 table = lay.label_colors
                 if table is None:
-                    table = colormaps.label_colour_table(n)
+                    table = colormaps.label_color_table(n)
                 table = np.asarray(table, dtype=np.float32)
                 if len(table) < n:  # extend by cycling
                     table = table[(np.arange(n)) % len(table)]
                 self.colors = table[:n]
                 lab = lab.astype(np.int32)
+            if keep is not None:
+                lab = np.where(keep, lab, 0).astype(np.int32)
             self.flat = np.ascontiguousarray(lab).reshape(-1)
             self.state: Optional[np.ndarray] = None
         self.lut_f = np.asarray(lay.lut, dtype=np.float32)
@@ -252,7 +303,7 @@ class _Prepared:
 
 
 def _normals(flat: np.ndarray, shape, pos: np.ndarray, lab: np.ndarray) -> np.ndarray:
-    """Gradient of the indicator of ``lab`` (Sobel-weighted 3x3x2 neighbourhood) at the nearest voxels; this
+    """Gradient of the indicator of ``lab`` (Sobel-weighted 3x3x2 neighborhood) at the nearest voxels; this
     points into the object. ``(n, 3)`` float32 in voxel units."""
     nx, ny, nz = shape
     idx = [np.clip(np.floor(pos[:, a] + 0.5), 0, shape[a] - 1).astype(np.intp) for a in range(3)]
@@ -271,6 +322,16 @@ def _normals(flat: np.ndarray, shape, pos: np.ndarray, lab: np.ndarray) -> np.nd
                     ind = flat[(cur[0] * ny + cur[1]) * nz + cur[2]] == lab
                     grad[:, ax] += sgn * w * ind
     return grad
+
+
+def _quantize(acc_c: np.ndarray, acc_a: np.ndarray, st: Settings3D, width: int, height: int) -> np.ndarray:
+    """Composite the accumulators over the background into the ``(height, width, 4)`` uint8 image."""
+    bg = np.asarray(st.background, dtype=np.float32)
+    out = np.empty((width * height, 4), dtype=np.uint8)
+    rgb = acc_c + (1.0 - acc_a)[:, None] * bg[None, :]
+    out[:, :3] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+    out[:, 3] = np.clip(np.rint(acc_a * 255.0), 0, 255).astype(np.uint8)
+    return out.reshape(height, width, 4)
 
 
 class NumpyRenderer(Renderer):
@@ -295,16 +356,18 @@ class NumpyRenderer(Renderer):
             rw, rh = width, height
             step = max(float(st.step), 0.1)
             linear = True
-        rgba = self._march(scene, camera, (rw, rh), step, linear, cancel)
-        if rgba is None:
+        acc = self._march_acc(scene, camera, (rw, rh), step, linear, cancel)
+        if acc is None:
             return None
+        rgba = _quantize(acc[0], acc[1], scene.settings, rw, rh)
         if (rw, rh) != (width, height):
             ys = np.minimum(np.arange(height) * rh // height, rh - 1)
             xs = np.minimum(np.arange(width) * rw // width, rw - 1)
             rgba = rgba[ys][:, xs]
         return rgba
 
-    def _march(self, scene, camera, size, step, linear, cancel):
+    def _march_acc(self, scene, camera, size, step, linear, cancel):
+        """Float accumulators ``(acc_c (n, 3) in 0..255, acc_a (n,) in 0..1)`` of every ray, or None on cancel."""
         shape = scene.shape
         st = scene.settings
         width, height = size
@@ -317,8 +380,8 @@ class NumpyRenderer(Renderer):
         uu, vv = np.meshgrid(cols, rows)  # (h, w)
         u = uu.reshape(-1)
         v = vv.reshape(-1)
-        centre = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
-        origin = centre + (u[:, None] * rot[0][None, :] + v[:, None] * rot[1][None, :]) / spacing
+        center = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
+        origin = center + (u[:, None] * rot[0][None, :] + v[:, None] * rot[1][None, :]) / spacing
         dvox = rot[2] / spacing  # per world unit of depth (rot[2] is unit length)
         # Slab test against the voxel box [-0.5, n - 0.5] on every axis.
         lo = -0.5 * np.ones(3)
@@ -341,7 +404,8 @@ class NumpyRenderer(Renderer):
         npx = width * height
         acc_c = np.zeros((npx, 3), dtype=np.float32)
         acc_a = np.zeros(npx, dtype=np.float32)
-        prepared = [_Prepared(l, shape) for l in scene.layers]
+        keep = keep_voxels(scene)
+        prepared = [_Prepared(l, shape, keep) for l in scene.layers]
         light = np.asarray(st.light, dtype=np.float64)
         light = light / max(np.linalg.norm(light), 1e-9)
         ambient = float(st.ambient)
@@ -449,23 +513,120 @@ class NumpyRenderer(Renderer):
                         else:
                             a = np.full(pix.size, p.opacity, dtype=np.float32)
                         add(pix, rgb, a)
-        bg = np.asarray(st.background, dtype=np.float32)
-        out = np.empty((npx, 4), dtype=np.uint8)
-        rgb = acc_c + (1.0 - acc_a)[:, None] * bg[None, :]
-        out[:, :3] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
-        out[:, 3] = np.clip(np.rint(acc_a * 255.0), 0, 255).astype(np.uint8)
-        return out.reshape(height, width, 4)
+        return acc_c, acc_a
 
 
 _renderer: Renderer = NumpyRenderer()
+
+ENV_ENGINE = "BRKRAW_VIEWER_3D"
+_log = logging.getLogger(__name__)
+_warned = False
+
+
+def _warn_once(message: str) -> None:
+    global _warned
+    if not _warned:
+        _warned = True
+        _log.warning("%s", message)
+
+
+class AccelRenderer(NumpyRenderer):
+    """The Rust ray caster (``brkraw_viewer_accel``): same geometry, sampling and compositing as
+    :class:`NumpyRenderer`, rays in parallel; any runtime error logs once and falls back to numpy."""
+
+    name = "accel"
+
+    def __init__(self, module: Any) -> None:
+        self._mod = module
+        self.failed = False
+
+    def _march_acc(self, scene, camera, size, step, linear, cancel):
+        if self.failed:
+            return NumpyRenderer._march_acc(self, scene, camera, size, step, linear, cancel)
+        if cancel is not None and cancel():
+            return None
+        try:
+            return self._accel_acc(scene, camera, size, step, linear)
+        except Exception as exc:
+            self.failed = True
+            _warn_once(f"3D accelerator failed ({exc!r}); using the numpy renderer")
+            return NumpyRenderer._march_acc(self, scene, camera, size, step, linear, cancel)
+
+    def _accel_acc(self, scene, camera, size, step, linear):
+        shape = scene.shape
+        st = scene.settings
+        width, height = size
+        spacing = np.asarray(scene.spacing, dtype=np.float64)
+        rot = np.asarray(camera.rot, dtype=np.float64)
+        scale = pixels_per_unit(scene, camera, size)
+        m = float(min(width, height))
+        cols = (np.arange(width) + 0.5 - width / 2.0 - camera.pan[0] * m) / scale
+        rows = (np.arange(height) + 0.5 - height / 2.0 - camera.pan[1] * m) / scale
+        center = (np.asarray(shape, dtype=np.float64) - 1.0) / 2.0
+        light = np.asarray(st.light, dtype=np.float64)
+        light = (light / max(np.linalg.norm(light), 1e-9)).astype(np.float32)
+        ref = float(np.min(spacing))
+        empty_f = np.zeros(0, dtype=np.float32)
+        empty_i = np.zeros(0, dtype=np.int32)
+        empty_d = np.zeros(0, dtype=np.float64)
+        empty_c = np.zeros((0, 3), dtype=np.float32)
+        layers = []
+        keep = keep_voxels(scene)
+        for lay in scene.layers:
+            p = _Prepared(lay, shape, keep)
+            if p.mode in ("mip", "composite"):
+                layers.append((0 if p.mode == "mip" else 1, p.opacity, p.flat, empty_i, p.vmin, p.span,
+                               p.tf_x, p.tf_a, np.ascontiguousarray(p.lut_f), np.zeros(0, dtype=bool),
+                               empty_c, False, 0.0))
+            else:
+                layers.append((2, p.opacity, empty_f, np.ascontiguousarray(p.flat, dtype=np.int32), 0.0, 1.0,
+                               empty_d, empty_d, np.ascontiguousarray(p.lut_f),
+                               np.ascontiguousarray(p.sel, dtype=bool),
+                               np.ascontiguousarray(p.colors, dtype=np.float32), bool(lay.glass),
+                               float(lay.glass_alpha)))
+        out = self._mod.march(
+            tuple(int(n) for n in shape), np.ascontiguousarray(cols), np.ascontiguousarray(rows),
+            np.ascontiguousarray(rot.reshape(-1)), np.ascontiguousarray(spacing), np.ascontiguousarray(center),
+            float(step), bool(linear), light, float(st.ambient), float(st.early_stop), ref, step * ref, layers)
+        out = np.asarray(out)
+        if out.shape != (width * height, 4):
+            raise RuntimeError(f"unexpected accelerator output shape {out.shape}")
+        return np.ascontiguousarray(out[:, :3]), np.ascontiguousarray(out[:, 3])
+
+
+def default_renderer() -> Renderer:
+    """The engine the viewer starts with: the Rust accelerator when ``brkraw_viewer_accel`` imports and
+    ``BRKRAW_VIEWER_3D`` is not ``numpy``, else numpy (an unusable binary is logged once)."""
+    if os.environ.get(ENV_ENGINE, "").strip().lower() == "numpy":
+        return NumpyRenderer()
+    try:
+        import brkraw_viewer_accel  # type: ignore[import-not-found]
+
+        if not hasattr(brkraw_viewer_accel, "march"):
+            raise ImportError("brkraw_viewer_accel has no 'march'")
+        return AccelRenderer(brkraw_viewer_accel)
+    except ImportError:
+        return NumpyRenderer()
+    except Exception as exc:  # a broken binary must not break the viewer
+        _warn_once(f"3D accelerator unusable ({exc!r}); using the numpy renderer")
+        return NumpyRenderer()
+
+
+_renderer = default_renderer()
 
 
 def get_renderer() -> Renderer:
     return _renderer
 
 
+def engine() -> str:
+    """Name of the active 3D engine (``"accel"`` or ``"numpy"``; ``"numpy"`` after a runtime fallback)."""
+    r = _renderer
+    return "numpy" if getattr(r, "failed", False) else r.name
+
+
 def set_renderer(renderer: Optional[Renderer]) -> Renderer:
-    """Install an accelerator (or ``None`` to restore numpy); returns the active renderer."""
+    """Install an engine (or ``None`` to restore numpy); returns the active renderer."""
     global _renderer
     _renderer = renderer if renderer is not None else NumpyRenderer()
     return _renderer
@@ -534,7 +695,7 @@ def tf_remove_point(tf: Sequence[Tuple[float, float]], index: int) -> Tuple[Tupl
 
 
 def tf_move_point(tf: Sequence[Tuple[float, float]], index: int, x: float, a: float) -> Tuple[Tuple[float, float], ...]:
-    """Move control point ``index``; it stays between its neighbours so the order never changes."""
+    """Move control point ``index``; it stays between its neighbors so the order never changes."""
     pts = [(float(p[0]), float(p[1])) for p in tf]
     if not 0 <= index < len(pts):
         return tuple(pts)

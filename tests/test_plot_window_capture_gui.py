@@ -1,4 +1,4 @@
-"""The ROI and label plot windows carry the PlotCanvas capture button (same path as the timecourse window).
+"""The ROI tab and the Labels tab plots carry the PlotCanvas capture button (same path as the timecourse window).
 
 Runs only with a display and ``BRKRAW_VIEWER_SMOKE=1`` (use ``xvfb-run``).
 """
@@ -25,7 +25,7 @@ def _spy(gui, monkeypatch, tmp_path, *, ok=True, answer=True):
 def test_roi_window_has_a_capture_button_and_saves_with_the_roi_id(gui, monkeypatch, tmp_path):
     asked, saved = _spy(gui, monkeypatch, tmp_path)
     _drag(gui)
-    gui.box.plot_button.invoke()  # Selection: the active ROI opens its window
+    gui.ctrl.plot_roi()  # the active ROI's tab
     gui.root.update()
     win = gui.ctrl._rois["R1"]["win"]
     assert win.plot._capture_btn is not None
@@ -40,7 +40,7 @@ def test_roi_window_has_a_capture_button_and_saves_with_the_roi_id(gui, monkeypa
 def test_roi_capture_declined_saves_nothing_and_failure_sets_status(gui, monkeypatch, tmp_path):
     asked, saved = _spy(gui, monkeypatch, tmp_path, answer=False)
     _drag(gui)
-    gui.box.plot_button.invoke()  # Selection: the active ROI opens its window
+    gui.ctrl.plot_roi()  # the active ROI's tab
     gui.root.update()
     win = gui.ctrl._rois["R1"]["win"]
     win.plot._capture_btn.invoke()
@@ -52,7 +52,7 @@ def test_roi_capture_declined_saves_nothing_and_failure_sets_status(gui, monkeyp
     assert saved and status and "failed" in status[-1]
 
 
-def test_label_window_capture_overlay_and_stack_names(gui, monkeypatch, tmp_path):
+def test_labels_tab_capture_overlay_and_stack_names(gui, monkeypatch, tmp_path):
     asked, saved = _spy(gui, monkeypatch, tmp_path)
     lid, data, win = _open(gui)
     plots = win.plots()

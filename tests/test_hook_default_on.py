@@ -1,15 +1,17 @@
-"""Hook default (spec C, desk rework): Apply is ON whenever the selected scan has a hook.
+"""Hook default: Apply is OFF when a scan is opened; ``viewer.hook.auto_apply`` turns it on.
 
-Selecting another scan or reco resets to that default, not to off; converting without the hook is
-the user's explicit choice. The Convert tab shows the same state.
+The hook name is found and shown either way, and the Convert tab shows the same state.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from brkraw_viewer.app.controller import viewer as viewer_module
 from brkraw_viewer.app.controller.viewer import ViewerController
+from brkraw_viewer.app.services import viewer_config
 from brkraw_viewer.app.state import AppState
 
 
@@ -28,7 +30,11 @@ class _View:
         pass
 
 
-def _ctrl(monkeypatch, names, resolvable=True):
+def _ctrl(monkeypatch, names, resolvable=True, auto_apply=None):
+    cfg = viewer_config.default_viewer_config()
+    if auto_apply is not None:
+        cfg["hook"]["auto_apply"] = auto_apply
+    monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     c = ViewerController.__new__(ViewerController)
     c.state = AppState()
     c._view = _View()
@@ -47,34 +53,41 @@ def _ctrl(monkeypatch, names, resolvable=True):
     return c
 
 
-def test_scan_with_hook_defaults_to_apply_on_in_viewer_and_convert(monkeypatch):
+def test_auto_apply_is_off_by_default():
+    assert viewer_config.default_viewer_config()["hook"]["auto_apply"] is False
+
+
+def test_scan_with_hook_shows_the_name_with_apply_off(monkeypatch):
     c = _ctrl(monkeypatch, {1: "sordino"})
     c._refresh_hook_state_for_scan(1)
-    assert c._viewer_hook_enabled is True
-    assert c._view.viewer[-1][:2] == ("sordino", True)
-    assert c._view.convert[-1][:2] == ("sordino", True)
-
-
-def test_scan_without_hook_is_off(monkeypatch):
-    c = _ctrl(monkeypatch, {})
-    c._refresh_hook_state_for_scan(2)
     assert c._viewer_hook_enabled is False
-    assert c._view.convert[-1][:2] == ("None", False)
+    assert c._view.viewer[-1][:2] == ("sordino", False)
+    assert c._view.convert[-1][:2] == ("sordino", False)
 
 
-def test_unresolvable_hook_is_not_applied(monkeypatch):
-    c = _ctrl(monkeypatch, {1: "sordino"}, resolvable=False)
-    c._refresh_hook_state_for_scan(1)
-    assert c._viewer_hook_enabled is False
-
-
-def test_changing_scan_or_reco_resets_to_the_default_not_to_off(monkeypatch):
+def test_apply_turned_on_does_not_carry_to_another_scan_or_reco(monkeypatch):
     c = _ctrl(monkeypatch, {1: "sordino", 2: "sordino"})
     c._refresh_hook_state_for_scan(1)
-    c._viewer_hook_enabled = False  # the user turned Apply off
-    c._reset_viewer_hook_state()  # what action_select_reco does
-    assert c._viewer_hook_enabled is True
-    c._viewer_hook_enabled = False
-    c._refresh_hook_state_for_scan(2)  # another scan with a hook
-    assert c._viewer_hook_enabled is True
+    c._viewer_hook_enabled = True  # the user turned Apply on
+    c._reset_viewer_hook_state()  # what action_select_scan and action_select_reco do
+    assert c._viewer_hook_enabled is False
+    c._viewer_hook_enabled = True
+    c._refresh_hook_state_for_scan(2)
+    assert c._viewer_hook_enabled is False
+
+
+def test_auto_apply_turns_apply_on_when_opened(monkeypatch):
+    c = _ctrl(monkeypatch, {1: "sordino"}, auto_apply=True)
+    c._refresh_hook_state_for_scan(1)
     assert c._view.viewer[-1][:2] == ("sordino", True)
+    assert c._view.convert[-1][:2] == ("sordino", True)
+    c._viewer_hook_enabled = False
+    c._reset_viewer_hook_state()
+    assert c._viewer_hook_enabled is True
+
+
+@pytest.mark.parametrize("names, resolvable", [({}, True), ({1: "sordino"}, False)])
+def test_auto_apply_needs_a_usable_hook(monkeypatch, names, resolvable):
+    c = _ctrl(monkeypatch, names, resolvable=resolvable, auto_apply=True)
+    c._refresh_hook_state_for_scan(1)
+    assert c._viewer_hook_enabled is False

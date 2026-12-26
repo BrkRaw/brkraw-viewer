@@ -2,7 +2,7 @@
 
 R2 "Viewport/UI: the ROI tool box on the Viewer tab (Crosshair / Selection / Drawing); in Selection a
    drag draws the square or circle as an overlay, release sets the ROI and returns to Crosshair; Esc or
-   leaving Selection clears a drag. The voxel-click behaviour is unchanged in Crosshair."
+   leaving Selection clears a drag. The voxel-click behavior is unchanged in Crosshair."
    - tool state, drag, release and cancel: RoiDrag tests below (Tk-free, core/roi.py).
    - the drag lands on the right voxels of the shown image: test_drag_selects_the_dragged_image_pixels.
    - the overlay follows the controller (set, clear, drop on slice change): test_controller_publishes_*.
@@ -62,7 +62,7 @@ def test_square_drag_release_gives_set_roi_arguments():
     assert not d.dragging
 
 
-def test_circle_drag_gives_centre_and_radius():
+def test_circle_drag_gives_center_and_radius():
     d = RoiDrag()
     d.set_tool("circle")
     d.press("zy", 2, 2)  # zy image is (y, z): u=row, v=col
@@ -167,11 +167,11 @@ def test_controller_publishes_set_and_clear(env):  # noqa: F811
     env._view = view
     z = env.state.viewer.z_index
     env.on_viewer_roi_set("rect", (1, 3, 1, 2), 2)
-    (oid, shape, geom, axis, colour, visible) = view.outlines[-1][0]
+    (oid, shape, geom, axis, color, visible) = view.outlines[-1][0]
     assert (oid, shape, geom, axis, visible) == ("R1", "rect", (1.0, 3.0, 1.0, 2.0), 2, True)
     entries, active = view.lists[-1]
     assert active == "R1" and len(entries) == 1
-    assert entries[0][:4] == ("R1", colour, "rect", 6) and isinstance(entries[0][4], float)
+    assert entries[0][:4] == ("R1", color, "rect", 6) and isinstance(entries[0][4], float)
     assert env.roi_timecourse()["n_mask"] == 6
     env.on_viewer_roi_clear()
     assert view.outlines[-1] == [] and view.lists[-1] == ([], None) and env.roi_timecourse() is None

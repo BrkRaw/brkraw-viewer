@@ -20,14 +20,14 @@ class RoiPlotWindow:
         parent: tk.Misc,
         *,
         title: str,
-        colour: str,
+        color: str,
         on_close: Callable[[], None],
         on_click: Optional[Callable[[float], None]] = None,
         on_export: Optional[Callable[[], None]] = None,
         on_capture: Optional[Callable[[PlotCanvas], None]] = None,
     ) -> None:
         self._on_export = on_export
-        self.colour = colour
+        self.color = color
         self._on_close = on_close
         self.top = tk.Toplevel(parent)
         from brkraw_viewer.ui.assets import apply_window_icon
@@ -73,7 +73,7 @@ class RoiPlotWindow:
         self.plot.set_message(text)
 
     def set_lines(self, x, ys, meta=None, y_fmt=None, band=None, xlim=None, lost=None) -> None:
-        """Mean line(s); ``band`` = (low, high) series drawn as a translucent band in the line colour."""
+        """Mean line(s); ``band`` = (low, high) series drawn as a translucent band in the line color."""
         self._show_plot()
         self._last = (x, ys, meta, y_fmt, band, xlim, lost)
         if meta is not None and not isinstance(meta, PlotMeta):
@@ -82,8 +82,8 @@ class RoiPlotWindow:
                 x_label=str(getattr(meta, "x_label", "")),
                 y_label=str(getattr(meta, "y_label", "")),
             )
-        styles = [LineStyle(color=self.colour, width=2)]
-        bands = None if band is None else [(band[0], band[1], self.colour)]
+        styles = [LineStyle(color=self.color, width=2)]
+        bands = None if band is None else [(band[0], band[1], self.color)]
         self.plot.set_lines(
             x=x, ys=ys, styles=styles, meta=meta, y_fmt=y_fmt, bands=bands, ylim=self.yrange.ylim, xlim=xlim, lost=lost
         )

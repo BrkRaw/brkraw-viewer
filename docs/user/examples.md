@@ -64,7 +64,7 @@ pip install ./try-roi-hook
 brkraw viewer
 ```
 
-Open a dataset, select a multi-frame scan in the Viewer tab, pick `try-roi` in the Extensions tab and press the buttons.
+Open a dataset, select a multi-frame scan in the Viewer tab, open `try-roi` from the Extensions menu (right of the Hook controls); it opens in its own window, and picking it again raises that window. Press the buttons.
 The ROI is drawn on the axial view and the Timecourse plot shows its mean.
 
 ### Timecourse of a label layer

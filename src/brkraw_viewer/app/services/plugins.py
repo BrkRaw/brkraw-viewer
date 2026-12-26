@@ -1,6 +1,7 @@
 """Plugin manager logic: catalog, installed discovery, install commands. No Tk here."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -23,6 +24,8 @@ ENTRY_POINT_GROUPS = {
     "brkraw.converter_hook": "hook",
 }
 TESTPYPI_ARGS = ("--index-url", "https://pypi.org/simple/", "--extra-index-url", "https://test.pypi.org/simple/")
+
+INSTALLER_CHOICES = ("auto", "pip", "uv")
 
 log = logging.getLogger(__name__)
 
@@ -189,6 +192,38 @@ def configured_extra_entries() -> List[Any]:
         return []
 
 
+def configured_installer() -> str:
+    """``viewer.plugins.installer``: auto (default), pip or uv."""
+    try:
+        from brkraw.core import config as config_core
+
+        data = config_core.load_config(root=None) or {}
+        value = ((data.get("viewer") or {}).get("plugins") or {}).get("installer")
+        value = str(value or "auto").strip().lower()
+        return value if value in INSTALLER_CHOICES else "auto"
+    except Exception:
+        return "auto"
+
+
+def save_installer(choice: str) -> None:
+    """Write ``viewer.plugins.installer``; other settings are kept."""
+    from brkraw.core import config as config_core
+
+    if choice not in INSTALLER_CHOICES:
+        raise ValueError(f"unknown installer: {choice}")
+    data = config_core.load_config(root=None)
+    if data is None:
+        data = config_core.default_config()
+    viewer = data.get("viewer")
+    viewer = dict(viewer) if isinstance(viewer, dict) else {}
+    section = viewer.get("plugins")
+    section = dict(section) if isinstance(section, dict) else {}
+    section["installer"] = choice
+    viewer["plugins"] = section
+    data["viewer"] = viewer
+    config_core.write_config(data, root=None)
+
+
 def _norm(name: str) -> str:
     return name.lower().replace("_", "-").replace(".", "-")
 
@@ -278,6 +313,9 @@ def find_uv(
         exe = ""
     if platform == "darwin":
         cands.append(os.path.join(home, "Library", "Application Support", "BrkRaw", "uv"))
+        # The macOS installer keeps uv inside the app; `brkraw viewer` from a terminal has no BRKRAW_UV.
+        for apps in (os.path.join(home, "Applications"), "/Applications"):
+            cands.append(os.path.join(apps, "BrkRaw.app", "Contents", "Resources", "uv"))
         parts = os.path.abspath(executable).split(os.sep)
         for i, part in enumerate(parts):
             if part.endswith(".app"):
@@ -292,31 +330,111 @@ def find_uv(
     return None
 
 
+def is_uv_environment(prefix: str) -> bool:
+    """True when ``<prefix>/pyvenv.cfg`` has a ``uv`` key (the environment was made by uv)."""
+    try:
+        text = Path(prefix, "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(line.partition("=")[0].strip() == "uv" for line in text.splitlines() if "=" in line)
+
+
+def interpreter_has_pip(python: str) -> bool:
+    if python == sys.executable:
+        try:
+            return importlib.util.find_spec("pip") is not None
+        except Exception:
+            return False
+    try:
+        return subprocess.run([python, "-m", "pip", "--version"], capture_output=True, timeout=60).returncode == 0
+    except Exception:
+        return False
+
+
+@dataclass
+class InstallerPlan:
+    installer: str  # "pip" or "uv"
+    python: str
+    uv: Optional[str] = None
+    problem: Optional[str] = None  # why the installer cannot be used
+
+    def summary(self) -> str:
+        text = f"Installs with {self.installer} into {self.python}"
+        if self.problem:
+            text += " (this Python has no pip)" if self.installer == "pip" else " (no uv found)"
+        return text
+
+
+def plan_installer(
+    choice: str = "auto",
+    python: Optional[str] = None,
+    *,
+    prefix: Optional[str] = None,
+    which: Callable[[str], Optional[str]] = shutil.which,
+    has_pip: Optional[Callable[[str], bool]] = None,
+    uv: Optional[str] = None,
+) -> InstallerPlan:
+    """Which installer serves ``python``.
+
+    auto: uv for an environment made by uv or without pip, else pip. pip and uv force it.
+    """
+    python = python or sys.executable
+    if prefix is None:
+        prefix = sys.prefix if python == sys.executable else os.path.dirname(os.path.dirname(os.path.abspath(python)))
+    has_pip = has_pip or interpreter_has_pip
+    pip_there: Optional[bool] = None
+    if choice not in ("pip", "uv"):
+        if is_uv_environment(prefix):
+            choice = "uv"
+        else:
+            pip_there = bool(has_pip(python))
+            choice = "pip" if pip_there else "uv"
+    if choice == "pip":
+        if pip_there is None:
+            pip_there = bool(has_pip(python))
+        problem = None if pip_there else (
+            f"Cannot install plugins: the interpreter {python} has no pip.\n"
+            "Fix: choose Installer: Auto or uv."
+        )
+        return InstallerPlan("pip", python, None, problem)
+    uv = uv or find_uv(which=which)
+    if uv:
+        return InstallerPlan("uv", python, uv)
+    if pip_there is None:
+        pip_there = bool(has_pip(python))
+    if pip_there:
+        problem = (
+            f"Cannot install plugins: uv is needed for {python} but no uv was found.\n"
+            "Fix: set BRKRAW_UV to the path of uv, or choose Installer: pip."
+        )
+    else:
+        problem = (
+            f"Cannot install plugins: the interpreter {python} has no pip and no uv was found.\n"
+            "Fix: reinstall the viewer with the installer, or run\n"
+            f"  uv pip install --python {python} <package>\n"
+            "(set BRKRAW_UV to the path of uv if it is installed elsewhere)."
+        )
+    return InstallerPlan("uv", python, None, problem)
+
+
 def pip_missing_message(
     python: Optional[str] = None,
     which: Callable[[str], Optional[str]] = shutil.which,
     probe: Optional[Callable[[Sequence[str]], int]] = None,
     uv: Optional[str] = None,
+    *,
+    installer: str = "auto",
+    prefix: Optional[str] = None,
 ) -> Optional[str]:
-    """None when an installer (uv or pip) is usable, else a clear message."""
-    python = python or sys.executable
-    if uv or find_uv(which=which):
-        return None
+    """None when the chosen installer is usable, else a clear message."""
+    check: Optional[Callable[[str], bool]] = None
+    if probe is not None:
+        run = probe
 
-    def _probe(cmd: Sequence[str]) -> int:
-        try:
-            return subprocess.run(list(cmd), capture_output=True, timeout=60).returncode
-        except Exception:
-            return 1
+        def check(py: str) -> bool:
+            return run([py, "-m", "pip", "--version"]) == 0
 
-    if (probe or _probe)([python, "-m", "pip", "--version"]) == 0:
-        return None
-    return (
-        f"Cannot install plugins: the interpreter {python} has no pip and no uv was found.\n"
-        "Fix: reinstall the viewer with the installer, or run\n"
-        f"  uv pip install --python {python} <package>\n"
-        "(set BRKRAW_UV to the path of uv if it is installed elsewhere)."
-    )
+    return plan_installer(installer, python, prefix=prefix, which=which, has_pip=check, uv=uv).problem
 
 
 def build_command(
@@ -327,15 +445,20 @@ def build_command(
     prerelease: bool = False,
     python: Optional[str] = None,
     which: Callable[[str], Optional[str]] = shutil.which,
+    installer: str = "auto",
+    prefix: Optional[str] = None,
+    has_pip: Optional[Callable[[str], bool]] = None,
 ) -> List[str]:
-    """Command for action install | update | remove, using a found uv (full path), else pip."""
+    """Command for action install | update | remove, with the installer of :func:`plan_installer`."""
     if action not in ("install", "update", "remove"):
         raise ValueError(f"unknown action: {action}")
-    python = python or sys.executable
-    uv = find_uv(which=which)
-    use_uv = bool(uv)
-    if uv:
-        base, pre, py = [uv, "pip"], ["--prerelease", "allow"], ["--python", python]
+    plan = plan_installer(installer, python, prefix=prefix, which=which, has_pip=has_pip)
+    if plan.problem:
+        raise RuntimeError(plan.problem)
+    python = plan.python
+    use_uv = plan.installer == "uv"
+    if use_uv:
+        base, pre, py = [str(plan.uv), "pip"], ["--prerelease", "allow"], ["--python", python]
     else:
         base, pre, py = [python, "-m", "pip"], ["--pre"], []
     if action == "remove":

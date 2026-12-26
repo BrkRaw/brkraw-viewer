@@ -112,7 +112,7 @@ def test_apply_overlay_wrong_lut_shape_returns_the_base():
     assert ViewportCanvas._apply_overlay(None, base, spec) is base
 
 
-def test_apply_overlay_explicit_range_normalises_the_data():
+def test_apply_overlay_explicit_range_normalizes_the_data():
     base = np.zeros((1, 3, 3), dtype=np.uint8)
     out = ViewportCanvas._apply_overlay(None, base, _spec(np.array([[0.0, 5.0, 10.0]]), alpha=1.0, vmin=0.0, vmax=10.0))
     assert out[0, 0, 0] == 0 and out[0, 2, 0] == 255 and out[0, 1, 0] in (127, 128)

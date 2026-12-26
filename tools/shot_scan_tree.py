@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Save PNG screenshots of the main window's scan tree built from synthetic scans.
 
-One scan (5) has no data and is a disabled grey row. One scan has two recos (1 Magnitude, 2 Phase). The tool saves the closed state and the state with that
+One scan (5) has no data and is a disabled gray row. One scan has two recos (1 Magnitude, 2 Phase). The tool saves the closed state and the state with that
 scan's reco block open. No data files are needed; run it under a virtual display (xvfb-run).
 
     PYTHONPATH=src xvfb-run -a python tools/shot_scan_tree.py --output-dir OUT

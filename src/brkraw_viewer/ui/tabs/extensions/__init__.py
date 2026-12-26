@@ -1,7 +1,3 @@
-from .window import ExtensionsTab
+from .window import ExtensionWindows
 
-TITLE = ExtensionsTab.TITLE
-
-
-def build(parent, callbacks):
-    return ExtensionsTab(parent, callbacks).frame
+__all__ = ["ExtensionWindows"]

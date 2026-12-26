@@ -4,12 +4,12 @@ Same set-up as tests/test_paint_tool_gui.py (a real ``MainWindow``, a synthetic 
 through the faked worker, mouse input by ``event_generate`` on the view canvases). Runs only with a
 display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.md).
 
-- the box sits in the side panel between Orientation and Control; the axis bar above the views has no
+- the box sits in the side panel between Colormap and the end of the list; the axis bar above the views has no
   ROI or Paint boxes;
 - the modes Crosshair (default), Selection and Drawing; the shape row shows only in Selection;
 - Selection is sticky: each drag adds a ROI (R1, R2, ...), the mode stays until another mode or Esc;
 - Drawing: the left button paints, the right button erases (voxel values asserted);
-- the colour button of the painted label: callback, new colour, Cancel, bad rgb;
+- the color button of the painted label: callback, new color, Cancel, bad rgb;
 - leaving Drawing ends a stroke, leaving Selection drops a drag (the ROIs stay);
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from tkinter import ttk
 
-from brkraw_viewer.ui.components import colour_picker
+from brkraw_viewer.ui.components import color_picker
 
 import numpy as np
 import pytest
@@ -38,11 +38,11 @@ def _frame_by_text(root, text):
     return found[0]
 
 
-def test_box_sits_between_orientation_and_control(gui):
+def test_box_sits_after_colormap(gui):
     gui.root.update()
     tab = gui.win.tabs.get_tab("Viewer")._tab_instance
     sections = tab.top.sections
-    assert list(sections) == ["Orientation", "ROI tool", "Segment tool", "Control"]  # Layers is pinned below
+    assert list(sections) == ["Control", "Colormap", "ROI tool", "Segment tool"]  # Layers is pinned below
     box = tab.top.tool_box
     assert box.master is sections["ROI tool"].body
     assert box.winfo_ismapped()
@@ -56,7 +56,7 @@ def test_axis_bar_has_no_roi_or_paint_boxes(gui):
     for w in _walk(gui.right):
         if isinstance(w, (ttk.Radiobutton, ttk.Button, ttk.Label)):
             texts.add(str(w.cget("text")))
-    assert not texts & {"ROI", "Paint", "Erase", "Off", "Brush", "Undo", "Square", "Circle", "Colour"}
+    assert not texts & {"ROI", "Paint", "Erase", "Off", "Brush", "Undo", "Square", "Circle", "Color"}
     assert {"X", "Y", "Z"} <= texts  # the axis boxes stay
 
 
@@ -64,17 +64,20 @@ def _pressed(box):
     return [t for t, b in box.all_tool_buttons.items() if b.instate(["selected"])]
 
 
-def test_three_tool_buttons_and_the_crosshair_default(gui):
+def test_one_roi_toggle_and_the_crosshair_default(gui):
     box = gui.box
-    assert list(box.all_tool_buttons) == ["crosshair", "square", "circle", "brush", "eraser", "fill", "lasso"]  # one group
-    tips = {t: str(b.tooltip.text) for t, b in box.all_tool_buttons.items()}
+    # the ROI toggle and the paint tools are shown; the crosshair state has a hidden radio (no tool pressed)
+    assert list(box.all_tool_buttons) == ["crosshair", "square", "brush", "eraser", "fill", "lasso"]
+    tips = {t: str(b.tooltip.text) for t, b in box.all_tool_buttons.items() if hasattr(b, "tooltip")}
     assert tips == {
-        "crosshair": "Crosshair", "square": "Square ROI", "circle": "Circle ROI",
-        "brush": "Brush", "eraser": "Eraser", "fill": "Fill",
-        "lasso": "Lasso / polygon (double-click closes)",
+        "square": "ROI (press again or Esc to leave)", "brush": "Brush (press again or Esc to leave)",
+        "eraser": "Eraser (press again or Esc to leave)", "fill": "Fill (press again or Esc to leave)",
+        "lasso": "Lasso / polygon (double-click closes; press again or Esc to leave)",
     }
+    assert not box.all_tool_buttons["crosshair"].winfo_ismapped()
+    assert "circle" not in box.all_tool_buttons and str(box.add_button.cget("text")) == "+ Add ROI"
     assert not hasattr(box, "selection_check") and not hasattr(box, "value_var") and not hasattr(box, "shape_row")
-    assert _pressed(box) == ["crosshair"]  # exactly one pressed, the default
+    assert _pressed(box) == ["crosshair"]  # exactly one state, the default
     assert box.mode == "crosshair" and box.shape == "square"
     assert gui.right._roi_tool_var.get() == "off" and gui.right._roi_drag.tool == "off"
     assert not gui.paint.active
@@ -82,31 +85,28 @@ def test_three_tool_buttons_and_the_crosshair_default(gui):
     row, col = (start[1] + 5) % 28, (start[0] + 7) % 32
     gui.press(row, col)
     gui.release(row, col)
-    assert gui.idx()[:2] == (col, row)  # Crosshair: a click moves the crosshair
+    assert gui.idx()[:2] == (col, row)  # no tool: a click moves the crosshair
 
     box.all_tool_buttons["square"].invoke()
     gui.root.update()
     assert box.mode == "selection" and box.shape == "square" and _pressed(box) == ["square"]
     assert gui.right._roi_drag.tool == "square" and gui.right._roi_tool_var.get() == "square"
-    box.all_tool_buttons["circle"].invoke()
-    gui.root.update()
-    assert box.mode == "selection" and box.shape == "circle" and _pressed(box) == ["circle"]
-    assert gui.right._roi_drag.tool == "circle"
-    box.all_tool_buttons["crosshair"].invoke()
+    box.all_tool_buttons["square"].invoke()  # pressing the toggle again ends the ROI tool
     gui.root.update()
     assert _pressed(box) == ["crosshair"] and gui.right._roi_drag.tool == "off"
 
 
-def test_tool_row_layout_plot_and_delete_at_the_right_end(gui):
+def test_tool_row_layout_delete_at_the_right_end(gui):
     box = gui.box
     gui.root.update()
-    row = box.plot_button.master
-    roi3 = [box.all_tool_buttons[t] for t in ("crosshair", "square", "circle")]
-    assert box.delete_button.master is row and all(b.master is row for b in roi3)
-    xs = [box.all_tool_buttons[t].winfo_x() for t in ("crosshair", "square", "circle")]
-    assert xs == sorted(xs) and len(set(xs)) == 3
-    assert xs[-1] < box.plot_button.winfo_x() < box.delete_button.winfo_x()
-    assert {int(b.grid_info()["row"]) for b in (box.plot_button, box.delete_button, *roi3)} == {0}
+    row = box.delete_button.master
+    assert not hasattr(box, "plot_button")  # no Plot button in the ROI tool box (B2)
+    roi = box.all_tool_buttons["square"]
+    assert box.delete_button.master is row and roi.master is row and box.add_button.master is row
+    xs = [roi.winfo_x(), box.add_button.winfo_x()]
+    assert xs == sorted(xs) and len(set(xs)) == 2
+    assert xs[-1] < box.delete_button.winfo_x()
+    assert {int(b.grid_info()["row"]) for b in (box.delete_button, box.add_button, roi)} == {0}
     assert box.tree.winfo_rooty() > row.winfo_rooty() + row.winfo_height() - 2  # the list sits below the row
 
 
@@ -116,33 +116,30 @@ def test_paint_target_needs_an_editable_label_layer(gui):
     assert gui.ctrl.viewer_paint_state()["enabled"]
 
 
-def test_square_and_circle_drags_add_rois(gui):
-    box = gui.box
-    for tool in ("square", "circle"):
-        box.all_tool_buttons[tool].invoke()
-        gui.stroke((5, 4), (12, 14))
-    assert [r["id"] for r in gui.ctrl.rois()] == ["R1", "R2"]
-    assert box.mode == "selection" and _pressed(box) == ["circle"]
-
-
-def test_selection_is_sticky_and_each_drag_adds_a_roi(gui):
+def test_a_drag_redraws_the_selected_roi_and_add_roi_makes_the_next(gui):
     ctrl, box = gui.ctrl, gui.box
-    before = gui.idx()
-    for shape, kind in (("square", "rect"), ("circle", "ellipse")):
-        gui.roi(shape)  # Selection stays on between the two drags
-        gui.stroke((5, 4), (12, 14))
-        assert ctrl._roi is not None and ctrl._roi["shape"] == kind and ctrl._roi["axis"] == 2
-        assert ctrl._roi["id"] == f"R{len(ctrl.rois())}"
-        ref = RoiDrag()
-        ref.set_tool(shape)
-        ref.press("xy", 5, 4)
-        _axis, _shape, geometry = ref.release("xy", 12, 14)
-        assert ctrl._roi["geometry"] == tuple(geometry)  # same path as the former tools
-        assert box.mode == "selection"  # sticky
-        assert gui.right._roi_drag.tool == shape
-        assert gui.views["xy"]._shape_data is not None  # the ROI stays shown
-    assert gui.idx() == before  # selecting never moved the crosshair
+    gui.roi("square")  # the tool stays on between drags
+    gui.stroke((5, 4), (12, 14))
+    assert [r["id"] for r in ctrl.rois()] == ["R1"]
+    assert ctrl._roi["shape"] == "rect" and ctrl._roi["axis"] == 2
+    ref = RoiDrag()
+    ref.set_tool("square")
+    ref.press("xy", 5, 4)
+    _axis, _shape, geometry = ref.release("xy", 12, 14)
+    assert ctrl._roi["geometry"] == tuple(geometry)  # same path as the former tools
+    assert box.mode == "selection" and gui.right._roi_drag.tool == "square"  # sticky
+    assert gui.views["xy"]._shape_data is not None  # the ROI stays shown
+    gui.stroke((2, 2), (6, 8))  # a second drag redraws R1
+    assert [r["id"] for r in ctrl.rois()] == ["R1"] and ctrl.rois()[0]["geometry"] != tuple(geometry)
+    assert len(gui.views["xy"].roi_outlines()) == 1
+    box.add_button.invoke()  # + Add ROI: the next drag draws R2
+    gui.root.update()
+    assert box.mode == "selection"
+    gui.stroke((3, 3), (9, 9))
+    assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"] and ctrl._roi["id"] == "R2"
+    gui.stroke((4, 4), (8, 12))  # and then drags redraw the selected R2
     assert [r["id"] for r in ctrl.rois()] == ["R1", "R2"]
+    assert gui.idx()[:2] == (12, 8)  # the release of the last drag moved the crosshair
     assert len(gui.views["xy"].roi_outlines()) == 2
     gui.key("<Escape>")  # Esc returns to the crosshair tool; the ROIs stay
     assert box.mode == "crosshair" and _pressed(box) == ["crosshair"] and len(ctrl.rois()) == 2
@@ -163,13 +160,14 @@ def test_drawing_left_drag_paints_and_right_drag_erases(gui):
     gui.btn = 1
     gui.stroke((5, 4), (5, 14))  # rows = y, cols = x of the axial view
     assert data[4:15, 5, z].tolist() == [1] * 11
-    assert gui.idx() == crosshair  # no crosshair move while drawing
+    crosshair = (14, 5, z)  # the release moved the crosshair; the slice stays
+    assert gui.idx() == crosshair
 
     gui.btn = 3
     gui.stroke((5, 8), (5, 10))  # the right button erases
     assert data[4:15, 5, z].tolist() == [1] * 4 + [0] * 3 + [1] * 4
     assert set(np.unique(data)) == {0, 1}
-    assert gui.idx() == crosshair
+    assert gui.idx() == (10, 5, z)
     gui.key("<Control-z>")  # an erase stroke is one undo step, as before
     assert data[4:15, 5, z].tolist() == [1] * 11
     gui.key("<Control-z>")
@@ -194,7 +192,7 @@ def test_a_stroke_of_one_button_ignores_the_other_button(gui):
     assert data[4, 5, z] == 1 and data[5, 5, z] == 1 and data[6, 5, z] == 0 and data[8, 5, z] == 0
 
 
-def test_colour_button_sets_the_label_colour(gui, monkeypatch):
+def test_color_button_sets_the_label_color(gui, monkeypatch):
     ctrl, paint = gui.ctrl, gui.paint
     assert str(paint.color_button.cget("state")) == "disabled"  # no paint target
     assert ctrl.viewer_paint_color() is None
@@ -210,7 +208,7 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
         seen.append(kw)
         return (10, 200, 30)
 
-    monkeypatch.setattr(colour_picker, "ask_colour", fake)
+    monkeypatch.setattr(color_picker, "ask_color", fake)
     paint.color_button.invoke()
     gui.root.update()
     assert len(seen) == 1
@@ -218,7 +216,7 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
     assert ctrl.viewer_paint_color() == (10, 200, 30) and paint.color == (10, 200, 30)
     assert str(paint.color_button.cget("bg")) == "#0ac81e"
 
-    gui.paint.brush_var.set(1)  # the colour survives painting
+    gui.paint.brush_var.set(1)  # the color survives painting
     gui.box.all_tool_buttons["brush"].invoke()
     gui.btn = 1
     gui.press(5, 4)
@@ -228,9 +226,9 @@ def test_colour_button_sets_the_label_colour(gui, monkeypatch):
     assert data[4, 5, z] == 1
     planes = ctrl._layer_planes(ctrl._display_grid(), gui.idx(), ctrl.state.viewer.frame_index)
     rgb = np.asarray(planes["xy"][0][0])
-    assert tuple(int(round(float(c))) for c in rgb[5, 4][:3]) == (10, 200, 30)  # drawn in the chosen colour
+    assert tuple(int(round(float(c))) for c in rgb[5, 4][:3]) == (10, 200, 30)  # drawn in the chosen color
 
-    monkeypatch.setattr(colour_picker, "ask_colour", lambda *a, **kw: None)  # Cancel
+    monkeypatch.setattr(color_picker, "ask_color", lambda *a, **kw: None)  # Cancel
     paint.color_button.invoke()
     gui.root.update()
     assert ctrl.viewer_paint_color() == (10, 200, 30)
@@ -284,7 +282,7 @@ def test_segment_tool_is_its_own_foldable_section(gui):
     assert str(box.segment.tool_buttons["brush"].cget("text")) == "Brush"
     assert str(box.segment.plot_button.cget("text")) == "Plot"
     texts = {str(w.cget("text")) for w in _walk(box) if isinstance(w, ttk.Radiobutton)}
-    assert texts == {"Crosshair", "Square ROI", "Circle ROI"}  # the ROI tool's buttons; brush, eraser, fill sit in the Segment tool
+    assert "ROI" in texts and not texts & {"Brush", "Eraser", "Fill"}  # brush, eraser, fill sit in the Segment tool
 
 
 def test_painting_unpresses_the_tools_and_a_tool_turns_painting_off(gui):
@@ -296,12 +294,13 @@ def test_painting_unpresses_the_tools_and_a_tool_turns_painting_off(gui):
     box.all_tool_buttons["brush"].invoke()  # painting on: exactly the brush shows pressed
     gui.root.update()
     assert box.mode == "drawing" and _pressed(box) == ["brush"] and gui.paint.active
-    for tool, mode in (("circle", "selection"), ("square", "selection"), ("crosshair", "crosshair")):
+    for tool, mode in (("square", "selection"), ("crosshair", "crosshair")):
         for paint_tool in ("brush", "eraser", "fill"):
-            box.all_tool_buttons[paint_tool].invoke()
-            gui.root.update()
+            if paint_tool not in _pressed(box):  # a press on the pressed button leaves the tool
+                box.all_tool_buttons[paint_tool].invoke()
+                gui.root.update()
             assert _pressed(box) == [paint_tool] and box.mode == "drawing" and gui.paint.tool == paint_tool
-        box.all_tool_buttons[tool].invoke()  # any of the three ROI tools turns painting off
+        box.all_tool_buttons[tool].invoke()  # the ROI tool or the crosshair state turns painting off
         gui.root.update()
         assert box.mode == mode and not box.segment.painting and not gui.paint.active
         assert _pressed(box) == [tool]
@@ -323,18 +322,18 @@ def test_roi_list_is_always_shown_with_a_fixed_height(gui):
 
 def test_escape_and_crosshair_button_return_to_navigation(gui):
     box = gui.box
-    box.all_tool_buttons["circle"].invoke()
-    assert box.mode == "selection" and _pressed(box) == ["circle"]
+    box.all_tool_buttons["square"].invoke()
+    assert box.mode == "selection" and _pressed(box) == ["square"]
     gui.right._on_roi_escape()
     gui.root.update()
     assert box.mode == "crosshair" and _pressed(box) == ["crosshair"]
     box.all_tool_buttons["square"].invoke()
-    box.all_tool_buttons["crosshair"].invoke()
+    box.all_tool_buttons["square"].invoke()  # the toggle pressed again
     assert box.mode == "crosshair" and gui.right._roi_drag.tool == "off"
 
 
 def _resolved_field(tree) -> str:
-    """The colour the empty hint must use: Treeview fieldbackground, else its background, else white."""
+    """The color the empty hint must use: Treeview fieldbackground, else its background, else white."""
     style = ttk.Style(tree)
     return str(style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background") or "white")
 
@@ -344,7 +343,7 @@ def test_roi_list_keeps_headings_and_hint_inside_body_when_empty(gui):
     gui.root.update()
     assert "headings" in str(box.tree.cget("show"))
     heads = [str(box.tree.heading(c, "text")) for c in ("#0", "id", "shape", "n", "mean")]
-    assert heads == ["Colour", "ID", "Shape", "Voxels", "Mean"]
+    assert heads == ["", "ID", "Shape", "Voxels", "Mean"]
     assert box.roi_rows() == [] and box.empty_label.winfo_ismapped()
     assert str(box.empty_label.cget("text")) == "No ROIs yet"
     assert box.empty_label.winfo_y() > box.tree.winfo_y() + 10  # under the headings, not over them
@@ -361,7 +360,7 @@ def test_segment_box_keeps_rows_and_table_headings_without_data(gui):
     widget.set_expanded(True)
     gui.root.update()
     assert [str(paint.table.heading(c, "text")) for c in ("#0", "index", "name", "voxels", "visible")] == [
-        "Colour", "Index", "Name", "Voxels", "Show"]
+        "Color", "Index", "Name", "Voxels", "Show"]
     assert paint.table.winfo_ismapped() and paint.empty_label.winfo_ismapped()
     assert str(paint.add_button.cget("state")) == "disabled"
     assert _resolved_field(paint.table) == str(

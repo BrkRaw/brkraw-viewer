@@ -84,7 +84,7 @@ wheels = [
 
 [[package]]
 name = "brkraw-viewer"
-version = "0.6.0a1"
+version = "0.6.0b1"
 source = { editable = "." }
 dependencies = [
     { name = "brkraw" },

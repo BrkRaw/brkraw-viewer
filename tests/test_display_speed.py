@@ -227,7 +227,8 @@ def test_timecourse_request_is_sent_once_per_voxel_and_old_answers_are_dropped(c
 
 def test_default_cache_settings_are_the_ones_the_code_reads():
     cache = viewer_config.default_viewer_config()["cache"]
-    assert set(cache) == {"memory_limit_mb", "hook_memory_percent"}
+    assert set(cache) == {"memory_limit_mb", "hook_memory_percent", "max_gb"}
+    assert cache["max_gb"] == 20  # read by the scan cache (Full load)
     assert cache["memory_limit_mb"] == "auto"  # 16 % of the installed memory, at least 512 MB
 
 

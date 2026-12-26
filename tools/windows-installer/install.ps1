@@ -40,10 +40,12 @@ try {
     $wheels = Join-Path $InstallDir "wheels"
     $viewerWhl = Get-ChildItem $wheels -Filter "brkraw_viewer-*.whl" | Select-Object -First 1
     $brkrawWhl = Get-ChildItem $wheels -Filter "brkraw-*.whl" | Select-Object -First 1
+    $accelWhl = Get-ChildItem $wheels -Filter "brkraw_viewer_accel-*.whl" | Select-Object -First 1
+    if (-not $accelWhl) { throw "bundled brkraw_viewer_accel wheel not found in $wheels" }
     if (-not $viewerWhl) { throw "bundled brkraw_viewer wheel not found in $wheels" }
     if (-not $brkrawWhl) { throw "bundled brkraw wheel not found in $wheels" }
     # Dependencies come from the default index (PyPI) only.
-    $toolArgs = @("tool", "install", $brkrawWhl.FullName, "--with", $viewerWhl.FullName, "--python", "3.12", "--force")
+    $toolArgs = @("tool", "install", $brkrawWhl.FullName, "--with", $viewerWhl.FullName, "--with", $accelWhl.FullName, "--python", "3.12", "--force")
     Run-Step "packages" $toolArgs
 
     $bin = Join-Path $InstallDir "bin"

@@ -66,7 +66,7 @@ def test_external_tabs_disabled_and_restored(env):
     api = env.viewer_api
     spy = env._view = _Spy()
     api.open_external(_arr(), AFFINE, name="x")
-    assert spy.tabs[-1] == (False, True)  # Viewer, Extensions (and Config) stay; the rest off
+    assert spy.tabs[-1] == (False, True)  # Viewer (and Config) stay; the rest off
     api.close_external()
     assert api.external_mode is False
     assert spy.tabs[-1] == (False, False)  # no dataset: the normal state, not the external one
@@ -172,7 +172,7 @@ def test_external_gui_smoke(tk_roots):
     root.update_idletasks()
     nb = win.tabs.notebook
     states = {str(nb.tab(t, "text")): str(nb.tab(t, "state")) for t in nb.tabs()}
-    assert states["Viewer"] == "normal" and states["Extensions"] == "normal"
+    assert states["Viewer"] == "normal" and "Extensions" not in states
     for title in ("Addons", "Params", "Convert"):
         assert states[title] == "disabled"
     api.close_external()

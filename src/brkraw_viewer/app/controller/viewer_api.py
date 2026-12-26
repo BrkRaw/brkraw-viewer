@@ -1,6 +1,10 @@
-"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.0).
+"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.3).
 
-One facade with ``layers``, ``rois``, ``view`` and ``events``. Every call is main-thread
+1.3 spells the key ``color`` in ``rois.list()`` and ``plots.show``; ``plots.show`` still reads the
+``"colour"`` of 1.2, with a DeprecationWarning.
+1.2 adds signed colormaps to the layer style (``layers.get_style`` / ``set_style``, ``LayerInfo``).
+
+One facade with ``layers``, ``rois``, ``view``, ``timecourse``, ``loading``, ``movie`` and ``events``. Every call is main-thread
 only (RuntimeError elsewhere); bad input raises ValueError and is never clamped silently.
 It imports no Tk.
 """
@@ -12,6 +16,7 @@ import re
 import sys
 from pathlib import Path
 import time
+import warnings
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .layers_api import _main_thread
@@ -21,7 +26,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("brkraw_viewer.viewer_api")
 
-API_VERSION = "1.0"
+API_VERSION = "1.3"
+_COLOR_KEY_1_2 = "colour"  # read by plots.show when a dict has no "color"
 EVENT_NAMES = (
     "crosshair_changed",
     "frame_changed",
@@ -37,6 +43,9 @@ EVENT_NAMES = (
     "derived_shown",
     "derived_closed",
     "underlay_changed",
+    "roi_selected",
+    "load_changed",
+    "layout_changed",
 )
 SPACES = ("raw", "scanner", "subject_ras")
 
@@ -89,18 +98,69 @@ class ROIsAPI:
 
     def list(self) -> List[dict]:
         """ROIs in creation order: ``id``, ``shape``, ``geometry`` (list of numbers), ``axis``, ``index``,
-        ``n`` (voxels) and ``colour``."""
+        ``thickness`` (slices), ``n`` (voxels in all its slices) and ``color``."""
         _main_thread()
         return [
             {"id": r["id"], "shape": r["shape"], "geometry": [float(v) for v in r["geometry"]],
-             "axis": r["axis"], "index": r["index"],
-             "n": int(r["n_mask"]), "colour": r["colour"]}
+             "axis": r["axis"], "index": r["index"], "thickness": int(r["thickness"]),
+             "n": int(r["n_mask"]), "color": r["color"]}
             for r in self._ctl.rois()
         ]
 
-    def add(self, shape: str, geometry: Sequence[float], axis: int = 2, index: Optional[int] = None) -> str:
+    def add(
+        self, shape: str, geometry: Sequence[float], axis: int = 2, index: Optional[int] = None, thickness: int = 1
+    ) -> str:
+        """Add a ROI; ``thickness`` (odd, 1 or more) is the number of slices along ``axis`` it covers."""
         _main_thread()
-        return self._ctl.set_roi(shape, geometry, axis=axis, index=index)
+        return self._ctl.set_roi(shape, geometry, axis=axis, index=index, thickness=thickness)
+
+    @property
+    def selected(self) -> Optional[str]:
+        """The id of the selected ROI, or None (the Voxel tab). Set an id or None like clicking a ROI tab."""
+        _main_thread()
+        rid = self._ctl._active_roi_id
+        return rid if rid in self._ctl._rois else None
+
+    @selected.setter
+    def selected(self, roi_id: Optional[str]) -> None:
+        _main_thread()
+        if roi_id is not None and roi_id not in self._ctl._rois:
+            raise ValueError(f"roi_id: got {roi_id!r}, expected None or one of {sorted(self._ctl._rois)}")
+        self._ctl.on_viewer_roi_select(roi_id)
+
+    def update(
+        self,
+        roi_id: str,
+        *,
+        geometry: Optional[Sequence[float]] = None,
+        axis: Optional[int] = None,
+        index: Optional[int] = None,
+        thickness: Optional[int] = None,
+    ) -> None:
+        """Redraw ROI ``roi_id`` in place (id, color and tab stay); an argument left None keeps its value.
+
+        Fires ``roi_changed`` for the redraw and again when the new timecourse is in. ValueError for an unknown ROI, a ROI without a drawing yet, a ROI drawn on
+        the underlay, or bad geometry, axis, index or thickness (nothing changes then)."""
+        _main_thread()
+        ctl = self._ctl
+        roi = ctl._rois.get(roi_id)
+        if roi is None:
+            raise ValueError(f"roi_id: got {roi_id!r}, expected one of {sorted(ctl._rois)}")
+        if roi.get("mask") is None:
+            raise ValueError(f"roi_id: {roi_id!r} has no drawing yet, expected a drawn ROI (use add)")
+        if roi.get("view") is not None:
+            raise ValueError(f"roi_id: {roi_id!r} was drawn on the underlay, expected a ROI of the shown scan (remove and add)")
+        ctl._roi_replace = roi_id
+        try:
+            ctl.set_roi(
+                roi["shape"],
+                roi["geometry"] if geometry is None else geometry,
+                axis=roi["axis"] if axis is None else _int("axis", axis),
+                index=roi["index"] if index is None else _int("index", index),
+                thickness=int(roi["thickness"]) if thickness is None else _int("thickness", thickness),
+            )
+        finally:
+            ctl._roi_replace = None
 
     def remove(self, roi_id: str) -> None:
         _main_thread()
@@ -216,7 +276,7 @@ class ViewAPI:
     @extra_indices.setter
     def extra_indices(self, values: Sequence[int]) -> None:
         _main_thread()
-        dims = list(self._shape()[4:])
+        dims = self._ctl._fg_extra_dims() if self._ctl._fg is not None else list(self._shape()[4:])
         try:
             vals = [_int("extra_indices", v) for v in values]
         except TypeError:
@@ -268,9 +328,188 @@ class ViewAPI:
             raise ValueError(f"space: got {value!r}, expected one of {list(SPACES)}")
         self._ctl.on_viewer_space_change(value)
 
+    @property
+    def layout(self) -> str:
+        """The viewport layout: ``"1x3"`` (the three views in a row, the default), ``"2x2"``, ``"single"`` or ``"mosaic"`` (the layout icons follow)."""
+        _main_thread()
+        return str(self._ctl.viewport_layout_state()["layout"])
+
+    @layout.setter
+    def layout(self, value: str) -> None:
+        _main_thread()
+        from ...ui.tabs.viewer.viewport_layout import LAYOUTS
+
+        if value not in LAYOUTS:
+            raise ValueError(f"layout: got {value!r}, expected one of {list(LAYOUTS)}")
+        self._ctl.set_viewport_layout(layout=value)
+
+    @property
+    def single_view(self) -> str:
+        """The view the single layout shows: ``"x"``, ``"y"``, ``"z"`` or ``"3d"`` (the view picker follows)."""
+        _main_thread()
+        return str(self._ctl.viewport_layout_state()["single_view"])
+
+    @single_view.setter
+    def single_view(self, value: str) -> None:
+        _main_thread()
+        from ...ui.tabs.viewer.viewport_layout import AXES
+
+        if value not in AXES:
+            raise ValueError(f"single_view: got {value!r}, expected one of {list(AXES)}")
+        self._ctl.set_viewport_layout(single_view=value)
+
+    def fit(self) -> None:
+        """Zoom 1x: the image fits its pane (the zoom control follows)."""
+        _main_thread()
+        self._ctl.fit_view()
+
+    @property
+    def direction_labels(self) -> bool:
+        """Whether the orientation direction labels are drawn (the Direction labels checkbox follows)."""
+        _main_thread()
+        return bool(self._ctl.direction_labels_enabled())
+
+    @direction_labels.setter
+    def direction_labels(self, value: bool) -> None:
+        _main_thread()
+        if not isinstance(value, bool):
+            raise ValueError(f"direction_labels: got {value!r}, expected True or False")
+        self._ctl.on_viewer_direction_labels_change(value)
+
+
+class TimecourseAPI:
+    """The Timecourse panel under the viewports."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    @property
+    def is_open(self) -> bool:
+        """True while the panel is unfolded; set True to unfold, False to fold."""
+        _main_thread()
+        panel = self._ctl._timecourse_panel()
+        return False if panel is None else not bool(panel.folded)
+
+    @is_open.setter
+    def is_open(self, value: bool) -> None:
+        _main_thread()
+        if not isinstance(value, bool):
+            raise ValueError(f"is_open: got {value!r}, expected True or False")
+        panel = self._ctl._timecourse_panel()
+        if panel is None:
+            raise ValueError("timecourse: got no Viewer tab window, expected a running viewer window")
+        panel.unfold() if value else panel.fold()
+
+    @property
+    def selected(self) -> str:
+        """The shown tab: ``"voxel"``, ``"labels"`` (while there is a label layer) or a ROI id; set it
+        like clicking that tab."""
+        _main_thread()
+        panel = self._ctl._timecourse_panel()
+        if panel is not None:
+            return str(panel.current)
+        rid = self._ctl._active_roi_id
+        return rid if rid in self._ctl._rois else "voxel"
+
+    @selected.setter
+    def selected(self, key: str) -> None:
+        _main_thread()
+        ctl = self._ctl
+        panel = ctl._timecourse_panel()
+        if key == "labels" and panel is not None and "labels" in panel.pages:
+            panel.select(key)
+            return
+        if key != "voxel" and key not in ctl._rois:
+            raise ValueError(f"selected: got {key!r}, expected 'voxel' or one of {sorted(ctl._rois)}")
+        ctl.on_viewer_timecourse_select(key)
+        ctl._sync_panel_selection()
+
+
+class LoadingAPI:
+    """Preview and Full load of the shown scan."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    @property
+    def state(self) -> dict:
+        """``{"mode": "none" | "preview" | "loading", "frames": int, "percent": float or None}``
+        (``percent`` only while loading)."""
+        _main_thread()
+        st = self._ctl._load_state()
+        mode = str(st["mode"])
+        return {"mode": mode, "frames": int(st["frames"]),
+                "percent": float(st["percent"]) if mode == "loading" else None}
+
+    def full_load(self, *, wait: bool = False, timeout: Optional[float] = None) -> bool:
+        """Start a Full load like the button. Returns True when all frames are loaded already, or when the
+        load started (``wait=False``) or finished (``wait=True``; the Tk loop keeps running, TimeoutError after
+        ``timeout`` seconds, ValueError when the load ends without the frames: cancelled or failed).
+        False when a load cannot start."""
+        _main_thread()
+        ctl = self._ctl
+        if ctl._full_job_id is None:
+            if not ctl._in_preview():
+                return True
+            if not ctl.start_full_load():
+                return False
+        if not wait:
+            return True
+        end = None if timeout is None else time.monotonic() + float(timeout)
+        while True:
+            if ctl._full_job_id is None:
+                if ctl._in_preview():
+                    raise ValueError("Full load: ended without the frames (cancelled or failed)")
+                return True
+            if end is not None and time.monotonic() >= end:
+                raise TimeoutError(f"Full load not finished after {float(timeout):g} s.")
+            ctl._pump_events()
+            time.sleep(0.005)
+
+    def cancel(self) -> None:
+        """Cancel a running Full load (no-op when none runs)."""
+        _main_thread()
+        self._ctl.cancel_full_load()
+
+
+class MovieAPI:
+    """Movie export of the shown views, as the Save movie dialog does it."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    def export(
+        self,
+        path: Any,
+        *,
+        view: str,
+        axis: str,
+        start: Optional[int] = None,
+        stop: Optional[int] = None,
+        step: int = 1,
+        fps: Optional[int] = None,
+        scale: int = 1,
+        fmt: Optional[str] = None,
+    ) -> int:
+        """Write a movie of ``view`` (``xy``, ``xz``, ``zy``, ``mosaic`` in the mosaic layout, or ``3d``) stepping
+        ``axis`` (``frame``, ``x``, ``y`` or ``z``); returns the number of frames.
+
+        ``start`` (first index, default 0), ``stop`` (end, exclusive, default the axis length) and ``step`` pick the
+        indices; ``fps`` defaults to the playback speed of the Frame row (1..60); ``scale`` is the whole-pixel
+        enlargement 1..8; ``fmt`` is ``"apng"`` or ``"gif"`` (default: from the ``path`` suffix, else apng). A
+        missing suffix is added. The viewer is put back where it was. ValueError for bad input or a Frame movie from
+        a preview (run ``loading.full_load(wait=True)`` first)."""
+        _main_thread()
+        if not isinstance(path, (str, Path)) or not str(path):
+            raise ValueError(f"path: got {path!r}, expected a file path")
+        return self._ctl.export_movie(
+            path, view=view, axis=axis, start=0 if start is None else start, stop=stop,
+            step=step, fps=fps, scale=scale, fmt=fmt,
+        )
+
 
 class PlotsAPI:
-    """Curves of extensions in the label plot window (one window per key)."""
+    """Curves of extensions in a plot window (one window per key)."""
 
     def __init__(self, ctl: "ViewerController") -> None:
         self._ctl = ctl
@@ -288,7 +527,21 @@ class PlotsAPI:
         return vals
 
     @staticmethod
-    def _markers(markers: Optional[Sequence[dict]]) -> List[tuple]:
+    def _color(d: dict, old_read: Optional[list] = None) -> Any:
+        """The color of a marker or entry dict: "color", where "#rrggbb" text is turned into (r, g, b);
+        without that key the one of API 1.2, noted in ``old_read``."""
+        if "color" not in d:
+            color = d.get(_COLOR_KEY_1_2)
+            if color is not None and old_read is not None:
+                old_read.append(True)
+            return color
+        color = d["color"]
+        if isinstance(color, str) and re.fullmatch("#[0-9a-fA-F]{6}", color):
+            return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+        return color
+
+    @staticmethod
+    def _markers(markers: Optional[Sequence[dict]], old_read: Optional[list] = None) -> List[tuple]:
         """Validate ``markers`` into (start, end|None, "#rrggbb", label|None) tuples."""
         if markers is None:
             return []
@@ -312,21 +565,21 @@ class PlotsAPI:
             label = m.get("label")
             if label is not None and not isinstance(label, str):
                 raise ValueError(f"markers[{k}].label: got {label!r}, expected str or None")
-            colour = m.get("colour")
-            if colour is not None:
+            color = PlotsAPI._color(m, old_read)
+            if color is not None:
                 try:
-                    r, g, b = (int(c) for c in colour)
+                    r, g, b = (int(c) for c in color)
                     if not all(0 <= c <= 255 for c in (r, g, b)):
                         raise ValueError
                 except (TypeError, ValueError):
-                    raise ValueError(f"markers[{k}].colour: got {colour!r}, expected (r, g, b) 0-255 or None") from None
+                    raise ValueError(f"markers[{k}].color: got {color!r}, expected (r, g, b) 0-255 or None") from None
                 hexc = "#%02x%02x%02x" % (r, g, b)
             elif label in by_label:
                 hexc = by_label[label][0]
             else:
                 pr, pg, pb = _LABEL_PALETTE[len(by_label) % len(_LABEL_PALETTE)]
                 hexc = "#%02x%02x%02x" % (int(pr), int(pg), int(pb))
-            if label not in by_label or colour is not None:
+            if label not in by_label or color is not None:
                 by_label.setdefault(label, (hexc,))
             out.append((start, end, hexc, label))
         return out
@@ -342,16 +595,17 @@ class PlotsAPI:
         window: str = "extension",
         markers: Optional[Sequence[dict]] = None,
     ) -> str:
-        """Show one curve per entry (``value``, ``name``, ``colour`` (r, g, b) or None, ``mean``,
+        """Show one curve per entry (``value``, ``name``, ``color`` (r, g, b) or None, ``mean``,
         ``sem`` or None; the band is mean -/+ sem). Re-showing a ``window`` key replaces its data.
         Returns the window key. ValueError on bad input (x, mean and sem must have equal length).
 
         ``markers``: list of dicts ``start`` (x units), ``end`` (None: dashed vertical line at start;
-        > start: light background band), ``label``, ``colour`` (r, g, b) or None (one colour per label,
+        > start: light background band), ``label``, ``color`` (r, g, b) or None (one color per label,
         default palette by label order). Display only: the exported CSV is unchanged."""
         _main_thread()
         xs = self._seq("x", x)
-        marks = self._markers(markers)
+        old_read: list = []
+        marks = self._markers(markers, old_read)
         rows = []
         for k, e in enumerate(entries):
             if not isinstance(e, dict) or "value" not in e or "mean" not in e:
@@ -360,25 +614,28 @@ class PlotsAPI:
             mean = self._seq(f"entries[{k}].mean", e["mean"], len(xs))
             sem = e.get("sem")
             sem = self._seq(f"entries[{k}].sem", sem, len(xs)) if sem is not None else None
-            colour = e.get("colour")
-            if colour is None:
+            color = self._color(e, old_read)
+            if color is None:
                 from .viewer import _LABEL_PALETTE
-                colour = _LABEL_PALETTE[k % len(_LABEL_PALETTE)]
+                color = _LABEL_PALETTE[k % len(_LABEL_PALETTE)]
             try:
-                r, g, b = (int(c) for c in colour)
+                r, g, b = (int(c) for c in color)
                 if not all(0 <= c <= 255 for c in (r, g, b)):
                     raise ValueError
             except (TypeError, ValueError):
-                raise ValueError(f"entries[{k}].colour: got {colour!r}, expected (r, g, b) 0-255 or None") from None
+                raise ValueError(f"entries[{k}].color: got {color!r}, expected (r, g, b) 0-255 or None") from None
             fin = [v for v in mean if math.isfinite(v)]
             mu = sum(fin) / len(fin) if fin else None
             sd = math.sqrt(sum((v - mu) ** 2 for v in fin) / (len(fin) - 1)) if len(fin) > 1 and mu is not None else None
             rows.append({
-                "value": value, "name": str(e.get("name") or ""), "colour": "#%02x%02x%02x" % (r, g, b),
+                "value": value, "name": str(e.get("name") or ""), "color": "#%02x%02x%02x" % (r, g, b),
                 "n_voxels": None, "mean": mean, "sem": sem if sem is not None else [float("nan")] * len(xs),
                 "sd": sd, "stats": {"mean": mu, "sd": sd, "min": min(fin) if fin else None,
                                     "max": max(fin) if fin else None, "tsnr": None},
             })
+        if old_read:
+            warnings.warn(f'plots.show: the key "{_COLOR_KEY_1_2}" is deprecated, use "color"',
+                          DeprecationWarning, stacklevel=2)
         key = str(window)
         win = self._wins.get(key)
         if win is None or not win.exists():
@@ -432,6 +689,9 @@ class ViewerAPI:
         self.rois = ROIsAPI(ctl)
         self.view = ViewAPI(ctl)
         self.plots = PlotsAPI(ctl)
+        self.timecourse = TimecourseAPI(ctl)
+        self.loading = LoadingAPI(ctl)
+        self.movie = MovieAPI(ctl)
 
     def log(self, text: str, level: str = "INFO", source: Optional[str] = None) -> None:
         """Write ``text`` to the viewer's Log window (safe from any thread).
@@ -609,7 +869,8 @@ class ViewerAPI:
         Current slice pack and hook state, on the same display grid and orientation as
         ``layers.get_image()``. A worker load of every frame is waited for on the main thread while the
         Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the
-        result. A derived image is not returned: it is always the scan's series. In external image mode the held array is returned. A 3D scan gives ``t=1``. Raises
+        result. After a Full load of the scan the array is a read-only view of the scan's memmap (stored
+        values, native dtype; nothing is copied), not a float copy. A derived image is not returned: it is always the scan's series. In external image mode the held array is returned. A 3D scan gives ``t=1``. Raises
         ValueError when no scan is shown (or the load fails), TimeoutError after ``timeout`` seconds.
         """
         _main_thread()

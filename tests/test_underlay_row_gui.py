@@ -199,7 +199,7 @@ def test_nifti_file_underlay_and_image_layer(gui, tmp_path):
     assert choice["path"] == str(path) and choice["scan_id"] is None
     assert ctrl.underlay_data() is not None
     row = [r for r in ctrl.viewer_layer_rows() if r["id"] == "__underlay__"][0]
-    assert row["name"] == "underlay: File: under.nii.gz"
+    assert row["name"] == "File: under.nii.gz"
     ctrl.clear_underlay()
     gui.root.update()
     assert ctrl.underlay_choice is None and "__underlay__" not in box.tree.get_children()

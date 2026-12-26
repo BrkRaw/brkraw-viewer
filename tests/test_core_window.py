@@ -69,17 +69,17 @@ def test_normalize_window():
     assert cw.normalize_window("x") is None
 
 
-def test_viewport_maps_one_value_to_one_grey_on_every_slice():
+def test_viewport_maps_one_value_to_one_gray_on_every_slice():
     vol = gradient()
     win = cw.default_window(vol)
-    grey_of_value: dict[float, set] = {}
+    gray_of_value: dict[float, set] = {}
     for axis in range(3):
         for k in range(vol.shape[axis]):
             sl = np.take(vol, k, axis=axis)
             rgb = ViewportCanvas._base_to_rgb(sl, win)
             for v, g in zip(sl.reshape(-1).tolist(), rgb[..., 0].reshape(-1).tolist()):
-                grey_of_value.setdefault(v, set()).add(g)
-    assert all(len(g) == 1 for g in grey_of_value.values())
+                gray_of_value.setdefault(v, set()).add(g)
+    assert all(len(g) == 1 for g in gray_of_value.values())
     # without a window (older callers) the viewport still falls back to the slice's own range
     a = ViewportCanvas._base_to_rgb(vol[:, :, 0])
     b = ViewportCanvas._base_to_rgb(vol[:, :, 5])

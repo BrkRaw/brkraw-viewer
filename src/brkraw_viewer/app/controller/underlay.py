@@ -22,9 +22,11 @@ from typing import Any, Optional
 import numpy as np
 
 from brkraw_viewer.core import underlay as _ul
+from brkraw_viewer.core.background import inverted_gray
 from brkraw_viewer.core.layers import DisplayStyle
+from brkraw_viewer.core import colormaps
 from brkraw_viewer.core.colormaps import LABELS_CMAP, labels_rgba
-from brkraw_viewer.core.composite import layer_rgba, rgb_rgba
+from brkraw_viewer.core.composite import layer_rgba, rgb_rgba, signed_rgba
 from brkraw_viewer.core.resample import Grid, display_to_layer_matrix, grid_matrix, sample_slice
 from brkraw_viewer.core.window import default_window
 from brkraw_viewer.utils.orientation import ras_display_affine, reorient_to_ras
@@ -405,7 +407,10 @@ class UnderlayMixin:
         except Exception:
             data, disp = vol, np.eye(4)
         try:
-            self._add_array_layer(np.asarray(data), np.asarray(disp, dtype=float), name=name, kind="image")
+            lid = self._add_array_layer(np.asarray(data), np.asarray(disp, dtype=float), name=name, kind="image")
+            if raw.size > vol.size or self._underlay_frames(info[0], info[1]) > 1:
+                self.__dict__.setdefault("_layer_partial", set()).add(lid)
+                self._render_viewer_views()
         except ValueError as exc:
             if self._view is not None:
                 self._view.set_status(f"Image layer failed: {exc}")
@@ -473,6 +478,7 @@ class UnderlayMixin:
     def _install_underlay(self, raw: Any, affine: Any) -> None:
         """Keep the first 3D frame of ``raw``, reoriented like the shown scan, as the underlay."""
         vol = np.asarray(raw)
+        loaded = vol.size
         if vol.ndim < 3:
             self._reset_underlay(render=True)
             if self._view is not None:
@@ -492,9 +498,13 @@ class UnderlayMixin:
             "raw_affine": raw_aff,
             "space_key": self._underlay_space_key(),
             "window": default_window(np.asarray(data)),
+            "partial": bool(loaded > np.asarray(data).size or (
+                self._ul_file is None and self._ul_choice is not None and self._underlay_frames(*self._ul_choice) > 1
+            )),
         }
         self._ul_cursor = None
         self._ul_job_key = None
+        self._take_pending_underlay_window(self._underlay["data"])
         if self._view is not None:
             self._view.set_status("Underlay loaded.")
         self._render_viewer_views()
@@ -549,12 +559,15 @@ class UnderlayMixin:
         interp = "linear" if self._ul_smooth else "nearest"
         views: dict = {}
         overlay: dict = {}
+        white = self.viewer_background() == "white"
         for name, axis, transpose in _PLANES:
             index = cur[axis]
             base = _ul.underlay_plane(udata, n, axis, index)
             if not self._ul_visible:
                 base = np.zeros_like(base, dtype=float)
             views[name] = base.T if transpose else base
+            if white:  # the underlay is the bottom picture: gray_r, white outside the data
+                views[name] = inverted_gray(views[name], uwin, bool(self._ul_visible))
             if rgb_on:
                 chans = []
                 for c in range(int(data.shape[3])):
@@ -562,13 +575,25 @@ class UnderlayMixin:
                     chans.append(ch.T if transpose else ch)
                 overlay[name] = rgb_rgba(np.stack(chans, axis=-1), alpha=float(self._ul_alpha))
             else:
-                vals = sample_slice(data, matrix, render.shape, axis, index, interpolation=interp, fill=np.nan)
+                saved_labels = colormaps.is_labels(self._ul_cmap)
+                vals = sample_slice(data, matrix, render.shape, axis, index,
+                                    interpolation="nearest" if saved_labels else interp, fill=np.nan)
                 vals = vals.T if transpose else vals
                 lo, hi = window if window is not None else default_window(data)
-                if self._ul_cmap == LABELS_CMAP:
+                if saved_labels:
+                    overlay[name] = self._saved_labels_rgba(
+                        self._ul_cmap, "base", self._viewer_volume, vals, alpha=float(self._ul_alpha))
+                elif self._ul_cmap == LABELS_CMAP:
                     overlay[name] = labels_rgba(vals, alpha=float(self._ul_alpha))
                 else:
-                    overlay[name] = layer_rgba(vals, lut=_lut(self._ul_cmap), vmin=lo, vmax=hi, alpha=float(self._ul_alpha))
+                    st = self._ul_style
+                    if st.negative:
+                        overlay[name] = signed_rgba(vals, lut=_lut(st.cmap), vmin=lo, vmax=hi, negative=True,
+                                                    neg_lut=_lut(st.neg_cmap), neg_window=st.neg_window,
+                                                    alpha=float(self._ul_alpha))
+                    else:  # the shown scan never loses its negative values
+                        overlay[name] = layer_rgba(vals, lut=_lut(st.cmap), vmin=lo, vmax=hi,
+                                                   alpha=float(self._ul_alpha))
         res = tuple(float(np.linalg.norm(render.affine[:3, k])) for k in range(3))
         rx, ry, rz = res
         return {
@@ -642,8 +667,8 @@ class UnderlayMixin:
 
     # ----- ROIs drawn on the underlay -----
 
-    def _set_roi_from_view(self, shape: str, geometry: Any, axis: int) -> str:
-        """A ROI drawn in render pixels: it measures the shown scan's voxels whose centres fall inside."""
+    def _set_roi_from_view(self, shape: str, geometry: Any, axis: int, thickness: int = 1) -> str:
+        """A ROI drawn in render pixels: it measures the shown scan's voxels whose centers fall inside."""
         render, shown = self._ul_grid, self._display_grid()
         if render is None or shown is None or self._ul_cursor is None:
             raise ValueError("No image loaded.")
@@ -653,7 +678,7 @@ class UnderlayMixin:
             shape, geometry, axis, vi, render.affine, shown.affine, shown.shape, render.shape
         )
         view = (str(shape), tuple(float(g) for g in geometry), axis, vi, render.shape, render.affine.tobytes())
-        return self._add_roi(shape, geom_s, axis_s, index_s, mask, view=view)
+        return self._add_roi(shape, geom_s, axis_s, index_s, mask, view=view, thickness=thickness)
 
     def _underlay_outline(self, roi: dict) -> Optional[tuple]:
         """``(shape, geometry, axis)`` of a ROI in render pixels, or None when it cannot be placed."""

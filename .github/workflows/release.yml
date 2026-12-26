@@ -2,7 +2,7 @@ name: Create Release
 
 # Started only by Release On Merge (after it tags a labeled release PR's merge
 # commit) or by hand. There is deliberately no tag-push trigger: a tag pushed
-# by mistake must not release. Only code on main is released (check_release_ref.py).
+# by mistake must not release. Only code on main or release/X.Y.Z is released (check_release_ref.py).
 on:
   workflow_dispatch:
     inputs:
@@ -32,10 +32,12 @@ jobs:
         with:
           ref: ${{ steps.tag.outputs.value }}
           fetch-depth: 0
-      - name: Check release comes from main
+      - name: Check release comes from main or release/X.Y.Z
         env:
           TAG: ${{ steps.tag.outputs.value }}
-        run: python3 scripts/check_release_ref.py --tag "$TAG" --main-ref origin/main
+        run: |
+          git fetch origin 'refs/heads/release/*:refs/remotes/origin/release/*' || true
+          python3 scripts/check_release_ref.py --tag "$TAG" --main-ref origin/main
       - name: Check tag matches package version
         env:
           TAG: ${{ steps.tag.outputs.value }}
@@ -49,18 +51,24 @@ jobs:
           else
             echo "value=false" >> "$GITHUB_OUTPUT"
           fi
+      # Before the release: no section for the tag stops the job here.
+      - name: Extract the release notes of this version
+        env:
+          TAG: ${{ steps.tag.outputs.value }}
+        run: python3 scripts/release_notes_section.py --tag "$TAG" --output "$RUNNER_TEMP/release-notes.md"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.value }}
           name: ${{ steps.tag.outputs.value }}
-          body_path: RELEASE_NOTES.md
+          body_path: ${{ runner.temp }}/release-notes.md
           prerelease: ${{ steps.prerelease.outputs.value }}
       - name: Post release announcement
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           TAG_NAME: ${{ steps.tag.outputs.value }}
+          NOTES_FILE: ${{ runner.temp }}/release-notes.md
           RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/${{ steps.tag.outputs.value }}
         run: |
           python3 - <<'PY'
@@ -75,7 +83,7 @@ jobs:
           release_url = os.environ["RELEASE_URL"]
           owner, name = repo.split("/")
 
-          notes = Path("RELEASE_NOTES.md").read_text(encoding="utf-8").strip()
+          notes = Path(os.environ["NOTES_FILE"]).read_text(encoding="utf-8").strip()
           title = f"Release {tag}"
           body = f"[Release {tag}]({release_url})\n\n{notes}"
 
@@ -143,24 +151,5 @@ jobs:
         run: |
           target="${{ steps.prerelease.outputs.value == 'true' && 'testpypi' || 'pypi' }}"
           tag="${{ steps.tag.outputs.value }}"
-          gh workflow run publish.yml -f target="$target" -f tag="$tag"
-
-      - name: Trigger Windows installer workflow
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${{ steps.tag.outputs.value }}"
-          gh workflow run windows-installer.yml \
-            -f viewer_version="$tag" \
-            -f prerelease="${{ steps.prerelease.outputs.value }}" \
-            -f attach_tag="$tag"
-
-      - name: Trigger macOS installer workflow
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${{ steps.tag.outputs.value }}"
-          gh workflow run macos-installer.yml \
-            -f viewer_version="$tag" \
-            -f prerelease="${{ steps.prerelease.outputs.value }}" \
-            -f attach_tag="$tag"
+          # publish.yml starts the installers once the viewer upload has succeeded.
+          gh workflow run publish.yml --ref "$tag" -f target="$target" -f tag="$tag" -f installers=true

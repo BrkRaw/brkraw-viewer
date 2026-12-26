@@ -15,8 +15,8 @@ def _cube(shape, i, j, k, value=1.0, dtype=np.float32):
     return v
 
 
-def _sphere(shape, radius, centre=None, inner=None):
-    c = (np.asarray(shape) - 1) / 2.0 if centre is None else np.asarray(centre, dtype=float)
+def _sphere(shape, radius, center=None, inner=None):
+    c = (np.asarray(shape) - 1) / 2.0 if center is None else np.asarray(center, dtype=float)
     g = np.indices(shape).astype(float)
     d = np.sqrt(sum((g[a] - c[a]) ** 2 for a in range(3)))
     m = d <= radius
@@ -66,7 +66,7 @@ def test_composite_zero_band_hides_that_band():
 
 
 def test_mask_surface_silhouette_matches_projection():
-    mask = _sphere((N, N, N), 11, centre=(15, 22, 19.5)).astype(bool)
+    mask = _sphere((N, N, N), 11, center=(15, 22, 19.5)).astype(bool)
     sc = _scene([r3.Layer3D(mask.astype(np.float32), "surface", color=(200, 200, 200))])
     img = r3.render(sc, size=SIZE)
     scale = r3.pixels_per_unit(sc, r3.Camera(), SIZE)
@@ -126,7 +126,7 @@ def test_rotation_by_90_degrees_maps_axes():
     assert row == pytest.approx(32 + (11.5 - c) * scale - 0.5, abs=1.5)  # y unchanged
 
 
-def test_atlas_label_subset_and_colours():
+def test_atlas_label_subset_and_colors():
     vol = np.zeros((N, N, N), dtype=np.int32)
     vol[6:16, 14:26, 10:30] = 1
     vol[24:34, 14:26, 10:30] = 2

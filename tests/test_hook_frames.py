@@ -2,7 +2,7 @@
 
 First part: controller and worker wired in one process (the worker functions run on submit); the
 scan is a synthetic stub whose hook returns all frames. Second part: worker side only, the scan
-stub honours ``frames=`` the way brkraw 0.6 and the sordino hook do and counts how often it was
+stub honors ``frames=`` the way brkraw 0.6 and the sordino hook do and counts how often it was
 read. No Tk window.
 """
 
@@ -409,7 +409,7 @@ def test_hook_is_read_once_for_all_frames_and_never_for_a_frame_slice(_env):
         _result, data = _hooked(frame)
         assert np.array_equal(data[..., 0], _env.data[..., frame])
     assert len(_env.calls) == 1
-    assert _env.calls[0]["frames"] is None  # a hook such as sordino honours frames=: never one frame
+    assert _env.calls[0]["frames"] is None  # a hook such as sordino honors frames=: never one frame
 
 
 def test_worker_counts_the_held_hook_result(_env):

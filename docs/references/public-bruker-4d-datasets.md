@@ -16,7 +16,7 @@ Selection rule: a candidate is listed only if a time-series scan can be named. E
 
 ### 1. BrkRaw/brkraw-dataset, `PV5.1/UNC_PV5.1_BOLD-EPI_TurboRARE.zip` (in vivo rat, BOLD EPI)
 - URL: https://github.com/BrkRaw/brkraw-dataset (folder `PV5.1/`, Git LFS object)
-- Licence: CC BY 4.0. Source says: `license: CC BY 4.0` [loc: `PV5.1/UNC_PV5.1_BOLD-EPI_TurboRARE.metadata.yaml`].
+- License: CC BY 4.0. Source says: `license: CC BY 4.0` [loc: `PV5.1/UNC_PV5.1_BOLD-EPI_TurboRARE.metadata.yaml`].
 - ParaVision: 5.1. Source says: `notes: Paravision 5.1 example dataset` [loc: same metadata.yaml].
 - Size: 231,545,025 bytes. Source says: `size 231545025`, `oid sha256:2ea0a24a3ba333440b921fa19ccf8b78e31322c715e95d0a71d50360fa1fb879` [loc: LFS pointer `PV5.1/UNC_PV5.1_BOLD-EPI_TurboRARE.zip`].
 - Time-series scan: scan 11, `EPI`; the file name says BOLD-EPI. Source says: `subject: SD-rat`, `scans: 3: FLASH, 4: FieldMap, 9: TurboRARE, 11: EPI` [loc: metadata.yaml]; institution Center for Animal MRI, UNC at Chapel Hill.
@@ -25,7 +25,7 @@ Selection rule: a candidate is listed only if a time-series scan can be named. E
 
 ### 2. Zenodo 3823441, ParaVision Mouse, Rat, and Lemur Testing Data for SAMRI (v0.4)
 - URL: https://zenodo.org/records/3823441 (DOI 10.5281/zenodo.3823441; v0.2 is DOI 10.5281/zenodo.3234924, both checked on DataCite, same title, 2019)
-- Licence: CC BY 4.0 [loc: Zenodo API `metadata.license.id = cc-by-4.0`].
+- License: CC BY 4.0 [loc: Zenodo API `metadata.license.id = cc-by-4.0`].
 - ParaVision: 6.0.1. Source says the data were acquired "with ParaVision 6.0.1." [loc: Ioanas et al. 2020, Frontiers in Neuroinformatics, DOI 10.3389/fninf.2020.00005, Methods; DOI checked on Crossref: title, journal, 2020-02-11, authors Ioanas, Marks, Garin, Dhenain, Yanik, Rudin; read on PMC7026488]. The paper cites the archive as Ioanas et al. 2019a with the v0.2 DOI 10.5281/zenodo.3234924 [loc: reference list]; quoted text checked in the Europe PMC full-text XML of PMC7026488.
 - Size: 2,349,556,936 bytes, one file `samri_bindata-0.4.tar.xz`, md5 5c8a0eef55ae79c2ad2bcb4bb34ccddd [loc: Zenodo API files]. v0.2: 1,706,708,232 bytes.
 - Time-series scan: resting-state BOLD EPI of the rat study folder `20171106_184345_21_1_1`. Source says the record keywords include `fMRI`, `BOLD`, `geEPI`, `seEPI` [loc: Zenodo API keywords]; the paper gives an example for "a resting-state scan acquired with an EPI sequence resolving BOLD contrast" whose strings are taken from "the rat data identified in the archive by the 20171106_184345_21_1_1 directory name" [loc: paper section 2.1, Operator Guidelines]. The scan number inside that study folder is not stated. Note: the paper takes its example strings (one of them for a resting-state BOLD EPI scan) from that folder; that the folder holds such a scan is inferred from this, not listed.
@@ -34,7 +34,7 @@ Selection rule: a candidate is listed only if a time-series scan can be named. E
 
 ### 3. Zenodo 13688071, DHMC opto-fMRI Pilot Raw Bruker ParaVision Data
 - URL: https://zenodo.org/records/13688071 (DOI 10.5281/zenodo.13688071, checked on DataCite, 2024)
-- Licence: CC BY 4.0 [loc: Zenodo API].
+- License: CC BY 4.0 [loc: Zenodo API].
 - ParaVision: not stated (the title says Bruker ParaVision data).
 - Size: 384,699,004 bytes, one file `dhmcps_brudata-0.1.tar.xz`, md5 b3080b34ae031ae0e9382413ed96354b [loc: Zenodo API files].
 - Time-series scan: opto-fMRI scans, named from the stated protocol only. Source says: "Pilot data used to develop an opto-fMRI protocol at Dartmouth Hitchcock Medical Center." [loc: Zenodo record description]; creator Ioanas, Horea-Ioan (Dartmouth College).
@@ -43,7 +43,7 @@ Selection rule: a candidate is listed only if a time-series scan can be named. E
 
 ### 4. Zenodo 13683103 (v2), DCE-MRI of focused-ultrasound BBB opening in mice
 - URL: https://zenodo.org/records/13683103 (DOI 10.5281/zenodo.13683103, checked on DataCite, 2024). Other versions: 10992070 (v1, 2,160,263,657 bytes) and 23351644 (v3, published 2026-10-13, zip 6,884,261,909 bytes).
-- Licence: CC BY 4.0 [loc: Zenodo API].
+- License: CC BY 4.0 [loc: Zenodo API].
 - ParaVision: not stated. Source says: acquired on a "9.4T Bruker BioSpec USR 94/30 scanner" [loc: record description].
 - Size: 4,132,633,210 bytes (`ISIBrno_FUS_DCEMRI_v2.zip`).
 - Time-series scan: DCE scans with the RF-spoiled 3D FLASH GASOS sequence [loc: record description]. The zip listing shows six ParaVision study folders under `ISIBrno_FUS_DCEMRI/Real data/` (for example `20231123_172531_fufatko02_02_1_3`, holding `subject`, `ResultState`, `ScanProgram.scanProgram` and scan folders with `acqp`, `method`, `fid`, `visu_pars`, `pdata/1/2dseq`); ten scan folders carry a `traj` file (for example scans 2 and 3 of `20231123_172531_fufatko02_02_1_3`, `fid` 190,464,000 and 196,608,000 bytes) [loc: Zenodo container listing, 770 entries].

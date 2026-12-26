@@ -150,7 +150,7 @@ def test_timecourse_and_roi_statistics_are_unchanged_by_the_underlay(uenv):
 def test_roi_drawn_on_the_underlay_covers_the_functional_voxels_inside_it(uenv):
     _show(uenv)
     assert uenv._ul_cursor[2] == 5 and uenv.state.viewer.z_index == 2
-    # render pixels 0..3 x 0..1 span -0.5..1.5 mm x -0.5..0.5 mm: scan voxels (0,0) and (1,0) have their centres inside
+    # render pixels 0..3 x 0..1 span -0.5..1.5 mm x -0.5..0.5 mm: scan voxels (0,0) and (1,0) have their centers inside
     uenv.on_viewer_roi_set("rect", (0, 3, 0, 1), 2)
     roi = uenv._roi
     assert roi is not None and roi["axis"] == 2 and roi["index"] == 2 and roi["n"] == 2
@@ -319,3 +319,16 @@ def test_3d_layers_use_the_underlay_grid_like_the_slice_views(uenv):
     _rgb, alpha = uenv._view.kw["layers"]["xy"][0]
     assert np.array_equal(np.isfinite(vol[:, :, cz]).T, alpha > 0)
     assert np.isfinite(vol).any()
+
+
+def test_scan_over_the_underlay_keeps_negative_values_without_a_negative_map(uenv):
+    _show(uenv)
+    st = uenv.state.viewer
+    frame = np.abs(_ras_frame0()) + 1.0
+
+    def alpha(data):
+        got = uenv._underlay_render(data=data, rgb_on=False, window=(0.0, 100.0),
+                                    indices=(st.x_index, st.y_index, st.z_index))
+        return got["overlay"]["xy"][1]
+
+    assert np.array_equal(alpha(-frame), alpha(frame)) and alpha(-frame).max() > 0

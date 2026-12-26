@@ -1,8 +1,9 @@
 # Viewer Hooks
 
 Viewer hooks are discovered through the `brkraw.viewer.hook` entry point group.
-Each hook can provide a tab UI. The current host only calls `build_tab` when
-the extension is selected.
+Each hook can provide a panel UI. The current host only calls `build_tab` when
+the extension is opened from the Extensions menu; the panel is shown in its own
+window.
 
 Hooks keep modality-specific visualization in extension packages while the
 Viewer owns common display behavior. Viewer hooks can coexist with
@@ -27,8 +28,10 @@ any other return value is refused with a warning. An exception raised by
 point that fails to import is skipped with a warning. An entry point that is a
 class is instantiated without arguments; if that raises, the host logs a warning
 with the hook name and the reason, skips that hook only, and still loads the others
-and the Extensions tab. Other attributes, for example `priority`,
-are not read, and hooks are listed in the Extensions tab sorted by name.
+and the Extensions menu. Other attributes, for example `priority`,
+are not read, except `needs_data` (default true: the menu entry is disabled
+while no dataset is open), and hooks are listed in the Extensions menu sorted by
+name.
 
 ```python
 class MyHook:
@@ -46,16 +49,17 @@ by extensions; they are not a versioned API:
 - `app.state.dataset.selected_scan_id` and `app.state.dataset.selected_reco_id`:
   the current selection
 - `app.dataset.get_scan(scan_id)`: the BrkRaw scan object
-- Temporary ROI (**provisional**, may change; the stage-4 handle is separate):
+- Temporary ROIs (**provisional**, may change; the stage-4 handle is separate):
   - `app.set_roi(shape, geometry, axis=2, index=None)`: `shape` is `"rect"`
     (`geometry = (u0, u1, v0, v1)`, inclusive pixels) or `"ellipse"`
-    (`(cu, cv, ru, rv)`: centre and radii). Pixels are those of display slice
+    (`(cu, cv, ru, rv)`: center and radii). Pixels are those of display slice
     `index` (default: the shown one) on `axis` (0, 1 or 2 of the RAS-reoriented
     grid), laid out like `volume.take(index, axis)`. A ROI past the slice edge is
     clipped. Raises `ValueError` for a bad shape, geometry or index, or with no
-    image loaded. The ROI mean per frame is requested from the worker and shown in
-    the Timecourse plot (title: shape and voxel count).
-  - `app.clear_roi()`: remove it; the plot returns to the voxel timecourse.
+    image loaded. Every call adds a ROI, makes it the active one and returns its id
+    (`app.rois()` lists them). The ROI mean per frame is requested from the worker
+    and shown in the ROI's tab of the Timecourse panel.
+  - `app.clear_roi()`: delete the active ROI; the last remaining ROI becomes active.
   - `app.roi_timecourse()`: `None` until the answer is in; then a dict with
     `values` (mean of the finite voxels per frame, NaN for a frame with none),
     `n_mask`, `n_per_frame`, `shape`, `axis`, `index`.
@@ -65,14 +69,15 @@ by extensions; they are not a versioned API:
     (`None` waits without limit) and `ValueError` without a ROI. If the ROI is replaced while
     waiting it returns the new ROI's answer; if it is cleared it raises `ValueError`.
 
-  The Viewer tab's ROI tool box (Selection mode with Square / Circle, see the user guide) calls the same
-  `set_roi` on release and `clear_roi` on Esc; the overlay follows the
-  controller, so a ROI set from Python is drawn on the view of its axis too. A drag
-  gives `"rect"` `(u0, u1, v0, v1)` or, for the circle tool, `"ellipse"` `(cu, cv, r, r)`.
+  The Viewer tab's **ROI** toggle (a square, see the user guide) sets its ROIs through the same
+  path; a drag gives `"rect"` `(u0, u1, v0, v1)` and redraws the selected ROI. There is no circle
+  tool; `"ellipse"` is available from Python only. **Esc** returns to the crosshair tool and keeps
+  the ROIs. The overlay follows the controller, so a ROI set from Python is drawn on the view of
+  its axis too.
 
-  Only one ROI exists and it is never saved. It is cleared when the dataset, scan,
-  reco, converter hook or its options, slicepack, flip or the shown slice on its
-  axis changes; an answer for an earlier ROI or state is dropped.
+  ROIs are never saved. All of them are cleared when the dataset, scan, reco,
+  converter hook or its options, slicepack or flip changes, or when the image grid
+  changes; an answer for an earlier ROI or state is dropped.
 - Layers (**provisional**; may change until its tests have run in real use):
   - `app.layers_api.list_layers()`: list of read-only `LayerInfo` (`id`, `name`, `kind`,
     `source`, `space`, `shape`, `affine`, `dtype`, `frames`, `visible`, `alpha`, `cmap`),
@@ -135,13 +140,16 @@ app.layers_api.remove_overlay(layer_id)
 app.layers_api.remove_overlay(loaded_id)
 ```
 
-Hooks are loaded when the Extensions tab is built, and the panel is built again
-when you select it from the list or re-attach the tab. The selection is
-remembered for the session. A hook gets no call when a dataset or scan changes:
+Hooks are loaded when the main window is built and again on **Reload** in the
+Extensions menu (and after the plugin manager changes an extension). The panel is
+built each time the extension window is opened and destroyed when it is closed;
+the window size and position are remembered for the session. A hook gets no call
+when a dataset or scan changes:
 read the state when you build the panel, or follow Space through
-`register_viewer_space_listener`. There is no supported way to draw on the Viewer
-tab; the Viewer tab's **Hook** box applies the scan's *converter* hook, which is
-a different mechanism.
+`register_viewer_space_listener`. To draw on the Viewer tab, use `app.viewer_api`:
+`overlays.set_param` / `set_rgba` draw on a slice plane and `layers.add_overlay` adds
+an image or label layer; see [Viewer API](viewer-api.md). The Viewer tab's **Hook**
+box applies the scan's *converter* hook, which is a different mechanism.
 
 Some existing extensions define `on_dataset_loaded`, `on_scan_selected` and
 `can_handle`, but the current host does not call them. Do not rely on them

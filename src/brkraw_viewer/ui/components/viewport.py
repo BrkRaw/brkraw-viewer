@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
@@ -9,10 +10,13 @@ from typing import Callable, Optional, Tuple, Dict, List
 import numpy as np
 from PIL import Image, ImageTk, ImageDraw
 
+from ...core.background import WHITE_HEX, text_color
 from ...core.composite import composite_over, window_to_index
 from ...core.window import default_window, normalize_window
+from ...utils import debug_log
 from ..assets import load_icon
 from .icon_button import IconButton
+from .refit import Refit
 
 
 ClickCallback = Callable[[int, int], None]
@@ -46,7 +50,8 @@ class ColorbarWidget(ttk.Frame):
         self._bar_w = int(width)
         self._bar_h = int(height)
 
-        self._canvas = tk.Canvas(self, highlightthickness=0, background="#111111")
+        self._background = "#111111"
+        self._canvas = tk.Canvas(self, highlightthickness=0, background=self._background)
         self._canvas.pack(fill="both", expand=True)
 
         self._tk_img: Optional[ImageTk.PhotoImage] = None
@@ -58,6 +63,11 @@ class ColorbarWidget(ttk.Frame):
         self._label: str = ""
 
         self._canvas.bind("<Configure>", self._on_resize)
+
+    def set_background(self, color: str) -> None:
+        """The next draw of the bar uses this background and a text color that reads on it."""
+        self._background = color
+        self._canvas.configure(background=color)
 
     def set_colorbar(
         self,
@@ -116,12 +126,12 @@ class ColorbarWidget(ttk.Frame):
             tt = float(t)
             tt = 0.0 if tt < 0.0 else 1.0 if tt > 1.0 else tt
             yy = y0 + int(round((1.0 - tt) * (bar_h - 1)))
-            self._canvas.create_line(x1 + 2, yy, x1 + 8, yy, fill="#dddddd", width=1)
+            self._canvas.create_line(x1 + 2, yy, x1 + 8, yy, fill=text_color(self._background), width=1)
             tid = self._canvas.create_text(
                 x1 + 10,
                 yy,
                 anchor="w",
-                fill="#dddddd",
+                fill=text_color(self._background),
                 text=str(txt),
                 font=("TkDefaultFont", 9),
             )
@@ -132,10 +142,13 @@ class ColorbarWidget(ttk.Frame):
                 x0,
                 y1 + 8,
                 anchor="nw",
-                fill="#dddddd",
+                fill=text_color(self._background),
                 text=self._label,
                 font=("TkDefaultFont", 9, "bold"),
             )
+
+
+TITLE_XY = (10, 10)  # the view title's usual place (top left)
 
 
 class ViewportCanvas(ttk.Frame):
@@ -146,11 +159,15 @@ class ViewportCanvas(ttk.Frame):
       - no matplotlib, uses numpy + PIL + ImageTk
     """
 
+    debug_name = "tile"  # the plane in debug lines; the panel names its three views
+
     def __init__(self, parent: tk.Misc, *, background: str = "#111111") -> None:
         super().__init__(parent)
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
 
+        self._dark_background = background
+        self._background = background
         self._canvas = tk.Canvas(self, background=background, highlightthickness=0)
         self._canvas.grid(row=0, column=0, sticky="nsew")
 
@@ -165,6 +182,9 @@ class ViewportCanvas(ttk.Frame):
         self._tk_img: Optional[ImageTk.PhotoImage] = None
         self._img_id: Optional[int] = None
         self._title_id: Optional[int] = None
+        self._title_xy: Tuple[int, int] = TITLE_XY
+        self._dir_labels: Optional[dict] = None  # left/right/top/bottom texts of the direction labels
+        self._dir_label_ids: dict = {}
         self._capture_icon: Optional[tk.PhotoImage] = None
 
         # Independent RGBA overlay layer (e.g., label painting)
@@ -192,16 +212,20 @@ class ViewportCanvas(ttk.Frame):
         self._roi_shapes: List[Tuple[str, float, float, float, float, str, str]] = []
         self._roi_shape_ids: List[int] = []
         self._click_enabled = True
+        self._lasso_outline: Optional[tuple] = None  # (points, closed, color) of the lasso / polygon drawn
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
         self._focus_rc: Optional[Tuple[int, int]] = None
         self._use_cursor_focus = False
         self._zoom_scale = 1.0
+        self._zoom_fit = False
         self._zoom_changed = False
 
         # last render state: (img_h, img_w, offset_x, offset_y, target_w, target_h)
         self._render_state: Optional[Tuple[int, int, int, int, int, int]] = None
-        self._resize_job: Optional[str] = None
+        self._rendered_size: Optional[Tuple[int, ...]] = None
+        self._fit_size_fn: Optional[Callable[[], Optional[Tuple[int, int]]]] = None
+        self.refit = Refit(self, self.draw_if_stale)  # the owner of several views puts its own here
 
         # cache
         self._last_base: Optional[np.ndarray] = None
@@ -224,6 +248,7 @@ class ViewportCanvas(ttk.Frame):
         self._allow_overflow: bool = False
 
         self._canvas.bind("<Configure>", self._on_resize)
+        self._canvas.bind("<Map>", lambda _e: self._on_resize())
         self._canvas.bind("<Button-1>", self._on_click)
         self._canvas.bind("<MouseWheel>", self._on_mousewheel)
         self._canvas.bind("<Button-4>", self._on_mousewheel)
@@ -261,6 +286,17 @@ class ViewportCanvas(ttk.Frame):
 
     # -------- public API --------
 
+    def set_white_background(self, white: bool) -> None:
+        """White or the widget's own dark background; texts drawn on it follow."""
+        color = WHITE_HEX if white else self._dark_background
+        if color == self._background:
+            return
+        self._background = color
+        self._canvas.configure(background=color)
+        self._colorbar.set_background(color)
+        if self._last_base is not None:
+            self._render()
+
     def set_click_callback(self, cb: Optional[ClickCallback]) -> None:
         self._click_cb = cb
 
@@ -272,6 +308,58 @@ class ViewportCanvas(ttk.Frame):
 
     def set_capture_callback(self, cb: Optional[Callable[[], None]]) -> None:
         self._capture_cb = cb
+
+    def set_capture_button_visible(self, visible: bool) -> None:
+        """Show or hide the camera button (shown by default; the mosaic tiles hide it)."""
+        if visible:
+            self._capture_btn.place(relx=1.0, rely=1.0, x=-3, y=-3, anchor="se")
+        else:
+            self._capture_btn.place_forget()
+
+    def has_capture_button(self) -> bool:
+        return bool(self._capture_btn.winfo_manager())
+
+    def snapshot_image(self, *, crosshair: bool = True, title: bool = True) -> Optional[Image.Image]:
+        """RGB picture of the canvas as shown (image at its shown size and place, ROI outlines, title, crosshair)."""
+        state = self._render_state
+        if self._last_base is None or state is None:
+            return None
+        cw = max(int(self._canvas.winfo_width()), 1)
+        ch = max(int(self._canvas.winfo_height()), 1)
+        img_h, img_w, ox, oy, tw, th = state
+        base = np.asarray(self._last_base)
+        if np.iscomplexobj(base):
+            base = np.abs(base)
+        rgb = self._base_to_rgb(base, self._last_window)
+        rgb = self._composite_layers(rgb, self._last_layers)
+        if self._last_overlay is not None:
+            rgb = self._apply_overlay(rgb, self._last_overlay)
+        resampling = getattr(Image, "Resampling", Image)
+        resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
+        pic = Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample)
+        out = Image.new("RGB", (cw, ch), (255, 255, 255) if self._background == WHITE_HEX else (0, 0, 0))
+        out.paste(pic, (int(ox), int(oy)))
+        draw = ImageDraw.Draw(out)
+        for shape, r0, r1, c0, c1, color, label in self._roi_shapes:  # the persistent ROI outlines, not a preview
+            x0, x1 = ox + c0 * tw / img_w, ox + c1 * tw / img_w
+            y0, y1 = oy + (img_h - r1) * th / img_h, oy + (img_h - r0) * th / img_h
+            (draw.ellipse if shape == "ellipse" else draw.rectangle)((x0, y0, x1, y1), outline=color, width=2)
+            if label:
+                draw.text((x0 + 3, y0 - 13), label, fill=color)
+        if title and self._last_title:
+            draw.text(self._title_xy, self._last_title, fill=text_color(self._background))
+        rc = self._crosshair_rc
+        if crosshair and self._show_crosshair and rc is not None and 0 <= rc[0] < img_h and 0 <= rc[1] < img_w:
+            x = ox + (int(rc[1]) + 0.5) * tw / img_w
+            y = oy + (img_h - 1 - int(rc[0]) + 0.5) * th / img_h
+            st = self._crosshair_style
+            color = _hex(st["color"])
+            width = int(st["width"])
+            gap = float(CROSSHAIR_GAP_PX) if st["gap"] else 0.0
+            for seg in ((ox, y, max(ox, x - gap), y), (min(ox + tw, x + gap), y, ox + tw, y),
+                        (x, oy, x, max(oy, y - gap)), (x, min(oy + th, y + gap), x, oy + th)):
+                draw.line(seg, fill=color, width=width)
+        return out
 
     def capture_to_file(self, path: str | Path) -> bool:
         if self._last_base is None:
@@ -531,16 +619,25 @@ class ViewportCanvas(ttk.Frame):
                 pass
 
     def clear_lasso_outline(self) -> None:
+        self._lasso_outline = None
         try:
             self._canvas.delete("lasso")
         except Exception:
             pass
 
     def set_lasso_outline(self, points, *, closed: bool = False, color: str = "#ffcc00") -> None:
-        """Draw the lasso / polygon outline; ``points`` are image (row, col) pixel centres."""
+        """Draw the lasso / polygon outline; ``points`` are image (row, col) pixel centers."""
         self.clear_lasso_outline()
+        if points:
+            self._lasso_outline = (list(points), closed, color)  # a redraw draws it again
+            self._draw_lasso_outline()
+
+    def _draw_lasso_outline(self) -> None:
+        if self._lasso_outline is None:
+            return
+        points, closed, color = self._lasso_outline
         state = self._render_state
-        if state is None or not points:
+        if state is None:
             return
         img_h, img_w, ox, oy, tw, th = state
         if img_h <= 0 or img_w <= 0:
@@ -587,9 +684,11 @@ class ViewportCanvas(ttk.Frame):
         mm_per_px: Optional[float] = None,
         allow_overflow: bool = False,
         zoom_scale: Optional[float] = None,
+        zoom_fit: bool = False,
         window: Optional[Tuple[float, float]] = None,
         layers: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
     ) -> None:
+        self._zoom_fit = bool(zoom_fit)  # no shared scale: enlarge the fitted image by the zoom (mosaic tiles)
         self._last_base = np.asarray(base)
         self._last_title = str(title)
         self._last_res = (float(res[0]), float(res[1]))
@@ -624,20 +723,111 @@ class ViewportCanvas(ttk.Frame):
 
         self._render()
 
+    def set_direction_labels(self, labels: Optional[dict]) -> None:
+        """Texts for the middle of the left, right, top and bottom edge (None or empty: none); drawn by the next render."""
+        clean = {k: str(v) for k, v in dict(labels or {}).items() if k in ("left", "right", "top", "bottom") and v}
+        self._dir_labels = clean or None
+
+    def direction_label_texts(self) -> dict:
+        """The labels drawn now: side -> text."""
+        out = {}
+        for side, item in self._dir_label_ids.items():
+            try:
+                out[side] = str(self._canvas.itemcget(item, "text"))
+            except tk.TclError:
+                continue
+        return out
+
+    def direction_label_items(self) -> dict:
+        """The canvas item id of each drawn label: side -> id."""
+        return dict(self._dir_label_ids)
+
+    def _draw_direction_labels(self, cw: int, ch: int) -> None:
+        self._dir_label_ids = {}
+        if not self._dir_labels:
+            return
+        spots = {
+            "left": (6, ch // 2, "w"),
+            "right": (cw - 6, ch // 2, "e"),
+            "top": (cw // 2, 6, "n"),
+            "bottom": (cw // 2, ch - 6, "s"),
+        }
+        try:
+            bg = str(self._canvas.cget("background"))
+        except tk.TclError:
+            bg = "#000000"
+        for side, text in self._dir_labels.items():
+            x, y, anchor = spots[side]
+            item = self._canvas.create_text(
+                x, y, anchor=anchor, fill=text_color(bg), text=text, font=("TkDefaultFont", 10, "bold"), tags=("dirlabel",)
+            )
+            self._dir_label_ids[side] = item
+            box = self._canvas.bbox(item)
+            if box:
+                rect = self._canvas.create_rectangle(
+                    box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2, fill=bg, outline="", tags=("dirlabel",)
+                )
+                self._canvas.tag_lower(rect, item)
+        self._raise_direction_labels()
+
+    def _move_title_off_labels(self) -> None:
+        """A title that a direction label would cover (narrow view) goes to a line below that label."""
+        if self._title_id is None:
+            return
+        boxes = [self._canvas.bbox(item) for item in self._dir_label_ids.values()]
+        for box in sorted((b for b in boxes if b), key=lambda b: b[1]):
+            title = self._canvas.bbox(self._title_id)
+            x0, y0, x1, y1 = box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2  # the label's backing rectangle
+            if title and title[0] < x1 and x0 < title[2] and title[1] < y1 and y0 < title[3]:
+                self._canvas.move(self._title_id, 0, y1 + 1 - title[1])
+        x, y = self._canvas.coords(self._title_id)
+        self._title_xy = (int(x), int(y))
+
+    def _raise_direction_labels(self) -> None:
+        """Keep the labels (rectangle under text) above the crosshair, ROI outlines and image."""
+        if not self._dir_label_ids:
+            return
+        self._canvas.tag_raise("dirlabel")
+        for item in self._dir_label_ids.values():
+            self._canvas.tag_raise(item)
+
     def clear(self) -> None:
         self._last_base = None
         self._last_overlay = None
         self._last_layers = []
         self._canvas.delete("all")
+        self._lasso_outline = None
         self._tk_img = None
         self._img_id = None
         self._title_id = None
+        self._title_xy = TITLE_XY
+        self._dir_label_ids = {}
         self._render_state = None
         self._overlay_rgba = None
         self._overlay_tk_img = None
         self._overlay_img_id = None
         self._brush_preview_img_id = None
         self._brush_preview_tk_img = None
+
+    def set_fit_size_provider(self, fn: Optional[Callable[[], Optional[Tuple[int, int]]]]) -> None:
+        """``fn()`` returns the (width, height) the image is fitted to (mosaic: one size for every tile)."""
+        self._fit_size_fn = fn
+
+    def _fit_size(self) -> Tuple[int, int]:
+        cw, ch = self.get_canvas_size()
+        if self._fit_size_fn is not None:
+            try:
+                size = self._fit_size_fn()
+            except Exception:
+                size = None
+            if size is not None:
+                cw, ch = min(cw, int(size[0])), min(ch, int(size[1]))
+        return (cw, ch)
+
+    def _render_key(self) -> Tuple[int, int, int, int]:
+        cw, ch = self.get_canvas_size()
+        fw, fh = self._fit_size()
+        return (cw, ch, fw, fh)
 
     def get_canvas_size(self) -> Tuple[int, int]:
         try:
@@ -763,23 +953,35 @@ class ViewportCanvas(ttk.Frame):
 
     # -------- internal rendering --------
 
-    def _on_resize(self, *_: object) -> None:
+    def _on_resize(self, *events: object) -> None:
+        if events:
+            debug_log.event(self.debug_name, "configure %sx%s",
+                            getattr(events[0], "width", "?"), getattr(events[0], "height", "?"))
         if self._last_base is None:
+            return
+
+        # A Configure event for the size already rendered changes nothing: keep the mapping valid.
+        try:
+            size = self._render_key()
+        except tk.TclError:
+            return
+        if self._render_state is not None and size == getattr(self, "_rendered_size", None):
             return
 
         # Invalidate mapping while geometry is changing so painters don't stamp with stale state.
         self._render_state = None
+        self.refit.mark()
 
-        # Debounce resize to avoid excessive full renders.
-        if self._resize_job is not None:
-            try:
-                self.after_cancel(self._resize_job)
-            except Exception:
-                pass
-            self._resize_job = None
+    def stale(self) -> bool:
+        """True when the view has an image and a size that it is not drawn at."""
+        cw, ch = self.get_canvas_size()
+        if self._last_base is None or cw < 8 or ch < 8:
+            return False
+        return self._render_state is None or self._rendered_size != self._render_key()
 
-        # Schedule a render on the next idle tick (slightly delayed to coalesce rapid resizes).
-        self._resize_job = self.after(16, self._render)
+    def draw_if_stale(self) -> None:
+        if self.stale():
+            self._render()
 
     def _on_click(self, event: tk.Event) -> None:
         if self._click_cb is None or not self._click_enabled:
@@ -870,12 +1072,22 @@ class ViewportCanvas(ttk.Frame):
             pass
 
     def _render(self) -> None:
-        if self._resize_job is not None:
-            try:
-                self.after_cancel(self._resize_job)
-            except Exception:
-                pass
-            self._resize_job = None
+        if not debug_log.on():
+            self._render_now()
+            return
+        began = time.perf_counter()
+        self._render_now()
+        state = self._render_state
+        if state is not None and self._rendered_size is not None:
+            cw, ch = self.get_canvas_size()
+            debug_log.event(self.debug_name, "render canvas=%dx%d image=%dx%d ms=%.1f",
+                            cw, ch, state[4], state[5], (time.perf_counter() - began) * 1000.0)
+
+    def _render_now(self) -> None:
+        # A shown view waits for a pending refit; a view not shown takes no part in one.
+        if self.refit.due if self.winfo_manager() else self.refit.running:
+            self._rendered_size = None  # drawn when the step runs, or when it is shown
+            return
 
         prev_state = self._render_state
         # During live resize (especially on macOS), the canvas can report transient 1px sizes.
@@ -883,10 +1095,10 @@ class ViewportCanvas(ttk.Frame):
         cw = int(self._canvas.winfo_width())
         ch = int(self._canvas.winfo_height())
         if cw < 8 or ch < 8:
-            self._render_state = None
-            self._resize_job = self.after(16, self._render)
+            self._render_state = None  # not shown: its <Configure> marks the refit
             return
 
+        self._rendered_size = self._render_key()
         self._canvas.delete("all")
         # After delete("all"), all canvas items are gone - reset stored ids so layers recreate.
         self._img_id = None
@@ -917,8 +1129,11 @@ class ViewportCanvas(ttk.Frame):
         pil_img = Image.fromarray(np.flipud(base_rgb), mode="RGB")
 
         # cw/ch already computed at the start of _render()
-        cw = max(int(cw), 1)
-        ch = max(int(ch), 1)
+        base_cw, base_ch = cw, ch
+        fit_w, fit_h = self._fit_size()
+        used_key = (int(base_cw), int(base_ch), int(fit_w), int(fit_h))  # the fit this render really used
+        cw = max(int(fit_w), 1)
+        ch = max(int(fit_h), 1)
 
         # aspect from physical resolution if meaningful
         res_row, res_col = self._last_res
@@ -942,6 +1157,9 @@ class ViewportCanvas(ttk.Frame):
             else:
                 tw = cw
                 th = max(int(tw / aspect), 1)
+            if self._zoom_fit and self._zoom_scale > 1.0:
+                tw = max(int(round(tw * self._zoom_scale)), 1)
+                th = max(int(round(th * self._zoom_scale)), 1)
 
         # Pixel-perfect mode: do not enlarge beyond native pixel size.
         if not self._allow_upsample:
@@ -950,8 +1168,8 @@ class ViewportCanvas(ttk.Frame):
             tw = max(int(tw), 1)
             th = max(int(th), 1)
 
-        base_ox = (cw - tw) // 2
-        base_oy = (ch - th) // 2
+        base_ox = (base_cw - tw) // 2
+        base_oy = (base_ch - th) // 2
 
         # Keep the focus point (cursor or crosshair) anchored while zooming.
         pan_x, pan_y = self._pan_offset
@@ -990,6 +1208,7 @@ class ViewportCanvas(ttk.Frame):
         ox = int(round(float(ox) + self._pan_offset[0]))
         oy = int(round(float(oy) + self._pan_offset[1]))
         self._render_state = (int(base.shape[0]), int(base.shape[1]), int(ox), int(oy), int(tw), int(th))
+        self._rendered_size = used_key
 
         self._img_id = self._canvas.create_image(ox, oy, anchor="nw", image=self._tk_img)
 
@@ -997,10 +1216,14 @@ class ViewportCanvas(ttk.Frame):
         if self._overlay_rgba is not None:
             self._render_overlay_layer()
 
+        self._title_xy = TITLE_XY
         if self._last_title:
             self._title_id = self._canvas.create_text(
-                10, 10, anchor="nw", fill="#dddddd", text=self._last_title, font=("TkDefaultFont", 10, "bold")
+                *TITLE_XY, anchor="nw", fill=text_color(self._background), text=self._last_title,
+                font=("TkDefaultFont", 10, "bold")
             )
+        self._draw_direction_labels(cw, ch)
+        self._move_title_off_labels()
 
         if self._show_crosshair and self._crosshair_rc is not None:
             self._draw_crosshair(self._crosshair_rc[0], self._crosshair_rc[1])
@@ -1013,6 +1236,8 @@ class ViewportCanvas(ttk.Frame):
         for r0, c0, r1, c1, color, width in self._box_data:
             self.add_box(r0, c0, r1, c1, color=color, width=width)
         self._draw_shape()
+        self._draw_lasso_outline()
+        self._raise_direction_labels()
 
     def _render_overlay_layer(self) -> None:
         if self._overlay_rgba is None:
@@ -1158,6 +1383,10 @@ class ViewportCanvas(ttk.Frame):
         return out
 
     def _draw_crosshair(self, row: int, col: int) -> None:
+        self._draw_crosshair_items(row, col)
+        self._raise_direction_labels()
+
+    def _draw_crosshair_items(self, row: int, col: int) -> None:
         state = self._render_state
         if state is None:
             return

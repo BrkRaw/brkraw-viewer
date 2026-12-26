@@ -1,6 +1,6 @@
-"""Import of colour look-up-table files into a label index table (no GUI).
+"""Import of color look-up-table files into a label index table (no GUI).
 
-Formats (colour and name per index): ITK-SNAP label description (.txt), FreeSurfer ColorLUT
+Formats (color and name per index): ITK-SNAP label description (.txt), FreeSurfer ColorLUT
 (``idx name r g b a``), BIDS ``dseg.tsv`` (``index``, ``name``, optional ``color`` hex), 3D Slicer
 ``.ctbl`` (``idx name r g b a``), and the viewer's own ``.json`` table. The result is
 ``{index: {"name", "rgb", "visible"}}`` for indices >= 1 (index 0 is background).
@@ -23,7 +23,7 @@ def _read_text(src: Path) -> str:
     try:
         return src.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        raise ValueError(f"path: got {str(src)!r} that cannot be read ({exc}), expected a colour table file") from exc
+        raise ValueError(f"path: got {str(src)!r} that cannot be read ({exc}), expected a color table file") from exc
 
 
 def read_freesurfer_lut(path: Union[str, Path]) -> Dict[int, dict]:
@@ -43,12 +43,12 @@ def read_freesurfer_lut(path: Union[str, Path]) -> Dict[int, dict]:
             continue
         out[idx] = {"name": m.group(2), "rgb": (r, g, b), "visible": a > 0}
     if rows == 0:
-        raise ValueError(f"path: got {str(src)!r} with no colour rows, expected 'index name r g b a' lines")
+        raise ValueError(f"path: got {str(src)!r} with no color rows, expected 'index name r g b a' lines")
     return out
 
 
 def read_dseg_tsv(path: Union[str, Path]) -> Dict[int, dict]:
-    """BIDS dseg.tsv: columns ``index`` and ``name``; ``color`` (hex) is optional (palette colour if absent)."""
+    """BIDS dseg.tsv: columns ``index`` and ``name``; ``color`` (hex) is optional (palette color if absent)."""
     src = Path(path)
     rows = list(csv.DictReader(_read_text(src).splitlines(), delimiter="\t"))
     if not rows or "index" not in rows[0]:
@@ -71,7 +71,7 @@ def read_dseg_tsv(path: Union[str, Path]) -> Dict[int, dict]:
 
 
 def read_lut_file(path: Union[str, Path]) -> Dict[int, dict]:
-    """Read a colour table file by suffix and content; ValueError names a file that fits no format."""
+    """Read a color table file by suffix and content; ValueError names a file that fits no format."""
     src = Path(path)
     suffix = src.suffix.lower()
     if suffix == ".tsv":

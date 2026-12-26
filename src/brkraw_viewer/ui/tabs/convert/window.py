@@ -5,6 +5,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Optional, Any
 
+from brkraw import api as brkapi
+
 
 class ConvertTab:
     TITLE = "Convert"
@@ -59,12 +61,14 @@ class ConvertTab:
         self._convert_sidecar_format_var.trace_add("write", lambda *_: self._on_sidecar_change())
         self._use_viewer_orientation_var = tk.BooleanVar(master=parent, value=True)
         self._space_var = tk.StringVar(master=parent, value="scanner")
-        self._subject_type_var = tk.StringVar(master=parent, value="Biped")
+        self._subject_type_var = tk.StringVar(master=parent, value=brkapi.DEFAULT_SUBJECT_TYPE)
         self._pose_primary_var = tk.StringVar(master=parent, value="Head")
         self._pose_secondary_var = tk.StringVar(master=parent, value="Supine")
         self._flip_x_var = tk.BooleanVar(master=parent, value=False)
         self._flip_y_var = tk.BooleanVar(master=parent, value=False)
         self._flip_z_var = tk.BooleanVar(master=parent, value=False)
+        # brkraw convert -F (flatten_fg); follows the Viewer's Flatten frame groups toggle until it is changed here
+        self._flatten_var = tk.BooleanVar(master=parent, value=False)
         self._use_viewer_check: Optional[ttk.Checkbutton] = None
         self._flip_x_check: Optional[ttk.Checkbutton] = None
         self._flip_y_check: Optional[ttk.Checkbutton] = None
@@ -259,6 +263,10 @@ class ConvertTab:
         self._flip_y_check.pack(side=tk.LEFT, padx=(6, 0))
         self._flip_z_check = ttk.Checkbutton(flip_row, text="Z", variable=self._flip_z_var)
         self._flip_z_check.pack(side=tk.LEFT, padx=(6, 0))
+        self._flatten_check = ttk.Checkbutton(
+            flip_row, text="Flatten frame groups (-F)", variable=self._flatten_var
+        )
+        self._flatten_check.pack(side=tk.LEFT, padx=(18, 0))
 
         # The hook state (name, Apply, options) is the one in the top bar; this line only shows it.
         hook_frame = ttk.LabelFrame(convert_left, text="", padding=(6, 6))
@@ -571,7 +579,12 @@ class ConvertTab:
             sidecar_enabled=self._convert_sidecar_var.get(),
             sidecar_format=self._convert_sidecar_format_var.get(),
             use_viewer_orientation=self._use_viewer_orientation_var.get(),
+            flatten_fg=bool(self._flatten_var.get()),
         )
+
+    def set_flatten(self, enabled: bool) -> None:
+        """The Viewer's Flatten frame groups toggle is the default of the -F option here."""
+        self._flatten_var.set(bool(enabled))
 
     def _refresh_hook_line(self) -> None:
         name = (self._hook_name_var.get() or "").strip()

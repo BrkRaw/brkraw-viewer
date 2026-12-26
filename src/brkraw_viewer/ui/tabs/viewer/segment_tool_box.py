@@ -1,7 +1,7 @@
 """The "Segment tool" section of the Viewer tab's side panel.
 
 Holds the paint tool buttons (brush, eraser, fill; Undo on the same row), the brush shape, size and label
-colour, the label index table and the label Plot button. The three buttons join the ROI tool's crosshair,
+color, the label index table and the label Plot button. The three buttons join the ROI tool's crosshair,
 square and circle in ONE exclusive mouse-tool group: ``tool_var`` is shared with the ROI tool box
 (roi_tool_box.py), which arbitrates the mouse; exactly one of the six is pressed.
 """
@@ -17,6 +17,8 @@ from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, two
 from brkraw_viewer.ui.tabs.viewer.paint_tool import PaintTool
 
 PAINT_TOOLS = ("brush", "eraser", "fill", "lasso")
+LEAVE_HINT = "Press again or Esc to leave"
+LEAVE_TIP = "press again or Esc to leave"
 
 
 class SegmentToolBox(ttk.Frame):
@@ -25,17 +27,26 @@ class SegmentToolBox(ttk.Frame):
         self._callbacks = callbacks
         self._listener: Optional[Callable[[], None]] = None
         self._tool_command: Optional[Callable[[], None]] = None
+        self._scan_selector: Optional[Callable[[], None]] = None
+        self.ended_by_scan = False  # the tool that ended itself last was ended by another scan
         two_columns(self)
         self.tool_var = tk.StringVar(master=self, value="crosshair")  # the pressed tool of the shared group
         self.paint = PaintTool(self, callbacks=callbacks, master=self, on_activate=self._paint_ended)
         self.paint.frame.grid(row=0, column=0, columnspan=2, sticky="ew")
         self.tool_buttons: dict[str, ttk.Radiobutton] = {}
-        for idx, (tool, tip) in enumerate(zip(PAINT_TOOLS, ("Brush", "Eraser", "Fill", "Lasso / polygon (double-click closes)"))):
+        names = ("Brush", "Eraser", "Fill", "Lasso / polygon (double-click closes)")
+        tips = (f"Brush ({LEAVE_TIP})", f"Eraser ({LEAVE_TIP})", f"Fill ({LEAVE_TIP})",
+                f"Lasso / polygon (double-click closes; {LEAVE_TIP})")
+        for idx, (tool, name) in enumerate(zip(PAINT_TOOLS, names)):
             btn = icon_toggle(
-                self.paint.tool_row, tool, tip, variable=self.tool_var, value=tool, command=self._on_button
+                self.paint.tool_row, tool, name, variable=self.tool_var, value=tool, command=self._on_button
             )
+            btn.tooltip.text = tips[idx]  # type: ignore[attr-defined]
             btn.grid(row=0, column=idx, sticky="ns", padx=(0 if idx == 0 else COL_GAP // 2, 0))
             self.tool_buttons[tool] = btn
+        # how to leave a tool; the line is there (empty) without one, so nothing jumps
+        self.hint = ttk.Label(self.paint.tool_row, text="", font="TkSmallCaptionFont")
+        self.hint.grid(row=1, column=0, columnspan=12, sticky="w")
         # Plot sits in the section's one button row (Add Remove Rename, Plot, Save label...)
         self.plot_button = icon_button(self.paint.bar, "plot", "Plot", self._on_plot)
         self.paint.layout_buttons(self.plot_button)
@@ -48,6 +59,24 @@ class SegmentToolBox(ttk.Frame):
     def set_tool_command(self, command: Optional[Callable[[], None]]) -> None:
         """``command()`` runs when one of this section's tool buttons was pressed (the ROI tool box)."""
         self._tool_command = command
+
+    def set_scan_selector(self, selector: Optional[Callable[[], None]]) -> None:
+        """``selector()`` selects the scan's row in Layers (the side panel's Layers box)."""
+        self._scan_selector = selector
+
+    def show_hint(self, on: bool) -> None:
+        self.hint.configure(text=LEAVE_HINT if on else "")
+
+    def leave(self, *, select_scan: bool) -> None:
+        """A paint tool was left: drop its own empty layer; ``select_scan`` selects the scan in Layers."""
+        if self.painting:
+            return  # a tool was started again meanwhile
+        handler = getattr(self._callbacks, "on_viewer_paint_leave", None)
+        if callable(handler):
+            handler()
+        if select_scan and self._scan_selector is not None:
+            self._scan_selector()
+        self.refresh()
 
     @property
     def painting(self) -> bool:
@@ -63,21 +92,29 @@ class SegmentToolBox(ttk.Frame):
         self.paint.set_drawing(tool in PAINT_TOOLS, tool)
 
     def ensure_target(self) -> bool:
-        """An editable label layer is the paint target; make a new one (index 1) when there is none.
+        """An editable label layer is the paint target: the selected one, else the one painted last,
+        else a new one (index 1).
 
         False when nothing can be painted on (no scan shown).
         """
         getter = getattr(self._callbacks, "viewer_paint_state", None)
         state = getter() if callable(getter) else {}
-        if state.get("enabled"):
+        if state.get("target", state.get("enabled")):
+            return True
+        resume = getattr(self._callbacks, "on_viewer_paint_resume", None)
+        if callable(resume) and resume():
+            self.refresh()
             return True
         handler = getattr(self._callbacks, "on_viewer_paint_new_layer", None)
         if not state.get("can_new") or not callable(handler):
             return False
         try:
-            handler()
+            made = handler()
         except ValueError:
             return False
+        mark = getattr(self._callbacks, "on_viewer_paint_auto_layer", None)
+        if callable(mark) and made is not None:
+            mark(made)
         self.refresh()
         return bool(self._enabled())
 
@@ -102,8 +139,9 @@ class SegmentToolBox(ttk.Frame):
         else:
             self.apply_tool()
 
-    def _paint_ended(self) -> None:
-        """The paint widgets turned painting off (no editable label layer any more): back to crosshair."""
+    def _paint_ended(self, other_scan: bool = False) -> None:
+        """The paint widgets turned painting off (no editable label layer selected, or another scan)."""
+        self.ended_by_scan = other_scan
         self.tool_var.set("crosshair")
         self._notify()
 

@@ -2,7 +2,7 @@ name: Release On Merge
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   workflow_dispatch:
     inputs:
       tag:
@@ -36,6 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -43,15 +44,7 @@ jobs:
           # Default outputs
           echo "changed=false" >> "$GITHUB_OUTPUT"
 
-          # Only proceed for merge commits ("Merge pull request ...").
-          # Read commit message from git to avoid workflow expression escaping issues.
-          merge_msg=$(git log -1 --pretty=%B "${SHA}" || true)
-          if [[ "${merge_msg}" != Merge\ pull\ request* ]]; then
-            echo "Not a merge commit. Skipping."
-            exit 0
-          fi
-
-          # Find the PR associated with this merge commit and ensure it has the 'release' label.
+          # Find the PR associated with this commit and ensure it has the 'release' label.
           api="https://api.github.com/repos/${REPO}/commits/${SHA}/pulls"
           pr_json=$(curl -fsSL \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -95,6 +88,11 @@ jobs:
             exit 1
           fi
           
+          if [[ "${GITHUB_REF_NAME}" == "main" && ! "${version}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "Prerelease ${version} on main is never tagged. Skipping."
+            exit 0
+          fi
+
           latest_tag=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
           if [[ -n "${latest_tag}" && "${latest_tag#v}" == "${version}" ]]; then
             echo "Version ${version} already released as ${latest_tag}. Skipping."
@@ -117,6 +115,12 @@ jobs:
         env:
           TAG: ${{ steps.manual.outputs.value || steps.version.outputs.value }}
         run: python3 scripts/verify_release_version.py --tag "$TAG"
+      # A version without a section in RELEASE_NOTES.md stops here, before its tag exists.
+      - name: Check the release notes section
+        if: ${{ steps.version.outputs.changed == 'true' || steps.manual.outputs.changed == 'true' }}
+        env:
+          TAG: ${{ steps.manual.outputs.value || steps.version.outputs.value }}
+        run: python3 scripts/release_notes_section.py --tag "$TAG" --output "$RUNNER_TEMP/release_notes.md"
       - name: Create and push tag
         if: ${{ steps.version.outputs.changed == 'true' || steps.manual.outputs.changed == 'true' }}
         run: |
@@ -133,4 +137,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ steps.manual.outputs.value || steps.version.outputs.value }}"
-          gh workflow run release.yml -f tag="$tag"
+          # Start release.yml from the tag (--ref), not from the branch this run
+          # started on: release.yml and the installer workflows it triggers must
+          # be the copies of the tagged tree. Without --ref, main copies ran and
+          # built installers with main dependency pins.
+          gh workflow run release.yml --ref "$tag" -f tag="$tag"

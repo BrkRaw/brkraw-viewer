@@ -9,11 +9,15 @@ that tells it when a new scene is needed.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Optional
 
 import numpy as np
 
+from brkraw_viewer.core import brainmask as _brainmask
 from brkraw_viewer.core import colormaps as _colormaps
+from brkraw_viewer.core.composite import effective_ranges
+from brkraw_viewer.core.direction_labels import axis_direction_labels
 from brkraw_viewer.core import render3d as r3d
 from brkraw_viewer.core.resample import Grid, SpaceMismatchError, grid_matrix, sample_slice
 from brkraw_viewer.core.window import default_window
@@ -47,6 +51,10 @@ class View3DMixin:
         layer = lays.get(layer_id)
         if layer.kind == "rgb":
             return ()
+        labels_map = self._3d_labels_map(layer)
+        if labels_map is not None:  # drawn as a label layer: no mode with other colors
+            present = labels_map[1]
+            return r3d.layer_3d_choices("label", None, not present.size or int(present[-1]) <= 1)
         mask = None
         if layer.kind == "label":
             data = self._layer_data.get(layer_id)
@@ -59,6 +67,21 @@ class View3DMixin:
                     cache[key] = r3d.is_mask_volume(self._first3d(data, 0))
                 mask = cache[key]
         return r3d.layer_3d_choices(layer.kind, None, mask)
+
+    def _3d_labels_map(self, layer: Any) -> Optional[tuple]:
+        """``(map name, labels present)`` of an image layer (the shown scan too) colored with a saved map
+        of N colors, else None."""
+        if layer.kind != "image":
+            return None
+        base = self._layers.base
+        if base is not None and layer.id == base.id:
+            cmap = self._ul_cmap if self._underlay_usable() else self.state.viewer.style.cmap
+            data = self._viewer_volume
+        else:
+            cmap, data = layer.cmap, self._layer_data.get(layer.id)
+        if data is None or not _colormaps.is_labels(cmap):
+            return None
+        return cmap, self._labels_present(layer.id, data)
 
     def _row_3d(self, layer_id: str) -> dict:
         """Fields of a Layers-box row for the 3D row: ``choices3d``, ``mode3d``, ``in3d``, ``labels3d``, ``tf3d``, ``glass3d``."""
@@ -81,6 +104,14 @@ class View3DMixin:
             push(self.viewer_3d_scene, self.viewer_3d_key())
         except Exception:
             logger.debug("3D push failed", exc_info=True)
+
+    def _reveal_3d(self) -> None:
+        """Turning the 3D view on must show it: the 1x3 layout has no 3D cell, so switch to 2x2."""
+        try:
+            if self.viewport_layout_state()["layout"] == "1x3":  # type: ignore[attr-defined]
+                self.set_viewport_layout(layout="2x2")  # type: ignore[attr-defined]
+        except Exception:
+            logger.debug("could not reveal the 3D view", exc_info=True)
 
     def on_viewer_layer_3d(self, layer_id: str, **fields: Any) -> None:
         """Set 3D options of a layer (``mode``, ``labels``, ``tf``, ``glass``); every field is checked first."""
@@ -107,6 +138,8 @@ class View3DMixin:
         if "glass" in fields:
             new["glass"] = bool(fields["glass"])
         self._opts3d()[layer_id] = new
+        if new.get("mode", r3d.OFF) != r3d.OFF:
+            self._reveal_3d()
         self._render_viewer_views()
 
     def on_viewer_3d_preset(self, name: str) -> None:
@@ -123,15 +156,84 @@ class View3DMixin:
                 cur["mode"] = on[0]
                 cur["glass"] = True
                 self._opts3d()[lay.id] = cur
+                self._reveal_3d()
         self._render_viewer_views()
+
+    # ----- one click on, cut-away -----
+
+    def on_viewer_3d_turn_on(self) -> bool:
+        """The "Turn on 3D" button: the first layer (bottom first, visible ones first) that can be drawn in 3D
+        gets its 3D mode, as with the "3D" row of the Layers box. False when no layer can."""
+        layers = list(self._layers)
+        for lay in [x for x in layers if x.visible] + [x for x in layers if not x.visible]:
+            on = [c for c in self.viewer_3d_choices(lay.id) if c != r3d.OFF]
+            if not on:
+                continue
+            if not lay.visible:
+                self._layers.update(lay.id, visible=True)
+            current = self.viewer_layer_3d(lay.id)["mode"]
+            self.on_viewer_layer_3d(lay.id, mode=current if current in on else on[0])
+            return True
+        return False
+
+    def viewer_3d_cut(self) -> dict:
+        """The cut-away: ``clip`` ((lo, hi) fractions of X, Y, Z) and ``mask`` (rough brain mask on)."""
+        return {"clip": self.__dict__.get("_3d_clip", r3d.FULL_CLIP), "mask": bool(self.__dict__.get("_3d_mask_on"))}
+
+    def on_viewer_3d_clip(self, axis: str, lo: float, hi: float) -> None:
+        """Keep only ``lo``..``hi`` (fractions) of the axis ``"x"``, ``"y"`` or ``"z"`` in the 3D view."""
+        if axis not in ("x", "y", "z"):
+            raise ValueError(f"axis: got {axis!r}, expected 'x', 'y' or 'z'")
+        lo, hi = float(lo), float(hi)
+        if not 0.0 <= lo <= hi <= 1.0:
+            raise ValueError(f"clip: got {(lo, hi)}, expected 0 <= lo <= hi <= 1")
+        clip = list(self.viewer_3d_cut()["clip"])
+        clip["xyz".index(axis)] = (lo, hi)
+        self.__dict__["_3d_clip"] = tuple(clip)
+        self._push_3d()
+
+    def on_viewer_3d_mask(self, on: bool) -> None:
+        """Hide the voxels outside a rough brain mask of the base layer in the 3D view."""
+        self.__dict__["_3d_mask_on"] = bool(on)
+        self._push_3d()
+
+    def on_viewer_3d_cut_reset(self) -> None:
+        self.__dict__["_3d_clip"] = r3d.FULL_CLIP
+        self.__dict__["_3d_mask_on"] = False
+        self._push_3d()
+
+    def _3d_base_index(self) -> tuple:
+        """Which 3D volume of the base scan is shown."""
+        st = self.state.viewer
+        extra = self._fg_tuple() if self._fg is not None else tuple(st.extra_indices or ())
+        return (int(st.frame_index), str(extra))
+
+    def _3d_brain_mask(self, grid: Grid) -> Optional[np.ndarray]:
+        layers = list(self._layers)
+        if not layers or layers[0].kind == "rgb":
+            return None
+        key = (id(self._viewer_volume), self._3d_base_index(), grid.shape, grid.affine.tobytes())
+        cached = self.__dict__.get("_3d_brain_cache")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        vol = self._3d_volume(layers[0], 0, grid, nearest=False)
+        mask = None
+        if vol is not None and tuple(vol.shape) == tuple(grid.shape):
+            mask = _brainmask.brain_mask(vol)
+        self.__dict__["_3d_brain_cache"] = (key, mask)
+        return mask
 
     def viewer_3d_label_choices(self, layer_id: str) -> list:
         """``[(value, name)]`` of the labels of an atlas layer, for the Labels popup."""
-        data = self._layer_data.get(layer_id)
-        if data is None:
-            return []
-        vol = self._first3d(data, 0)
-        vals = np.unique(np.rint(np.nan_to_num(np.asarray(vol, dtype=np.float64), nan=0.0)).astype(np.int64))
+        labels_map = self._3d_labels_map(self._layers.get(layer_id)) if layer_id in self._layers.ids() else None
+        if labels_map is not None:
+            vals = labels_map[1]
+        else:
+            data = self._layer_data.get(layer_id)
+            if data is None:
+                return []
+            vol = self._first3d(data, 0)
+            vals = np.unique(np.rint(np.nan_to_num(np.asarray(vol, dtype=np.float64), nan=0.0)).astype(np.int64))
         names = self._layer_label_names.get(layer_id, {})
         return [(int(v), str(names.get(int(v), ""))) for v in vals if int(v) > 0]
 
@@ -142,7 +244,7 @@ class View3DMixin:
         cached = self.__dict__.get("_3d_settings_cache")
         now = time.monotonic()
         if cached is not None and now - cached[0] < 2.0:
-            return cached[1]
+            return self._on_background_3d(cached[1])
         try:
             from ..services.viewer_config import load_viewer_config
 
@@ -152,7 +254,13 @@ class View3DMixin:
         sub = cfg.get("view3d") if isinstance(cfg, dict) else None
         out = r3d.settings_from_config(sub)
         self.__dict__["_3d_settings_cache"] = (now, out)
-        return out
+        return self._on_background_3d(out)
+
+    def _on_background_3d(self, settings: r3d.Settings3D) -> r3d.Settings3D:
+        """The Control box's White background wins over ``view3d.background``; on Black the config applies."""
+        if self.viewer_background() == "white":
+            return replace(settings, background=r3d.BACKGROUNDS["white"])
+        return settings
 
     # ----- the scene -----
 
@@ -193,13 +301,63 @@ class View3DMixin:
                 src = self._viewer_volume if pos == 0 else self._layer_data.get(lay.id)
                 parts.append((lay.id, id(src), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
                               tuple(o.get("tf") or ()), bool(o.get("glass")), float(lay.alpha), lay.cmap, lay.window,
-                              lay.interpolation, int(st.frame_index), str(st.space)))
+                              self._3d_signed_key(lay, pos), lay.interpolation, int(st.frame_index), str(st.space),
+                              _colormaps.revision(), (self._3d_labels_map(lay) or (None,))[0],
+                              tuple(sorted(self._layer_custom_colors.get(lay.id, {}).items()))
+                              if lay.kind == "label" else ()))
             g = self._3d_grid()
             gkey = (g.shape, g.affine.tobytes()) if g is not None else None
-            return (tuple(parts), id(self._viewer_volume), gkey, tuple(sorted(self.viewer_3d_settings().__dict__.items(), key=str)))
+            cut = self.viewer_3d_cut()
+            ckey = (cut["clip"], cut["mask"], self._3d_base_index() if cut["mask"] else None)
+            return (tuple(parts), id(self._viewer_volume), gkey,
+                    tuple(sorted(self.viewer_3d_settings().__dict__.items(), key=str)), ckey)
         except Exception:
             logger.debug("3D key failed", exc_info=True)
             return ()
+
+    def _3d_signed_key(self, lay: Any, pos: int) -> tuple:
+        s = self._style_state(lay.id) if pos == 0 else {"negative": lay.negative, "neg_cmap": lay.neg_cmap,
+                                                        "neg_window": lay.neg_window}
+        return (s["negative"], s["neg_cmap"], s["neg_window"])
+
+    @staticmethod
+    def _3d_tf(cmap: str, tf: Any) -> Any:
+        """The opacity curve times the alpha of a saved map with transparent parts; else ``tf`` as given."""
+        alpha = _colormaps.alpha(cmap)
+        if alpha is None:
+            return tf
+        pts = sorted((float(x), float(a)) for x, a in (tf or ((0.0, 0.0), (1.0, 1.0))))
+        x = np.linspace(0.0, 1.0, 256)
+        y = np.interp(x, [p for p, _ in pts], [a for _, a in pts]) * alpha
+        return tuple(zip(x.tolist(), y.tolist()))
+
+    @staticmethod
+    def _3d_signed_layers(vol: np.ndarray, mode: str, window: tuple, signed: dict, *, cmap: str,
+                          opacity: float, tf: Any, name: str, glass: bool = False) -> list:
+        """One ``Layer3D`` per side of a signed map: the negative side renders ``-vol`` over its magnitudes.
+
+        MIP and Composite: the opacity curve is pinned to 0 at Low, so the band between the two sides stays
+        transparent. Surface and atlas: the surface of the voxels at or beyond Low, in the color of the map's
+        High end.
+        """
+        pts = sorted((float(x), float(a)) for x, a in (tf or ((0.0, 0.0), (1.0, 1.0))))
+        first = float(np.interp(0.0, [x for x, _ in pts], [a for _, a in pts]))
+        pts = [(0.0, 0.0), (1e-6, first)] + [p for p in pts if p[0] > 1e-6]
+        pos, neg = effective_ranges(window, True, signed["neg_window"])
+        out = []
+        for data, rng, table in ((vol, pos, cmap), (-vol, neg, signed["neg_cmap"])):
+            if rng is None:
+                continue
+            lut = _colormaps.lut(table)
+            if mode in ("mip", "composite"):
+                out.append(r3d.Layer3D(data, mode=mode, lut=lut, vmin=rng[0], vmax=rng[1],
+                                       opacity=opacity, tf=View3DMixin._3d_tf(table, tuple(pts)), name=name))
+                continue
+            top = tuple(int(c) for c in lut[255])
+            mask = ((data >= rng[0]) & (data > 0)).astype(np.uint8)
+            out.append(r3d.Layer3D(mask, mode=mode, lut=lut, opacity=opacity, glass=glass, color=top,
+                                   label_colors=np.asarray([(0, 0, 0), top], dtype=np.uint8), name=name))
+        return out
 
     def _3d_grid(self) -> Optional[Grid]:
         """The common grid: the underlay's render grid when one is drawn, else the shown scan's grid."""
@@ -210,13 +368,26 @@ class View3DMixin:
             pass
         return self._display_grid()
 
+    def viewer_3d_axis_labels(self) -> Optional[list]:
+        """``direction_labels.axis_direction_labels`` of the grid drawn in 3D; None without a usable affine."""
+        try:
+            grid = self._3d_grid()
+            if grid is None or (self._viewer_raw_affine is None and not self._ul_active()):
+                return None
+            return axis_direction_labels(grid.affine, grid.space)
+        except Exception:
+            return None
+
     def _3d_volume(self, lay: Any, pos: int, grid: Grid, nearest: bool) -> Optional[np.ndarray]:
         """The layer's 3D frame in the common grid (float32; NaN outside the layer), cached."""
         base_frame = int(self.state.viewer.frame_index)
         shown = self._display_grid()
         if pos == 0:
             src = np.asarray(self._viewer_volume)
-            if src.ndim > 4:
+            if self._fg is not None and src.ndim > 4:
+                # several frame groups, the whole series is held: the volume of the shown frame (flattened or not)
+                vol = np.asarray(src[(slice(None),) * 3 + self._fg_tuple()], dtype=np.float32)
+            elif src.ndim > 4:
                 extras = list(self.state.viewer.extra_indices or [])
                 sl: list = [slice(None)] * 3 + [min(max(base_frame, 0), src.shape[3] - 1)]
                 for k in range(4, src.ndim):
@@ -266,16 +437,20 @@ class View3DMixin:
             if mode is None:
                 continue
             try:
-                vol = self._3d_volume(lay, pos, grid, nearest=lay.kind == "label")
+                labels_map = self._3d_labels_map(lay)
+                vol = self._3d_volume(lay, pos, grid, nearest=lay.kind == "label" or labels_map is not None)
                 if vol is None or tuple(vol.shape) != tuple(grid.shape):
                     continue
                 if pos == 0:
                     style = self._style_state(lay.id)
                     cmap, alpha = style["cmap"], float(style["alpha"])
                     window = style.get("used") or style.get("window")
+                    signed = style
                 else:
                     cmap, alpha = lay.cmap, float(lay.alpha)
-                    window = self._layer_window(lay, self._layers.frame_for(lay.id, int(self.state.viewer.frame_index)), vol)
+                    window = None if labels_map is not None else self._layer_window(
+                        lay, self._layers.frame_for(lay.id, int(self.state.viewer.frame_index)), vol)
+                    signed = {"negative": lay.negative, "neg_cmap": lay.neg_cmap, "neg_window": lay.neg_window}
                 alpha = min(max(alpha, 0.0), 1.0)
                 if lay.kind == "label":
                     layers3d.append(r3d.Layer3D(
@@ -283,12 +458,24 @@ class View3DMixin:
                         labels=o.get("labels"), label_colors=self._3d_label_table(lay, vol), name=lay.name,
                         color=self._3d_mask_color(lay),
                     ))
+                elif labels_map is not None:
+                    table = _colormaps.saved_labels_table(*labels_map)
+                    layers3d.append(r3d.Layer3D(
+                        vol, mode=mode, opacity=alpha, glass=bool(o.get("glass")), labels=o.get("labels"),
+                        label_colors=table, name=lay.name,
+                        color=tuple(int(c) for c in table[1]) if len(table) > 1 else None,
+                    ))
                 else:
                     if window is None:
                         window = default_window(vol)
+                    if signed["negative"]:
+                        layers3d.extend(self._3d_signed_layers(
+                            vol, mode, window, signed, cmap=cmap, opacity=alpha, tf=o.get("tf"), name=lay.name,
+                            glass=bool(o.get("glass"))))
+                        continue
                     layers3d.append(r3d.Layer3D(
                         vol, mode=mode, lut=_colormaps.lut(cmap), vmin=float(window[0]), vmax=float(window[1]),
-                        opacity=alpha, tf=o.get("tf") or None, name=lay.name,
+                        opacity=alpha, tf=self._3d_tf(cmap, o.get("tf") or None), name=lay.name,
                     ))
             except Exception as exc:
                 logger.warning("3D layer %s skipped: %s", getattr(lay, "id", "?"), exc, exc_info=True)
@@ -298,14 +485,22 @@ class View3DMixin:
             res = tuple(float(np.linalg.norm(grid.affine[:3, k])) for k in range(3))
         else:
             res = tuple(float(v) for v in (getattr(self, "_viewer_res", None) or (1.0, 1.0, 1.0)))
-        return r3d.Scene(layers3d, spacing=res, settings=self.viewer_3d_settings())
+        cut = self.viewer_3d_cut()
+        mask = None
+        if cut["mask"]:
+            try:
+                mask = self._3d_brain_mask(grid)
+            except Exception as exc:
+                logger.warning("3D brain mask skipped: %s", exc, exc_info=True)
+        clip = None if cut["clip"] == r3d.FULL_CLIP else cut["clip"]
+        return r3d.Scene(layers3d, spacing=res, settings=self.viewer_3d_settings(), clip=clip, mask=mask)
 
     def _3d_label_table(self, lay: Any, vol: np.ndarray) -> Optional[np.ndarray]:
         data = self._layer_data.get(lay.id)
         try:
             colors = self._label_colors(lay, data if data is not None else vol)
             top = int(max(colors)) if colors else 0
-            table = _colormaps.label_colour_table(top + 1).copy()
+            table = _colormaps.label_color_table(top + 1).copy()
             for k, rgb in colors.items():
                 if 0 <= int(k) <= top:
                     table[int(k)] = rgb

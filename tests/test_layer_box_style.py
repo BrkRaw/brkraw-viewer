@@ -1,4 +1,4 @@
-"""Layer box (spec F): colormaps, colour tables, histogram, pop-up placement and the controller style path.
+"""Layer box (spec F): colormaps, color tables, histogram, pop-up placement and the controller style path.
 
 Pure parts (core/colormaps, core/lutfiles, core/histogram, popup_position) need no display; the controller
 parts reuse the faked-worker fixture of tests/test_underlay.py (a 10 x 8 x 4 phantom).
@@ -43,11 +43,11 @@ def test_new_colormaps_are_offered_and_have_known_ends():
     assert tuple(cm.lut("RdBu")[0]) == (103, 0, 31) and tuple(cm.lut("RdBu")[255]) == (5, 48, 97)
     assert tuple(cm.lut("twilight")[0]) == tuple(cm.lut("twilight")[255])  # cyclic
     mid = cm.lut("coolwarm")[128].astype(int)
-    assert abs(int(mid[0]) - int(mid[2])) < 20 and mid.min() > 200  # light grey in the middle
+    assert abs(int(mid[0]) - int(mid[2])) < 20 and mid.min() > 200  # light gray in the middle
     for name in ("viridis", "magma", "inferno", "cividis"):  # sequential: brighter at the top
         t = cm.lut(name).astype(int).sum(axis=1)
         assert t[255] > t[0]
-    assert np.array_equal(cm.lut("not-a-map"), cm.lut("gray"))  # unknown names give grey
+    assert np.array_equal(cm.lut("not-a-map"), cm.lut("gray"))  # unknown names give gray
 
 
 def test_old_colormaps_unchanged():
@@ -55,7 +55,7 @@ def test_old_colormaps_unchanged():
     assert tuple(cm.lut("hot")[255]) == (255, 255, 255) and tuple(cm.lut("red")[255]) == (255, 0, 0)
 
 
-def test_labels_rgba_has_distinct_colours_and_zero_is_transparent():
+def test_labels_rgba_has_distinct_colors_and_zero_is_transparent():
     plane = np.array([[0, 1, 2], [3, np.nan, -4]], dtype=float)
     rgb, a = cm.labels_rgba(plane, alpha=0.5)
     assert rgb.shape == (2, 3, 3) and a.shape == (2, 3)
@@ -66,7 +66,7 @@ def test_labels_rgba_has_distinct_colours_and_zero_is_transparent():
     assert not hidden.any()
 
 
-# ----- colour table files -----
+# ----- color table files -----
 
 def test_itksnap_table(tmp_path):
     f = tmp_path / "t.txt"
@@ -92,7 +92,7 @@ def test_slicer_ctbl(tmp_path):
     assert t[1] == {"name": "liver", "rgb": (255, 192, 203), "visible": True} and t[2]["rgb"] == (10, 20, 30)
 
 
-def test_bids_dseg_tsv_with_and_without_colour(tmp_path):
+def test_bids_dseg_tsv_with_and_without_color(tmp_path):
     f = tmp_path / "atlas_dseg.tsv"
     f.write_text("index\tname\tcolor\n0\tbackground\t#000000\n1\tcortex\t#FF8000\n2\tstriatum\t\n")
     t = read_lut_file(f)
@@ -144,7 +144,7 @@ def test_popup_is_right_aligned_below_above_and_clamped():
     assert popup_position((200, 100), (700, 740, 80, 24), main, screen) == (580, 638)  # no room below: above
     assert popup_position((300, 100), (10, 300, 40, 24), main, screen)[0] == 0  # clamped at the left
     assert popup_position((200, 100), (900, 300, 80, 24), main, screen)[0] == 780  # right edge 980, still inside
-    assert popup_position((200, 100), None, main, screen) == (400, 350)  # centred over the main window
+    assert popup_position((200, 100), None, main, screen) == (400, 350)  # centered over the main window
     ox = popup_position((200, 100), (1750, 300, 40, 24), main, (1000, 0, 1000, 800))
     assert 1000 <= ox[0] <= 1800  # the other monitor's box
 
@@ -274,7 +274,7 @@ def test_underlay_row_takes_the_style_controls(uenv):
     assert uenv.viewer_style_info(base_id)["cmap"] == "inferno"
 
 
-# ----- label layers follow their table; colour table import -----
+# ----- label layers follow their table; color table import -----
 
 def _label_layer(ctl):
     grid = ctl._display_grid()
@@ -286,7 +286,7 @@ def _label_layer(ctl):
 def test_label_layer_shows_its_source_and_imports_a_table(uenv, tmp_path):
     lid, data = _label_layer(uenv)
     info = uenv.viewer_style_info(lid)
-    assert info["source"] == "Label table (Segment tool)" and info["interpolation"] == "nearest"
+    assert info["source"] == "Label table" and info["interpolation"] == "nearest"
     assert info["discrete"] is True and uenv.viewer_style_histogram(lid) is None
     with pytest.raises(LayerError):  # a label layer is sampled nearest only
         uenv.set_display_style(lid, interpolation="linear")

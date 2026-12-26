@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 import tkinter as tk
 import os
@@ -7,10 +8,12 @@ from pathlib import Path
 
 from brkraw.core import config as config_core
 from brkraw_viewer.app.services.viewer_config import REGISTRY_PATH_ENV
+from brkraw_viewer.utils import debug_log
 
 _ICON_REF: tk.PhotoImage | None = None
 
-WINDOW_WIDTH = 1350
+# 1350 plus the 30 px fold strip of the left panel, so the views keep their width.
+WINDOW_WIDTH = 1380
 WINDOW_HEIGHT = 640
 MIN_WIDTH = 800
 MIN_HEIGHT = 600
@@ -35,7 +38,7 @@ def fit_geometry(
 
     Returns ``(width, height, x, y, min_width, min_height)``. The size is the request capped by
     the area minus ``margin`` on every side, the minimum size is capped the same way, and the
-    window is centred in the area and never leaves it.
+    window is centered in the area and never leaves it.
     """
     ax, ay, aw, ah = (int(v) for v in area)
     max_w = max(aw - 2 * margin, 1)
@@ -191,11 +194,16 @@ def run_app(
     reco_id: int | None = None,
     info_spec: str | Path | None = None,
     registry: str | Path | None = None,
+    debug: bool = False,
 ) -> None:
     from brkraw_viewer.app.controller import ViewerController
     from brkraw_viewer.ui.main import MainWindow
 
+    debug = debug or debug_log.env_enabled()
+    log_file = debug_log.enable() if debug else None
     root = tk.Tk()
+    if debug:
+        debug_log.start_line(root, log_file)
 
     # ---- window metadata ----
     root.title("BrkRaw Viewer")
@@ -219,7 +227,14 @@ def run_app(
             pass
         os.environ[REGISTRY_PATH_ENV] = str(registry_path)
     controller = ViewerController()
-    MainWindow(root, controller)
+    window = MainWindow(root, controller)
+    # The last session: only the look is restored, never a dataset.
+    try:
+        if root.tk.call("tk", "windowingsystem") == "aqua":  # Cmd+Q does not send WM_DELETE_WINDOW
+            root.createcommand("tk::mac::Quit", window._on_close)
+        controller.restore_session()
+    except Exception:
+        logging.getLogger("brkraw.viewer").warning("Could not restore the last session", exc_info=True)
 
     # Defer centering until layout stabilizes to avoid snapping to a corner.
     root.after(50, lambda: center_on_current_monitor(root))

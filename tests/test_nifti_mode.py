@@ -71,7 +71,8 @@ def test_open_nifti_file_shows_the_file_in_nifti_mode_with_status_rows(env, tmp_
     assert ctrl.state.viewer.space == "subject_ras"
     rows = {r[0]: r[1] for r in spy.rows[-1]}
     assert rows["Dims"] == "6 x 6 x 4 x 3" and rows["Voxel size"] == "2 x 2 x 2 mm"
-    assert rows["TR"] == "1.5 s (sidecar)" and rows["Affine"] == "sform"
+    assert rows["TR"] == "1.5 s" and rows["Affine"] == "sform"
+    assert {r[0]: r for r in spy.rows[-1]}["TR"][3] == "sidecar"
     assert ctrl.space_locked() and spy.locks[-1][0] is True
     data, affine = ctrl.viewer_api.layers.get_image()
     assert data.shape == (6, 6, 4, 3) and np.allclose(affine, A2)
@@ -190,7 +191,7 @@ def test_dseg_with_a_table_opens_as_a_label_layer_with_that_table(env, tmp_path)
     assert ctrl.__dict__["_layer_lut_source"][ids[1]] == "sub-01_dseg.tsv"
 
 
-def test_label_layer_without_a_table_uses_palette_colours(env, tmp_path):
+def test_label_layer_without_a_table_uses_palette_colors(env, tmp_path):
     ctrl = env
     ctrl._view = _Spy()
     _save(tmp_path / "base.nii.gz")

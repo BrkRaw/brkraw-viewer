@@ -1,3 +1,281 @@
+# Release v0.6.0
+
+Date: 2026-12-24
+
+This is the final release of 0.6.0.
+
+Requires brkraw >=0.6.2,<0.7
+
+Changes since 0.5.0
+
+Summary
+
+- New layouts: 2x2, a single view and a Mosaic of slices, beside the three views in a row.
+- A new 3D view with an axis guide and a cut-away, drawn by a faster engine that comes with the viewer.
+- Easier ROI and painting work, with a Timecourse panel under the views.
+- Color maps for positive and negative values, a color map editor, and a color bar that you can save.
+- A large scan opens at once as a preview, and the viewer comes back as you left it.
+
+What you see
+
+Window and layout
+- Layouts: 1x3 (the default), 2x2, single view and Mosaic. In Mosaic you set the orientation, slices, columns and order.
+- The control boxes are in a side panel on the right. Orientation is at the top of the left panel. Panels and boxes fold.
+- The next start looks like the last session, and the Presets menu saves named settings. No dataset is reopened.
+
+Images and colors
+- The values shown are now scaled values, not the stored numbers.
+- A layer can have a positive and a negative color map. The Colormap panel has a color map editor, with random colors for labels.
+- A color bar stands right of the views; you can save it as a PNG picture. The background can be black or white.
+- You can switch on direction labels at the edges of the views.
+
+Labels and ROIs
+- One square ROI tool, which can also cover the slice before and after. ROI and paint tools also work on Mosaic tiles.
+- Fast paint strokes no longer leave gaps, and painting can be limited to a value range. Press Esc to leave a tool.
+
+Timecourse
+- A panel under the views shows the crosshair voxel, each ROI and each label, with statistics and CSV export.
+
+3D
+- MIP, composite, mask and atlas surfaces and a glass brain. Turn, move and zoom the view, and save a PNG picture.
+- Press an end of the axis guide to look from that side. Cut away along X, Y and Z, or hide what lies outside a rough brain mask.
+
+Movies
+- Play or save a movie along the frames or along X, Y or Z, as APNG or GIF. Stop goes back to where you began.
+
+Loading
+- A scan with many frames first shows its first frame. Full load reads all of it, with a progress bar and Cancel.
+- Scans with five or more dimensions can be viewed, and frame groups can be flattened.
+- "ParaVision session..." in the Load menu opens a dataset that is open in ParaVision.
+- The converter hook is not applied until you press Apply. A setting can turn it on by default.
+
+Installation
+- The faster 3D engine comes with the viewer on common computers; no extra option is needed.
+- The plugin manager lets you choose pip or uv and says which one it uses.
+
+Extensions
+- Extensions open from the Extensions menu, each in its own window; the Extensions tab is gone.
+- For extension writers: viewer API 1.3 offers much more to read and control, and spells the key "color".
+
+Changes since 0.6.0rc1
+
+- A scan without a recorded subject type is now shown as Quadruped (was Biped), as brkraw 0.6.2 reads it.
+- This applies in the view and in the Convert tab. For a human scan, choose Biped by hand.
+- It needs brkraw 0.6.2.
+
+Known limits
+
+- The Apple Silicon installer was built and its files were checked, but it was not installed and started automatically. Reports are welcome at https://github.com/brkraw/brkraw-viewer/issues.
+- The ParaVision session entry was tested with a stand-in for ParaVision, not on a console. Reports are welcome at the same address.
+- For rodent scans of ParaVision 5.1, the Type is now right by default. The Pose may still need to be set by hand.
+
+# Release v0.6.0rc1
+
+Date: 2026-12-24
+
+This is the first release candidate of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b4
+
+Summary
+
+- The side panel is clearer: colors have a panel of their own, and Orientation is at the top of the left panel.
+- ROI and paint tools work in Mosaic, drawing is easier, and the 3D view has an axis guide.
+- You can save the color bar as a picture and load a dataset that is open in ParaVision.
+
+What you see
+
+- A new Colormap panel below Control holds the negative map, the color strip, the color bar switch and the colormap editor. It is folded at first.
+- Orientation is at the top of the left panel, above the scan list, and is folded at first.
+- Each color setting is in one place: colormap, range and opacity in Control, the rest in the Colormap panel.
+- Label plots show whole label names where there is room, and the label list and the table have matching widths.
+- The TR line shows the value without the parameter name. Point at it to see where the value comes from.
+- Mosaic: the ROI tool and the paint tools work on the tiles. End sets the last slice, and Order turns the slices round by direction.
+- The 3D view has an axis guide at the top left. Press one of its ends to look from that side.
+- Drawing tools: when you release the button, the crosshair goes to that point.
+- Press the tool button again or press Esc to leave a tool. Leaving a paint tool goes back to the scan.
+- Fast strokes on tilted layers no longer have gaps.
+- Only values between: Brush, Fill and Lasso can paint only the voxels in a value range that you set.
+- The colormap editor makes random colors for N labels. You can apply them to a label layer.
+- The color bar is as high as the views and has the color of the window.
+- You can save the color bar as a PNG file in a size that you choose.
+- A new "ParaVision session..." entry in the Load menu loads a dataset that is open in ParaVision.
+- The manual has new pictures of the window with real data.
+- Closing the window while the views are being redrawn no longer shows errors.
+- The Apple Silicon installer for macOS is now built on an Intel Mac.
+- The texts of the program and the manual are now in American spelling.
+- For extension writers: in viewer API 1.3, rois.list() gives "color" instead of "colour", and plots.show takes "color" and still reads "colour" with a warning.
+- The faster 3D engine is now installed with the viewer; no extra option is needed.
+
+Known limits
+
+- The Apple Silicon installer was built and its files were checked, but it was not installed and started automatically. Reports are welcome at https://github.com/brkraw/brkraw-viewer/issues.
+- The ParaVision session entry was tested with a stand-in for ParaVision, not on a console. Reports are welcome at the same address.
+- Rodent scans of ParaVision 5.1 may need Type and Pose set by hand.
+
+# Release v0.6.0b4
+
+Date: 2026-12-23
+
+This is the fourth beta of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b3
+
+Summary
+
+- The viewer comes back as you left it, and you can keep named presets.
+- White background, one-click 3D with a cut-away, and positive and negative colour maps with a colour map editor.
+- Label plots moved into the Timecourse panel, a debug log for problem reports, and the faster 3D engine comes with the installers.
+
+What you see
+
+- The next start looks like the last session: window size, panels, layout, orientation, colour maps and ranges, 3D choice, speed and background. No dataset is reopened.
+- A new Presets menu in the top bar: Save current as..., apply a saved preset, Delete, Reset to defaults.
+- While a NIfTI image is shown, the session and presets leave Space and Flip alone.
+- Background: Black | White in the Control box switches the slice views, the mosaic, the 3D view and the saved pictures and movies.
+- 3D movies on a white or grey background are no longer darkened.
+- A Turn on 3D button in the empty 3D view.
+- A Cut icon in the 3D view: cut away along X, Y and Z, and hide what lies outside a rough brain mask.
+- A Colormap card in the Layer box: a positive and a negative map, each with its own range, and a colour bar right of the views.
+- A colour map editor: your own colour stops, White or Transparent at Low, Steps, Save and Save as pair.
+- New colour maps: white-based maps (reds-w, blues-w, greens-w, grays-w, purples-w, hot-w) and cool, spring, summer, autumn, winter, copper, bone.
+- In an added image layer, values below zero are no longer drawn while the range Low is 0 or above.
+- The label plots are in a new Labels tab of the Timecourse panel; the separate label plot window is gone.
+- A debug log: brkraw viewer --debug or BRKRAW_VIEWER_DEBUG=1; file paths in it are written as <path>.
+- pip install brkraw-viewer[accel] installs the Rust engine for the 3D view; the Windows and macOS installers include it.
+- After each added ROI is drawn, the status line says how many voxels it has.
+- With many ROIs the Voxel tab stays visible, and the button for hidden tabs no longer covers the statistics.
+- In a narrow window the slice sliders take two lines, so every slider stays usable.
+- The title of a narrow view, the text of the colour map editor and the row of a label layer are no longer cut or covered, and plot axis numbers are exact enough to read their position.
+- After a change of layout or window size the views are drawn once, and the Preview / Full load box settles at once.
+- The Config tab no longer lists two cache settings that had no effect (viewer.cache.enabled, viewer.cache.max_items).
+- Extensions: viewer API 1.2 with layers.list_colormaps, get_style and set_style for signed colour maps, and "labels" in timecourse.selected.
+
+# Release v0.6.0b3
+
+Date: unreleased
+
+This is the third beta of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b2
+
+Summary
+
+- The Timecourse panel is much taller and has its statistics and Export CSV beside the plot.
+- The ROI button and the ROI list read better, and drawing an ROI on a preview loads the frames by itself.
+- In a preview, the controls that need every frame are off; the hook is no longer applied until you ask; and the Windows and macOS installers are built correctly again.
+
+What you see
+
+- The timecourse plot is much higher: the statistics and Export CSV sit beside it.
+- Plot labels: the y labels no longer overlap and are distinct; the frame axis shows whole frames.
+- The ROI button carries the word ROI and shows when it is on; the ROI list shows whole mean values.
+- Drawing an ROI on a preview loads all frames by itself and then shows the timecourse.
+- In a preview the controls that need all frames are off (tooltip "needs Full load"): the Frame slider, its entry and arrows, the frame-group sliders, Play, Stop, fps and Save movie on the Frame axis, and the Frame choice in the Save movie dialog. 0.6.0b2 saved a movie that repeated the first frame.
+- Playback and Save movie along X, Y and Z work in a preview, and Save movie never starts a Full load. A single-volume scan has nothing turned off.
+- Play and Pause react to every click.
+- The converter hook's Apply starts off for every scan you open; the new setting viewer.hook.auto_apply (Config tab, Viewer > Display, default off) restores the old behaviour.
+- A click on a scan, reco or NIfTI file highlights it at once with a busy cursor and then opens it; quick clicks open only the last one.
+- The plugin manager columns fit their content, and a cut description shows in full on hover.
+- New "Installer: Auto / pip / uv" choice in the plugin manager (setting viewer.plugins.installer, default auto), with a line saying which installer and Python are used.
+- The Layer box has a Range choice "Volume | Scan": the histogram and span come from the shown volume or from all frames of the scan; Scan needs a Full load.
+- The window also fits on Linux systems with a tall default font: no cut boxes and no hidden slider arrows.
+- The Windows and macOS installers are built with the brkraw version that the release needs; there were no installers for 0.6.0b2.
+- The Timecourse panel folds with a strip over its whole width at its top edge, like the right side panel; folded, only the strip stays. The "Timecourse" button is gone.
+- Voxel, ROI1, ROI2, ... are real tabs with the ROI colour and the close mark inside the tab; the last tab "+" adds an ROI. With many ROIs the mouse wheel over the tabs steps through them.
+- After an ROI is drawn the status line says how many voxels it has.
+- The user guide has new screenshots of the 0.6.0b3 window.
+- The mosaic layout: tiles edge to edge without gaps, the crosshair only on the selected slice, drawing tools on a tile, one screenshot button that saves the whole mosaic as one PNG, Shift + wheel zooms all tiles. 0.6.0b1 and 0.6.0b2 were missing these.
+- The left panel (scan list or NIfTI file navigator) folds with a strip at its inner edge, like the right panel; 0.6.0b1 and 0.6.0b2 were missing this. Open or folded and the width are remembered.
+- The Control box is at the top of the right panel and open at the start; Orientation starts folded.
+- The 1x3 layout is back and is the default; the layout icons are 1x3, 2x2, single, mosaic. A layout saved earlier is kept; 3D on in 1x3 switches to 2x2.
+- The Timecourse panel has its statistics, Y axis choice and Export CSV in one column at the right of the plot; with many ROIs a button at the end of the tab strip lists the hidden tabs.
+- The Control box is tighter (Crosshair, Direction labels, Zoom), and the Opacity value in the Layer frame is a field you can type in.
+- At start the right side panel is as wide as its contents need, so no horizontal scroll bar shows when the window has room; a double-click on the sash gives that width again.
+- The slice sliders shrink with the window, so both arrow buttons always show.
+- A drag redraws the selected ROI; with no ROI selected (Voxel tab) a drag adds a new ROI and never overwrites one.
+- New "±1 slice" checkbox right of + Add ROI in the ROI tool box (three slices are covered when on): the ROI also covers the slice before and after (fewer at the edge); the voxel count, statistics, timecourse and CSV cover all its slices, and the CSV names them in a "# slices:" line. The choice is remembered.
+- The Plot button of the ROI box is gone: selecting an ROI row or its tab shows its timecourse.
+- The Preview badge and Full load button stand on the Frame line, left of the Frame label; the Frame slider gets shorter to make room, and the box moves to its own line below only when the window is too narrow.
+- New view picker Y Z X 3D beside the layout icons in the single layout (the layout icons themselves were only redrawn).
+- Every change of view fits the image to the width or height of its pane.
+- After switching the layout, the picked view or the window size, the image always fills its pane, also on a slow computer.
+- New "Direction labels" checkbox in the Control box (x+ x- y+ y- z+ z- in the scanner space, L R, A P, S I in subject RAS), with a small background so the crosshair does not run through a label; the choice is remembered.
+- Play and Save movie buttons beside the Frame slider, and a new Stop button right of Play: it ends the playback and goes back to the index where it began; Pause stays where it is. Another axis, a manual move of the slider or another scan end the playback where it is.
+- The columns of the scan list and the ROI table fill their width: no empty space before the colour mark or after Mean.
+- Viewer API 1.1 for extensions: rois.selected, rois.update and ROI thickness, api.timecourse, api.loading, api.movie.export, view.layout, view.single_view, view.fit() and view.direction_labels, and the events roi_selected, load_changed and layout_changed. Test api.api_version. The Space buttons in Orientation follow a change made with api.view.space.
+
+# Release v0.6.0b2
+
+Date: unreleased
+
+This is the second beta of 0.6.0.
+
+Requires brkraw >=0.6.2b1,<0.7
+
+Changes since 0.6.0b1
+
+Summary
+
+- Timecourse panel under the views, one square ROI tool, slider arrows, playback and movie export on any axis, and an Extensions menu with one window per extension.
+- Preview and Full load now cover 5-D scans and scans outside the first preview path; study and scan open read less.
+
+New features
+
+- Timecourse panel (WI-0634): a collapsible panel directly under the views of the Viewer tab, in a resizable split. Tabs: Voxel (crosshair voxel), one per ROI (ROI1, ROI2, ...) with a colour swatch and a delete button, and "+". It is folded until the first ROI is drawn. It replaces the per-ROI plot windows; mean, standard-error band, n, tSNR, lost-frame marker, y range and CSV export are kept, and 3D data shows the statistics read-out.
+- One square ROI tool (WI-0634): the crosshair/square/circle toggles became the crosshair and one "ROI" toggle plus "+ Add ROI". A drag redraws the selected ROI and its tab updates at once; "+" adds the next ROI. The circle ROI is gone from the UI; ROI masks and the CSV format are unchanged.
+- Slider arrows (WI-0636): X, Y, Z, Frame and the extra-dimension sliders have left and right arrow buttons; a click steps one index and holding repeats, clamped at the range ends.
+- Playback and movie export (WI-0636): play/pause and fps next to the Frame slider, restored from 0.5.0b8 and extended to slices. An axis box (Frame, X, Y, Z) picks the stepped axis, and the Save movie dialog has an Axis choice; range and fps apply to it. Formats are APNG (lossless, default) and GIF; no interpolation.
+- Extensions menu (WI-0635): the Extensions tab is removed. An "Extensions" menu right of the Hook controls lists the installed extensions; each opens in its own window, and picking an open one raises it.
+- 5-D scans (WI-0622, A-0018): preview and Full load work for 5-D scans, with an option to flatten frame groups (also a convert option, as `brkraw convert -F`).
+- Wider preview and scaled values (WI-0620): preview, Full load and slope/offset-scaled values also for scans outside the first preview path (frames off the frame axis, truncated 2dseq, archive Full load).
+
+Changes
+
+- Preview first and Full load (WI-0617, office#386): preview badge, Full load button with progress and cancel, notices for features that need every frame, and the scan cache used by the worker. Scan cache service (WI-0615) bounded by `viewer.cache.max_gb` (WI-0616 documents it).
+- Faster open (WI-0612, office#379): opening a study reads metadata only, opening a scan reads the first volume, and there is no exit cache walk.
+- Version 0.6.0b2 requires brkraw >=0.6.2b1,<0.7 (WI-0639).
+- Documentation: docs/user/viewer.md describes the Timecourse panel, the ROI tool, slider arrows, playback and movie export, and the Extensions menu. docs/user/plugins.md and docs/user/examples.md describe the Extensions menu.
+
+# Release v0.6.0b1
+
+Date: unreleased
+
+This is the first beta of 0.6.0.
+
+Requires brkraw >=0.6.1rc3,<0.7
+
+Changes since 0.6.0a1
+
+Summary
+
+- Optional Rust accelerator for the 3D view (`brkraw-viewer[accel]`); numpy stays the default fallback.
+- The fixes of 0.5.0rc2 are carried over into the 0.6 line.
+
+New features
+
+- Accelerator (WI-0316, WI-0481): install `brkraw-viewer[accel]` to add the `brkraw-viewer-accel` wheel (0.6.0b1). The 3D view then renders MIP, composite, mask surface and atlas surfaces with the Rust kernel. Parity tests compare it with the numpy path in every mode. Measured on a 128^3 volume, 256x256 image, 8 CPUs: full quality is 6.2x to 10.7x faster with 8 threads (about 0.7 s down to under 0.1 s per render); fast quality gains 1.1x to 3.9x, because the time there is mostly Python-side preparation shared by both engines.
+- Without the accelerator nothing changes. Set `BRKRAW_VIEWER_3D=numpy` to force the numpy path. See docs/user/viewer.md.
+- Preview first (office#386): opening a scan shows its first volume with a "Preview 1/N" badge. Features that need every frame (frame slider past frame 0, ROI timecourse and series, label plot, tSNR) show "Full load needed" until a Full load. Scans with several slice packs, frames not on the last axis or a truncated 2dseq keep the full read.
+- Full load: a button (and a scan-row menu entry) with progress and Cancel. A hook with `frame_range` previews; other hooks run the whole reconstruction as a cancellable Full load with a notice.
+- Scan cache: plain-folder 2dseq is memory-mapped in place; archive, network and hook data are cached under `<cache>/viewer/scans`, bounded by `viewer.cache.max_gb` (default 20, 0 = no bound). Reopening a scan with a valid entry opens it fully loaded.
+
+Changes
+
+- Displayed values: the viewer shows slope/offset-scaled values (per frame where Bruker gives per-frame values), the same in preview and Full load. Earlier versions showed the stored 2dseq integers. See docs/user/viewer.md.
+
+Fixes carried over from 0.5.0rc2
+
+- Layer card (WI-0348): the Layer card spans the full width of the side panel; an empty ROI list and an empty Segment table keep the white Treeview field background.
+- Icons (WI-0349): vector icons for the Layers row, the paint and ROI tools, the gear and hook options, and a rotating-arrow reload button in the top bar. The layout toggles and the 3D corner icons are unchanged from 0.6.0a1.
+- Release model: `main` keeps only final releases; prereleases are tags on `release/X.Y.Z` (see docs/dev/releasing.md).
+
 # Release v0.6.0a1
 
 Date: 2026-12-03

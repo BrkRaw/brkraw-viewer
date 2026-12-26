@@ -9,7 +9,7 @@ from brkraw_viewer.app.controller.dataset import (
     strip_bruker_prefix,
 )
 from brkraw_viewer.ui.main.sidebar import Sidebar
-from brkraw_viewer.ui.main.status_panel import WARN_COLOUR, StatusPanel
+from brkraw_viewer.ui.main.status_panel import WARN_COLOR, StatusPanel
 
 ROWS = [
     {"id": 1, "protocol": "Localizer", "method": "FLASH", "method_full": "Bruker:FLASH", "recos": [(1, "Image")]},
@@ -182,7 +182,7 @@ def test_no_selected_lines_or_recos_box(tk_roots):
         tk_roots.destroy(root)
 
 
-def test_status_panel_rows_and_warning_colour(tk_roots):
+def test_status_panel_rows_and_warning_color(tk_roots):
     root = tk_roots()
     root.deiconify()
     try:
@@ -191,7 +191,7 @@ def test_status_panel_rows_and_warning_colour(tk_roots):
         panel.set_rows([("Space", "Subject RAS"), ("Frames", "5 of 10", True), ("TR", "-", False)])
         root.update()
         assert panel.value_of("Frames") == "5 of 10" and panel.value_of("RGB") is None
-        warn_labels = [w for _a, w in panel._widgets if str(w.cget("foreground")) == WARN_COLOUR]
+        warn_labels = [w for _a, w in panel._widgets if str(w.cget("foreground")) == WARN_COLOR]
         assert len(warn_labels) == 1 and warn_labels[0].cget("text") == "5 of 10"
         panel.set_rows([("Space", "Scanner")])
         root.update()

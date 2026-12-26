@@ -71,7 +71,7 @@ def map_shared_array(name: str, shape: Tuple[int, ...], dtype: str) -> np.ndarra
 
     This hands the mapping from ``SharedMemory`` to the array. If this Python's
     ``SharedMemory`` does not have the expected parts, it falls back to one copy (the old
-    behaviour) and still removes the block.
+    behavior) and still removes the block.
     """
     dt = np.dtype(dtype)
     count = int(np.prod(shape, dtype=np.int64)) if len(shape) else 1

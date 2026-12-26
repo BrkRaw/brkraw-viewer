@@ -5,6 +5,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from .deferred_open import DeferredOpen
+from ..components.tooltip import CellTip
 from .status_panel import StatusPanel
 
 # Column key -> (heading, default width, anchor). The ID lives in the tree column (#0) so that recos can
@@ -33,57 +35,6 @@ def _scan_iid(sid: int) -> str:
     return f"s{int(sid)}"
 
 
-class _RowTip:
-    """Hover tooltip for one tree cell (the full method name)."""
-
-    def __init__(self, tree: ttk.Treeview, text_at: Callable[[int, int], str], delay_ms: int = 500) -> None:
-        self.tree = tree
-        self.text_at = text_at
-        self.delay = delay_ms
-        self._after: Optional[str] = None
-        self._tip: Optional[tk.Toplevel] = None
-        self._key: Any = None
-        tree.bind("<Motion>", self._motion, add="+")
-        tree.bind("<Leave>", self._hide, add="+")
-        tree.bind("<ButtonPress>", self._hide, add="+")
-
-    def _motion(self, event: Any) -> None:
-        text = self.text_at(event.x, event.y)
-        key = (self.tree.identify_row(event.y), text)
-        if key == self._key:
-            return
-        self._hide()
-        self._key = key
-        if text:
-            self._after = self.tree.after(self.delay, lambda: self._show(text, event.x_root, event.y_root))
-
-    def _show(self, text: str, x: int, y: int) -> None:
-        self._after = None
-        try:
-            tip = tk.Toplevel(self.tree)
-            tip.wm_overrideredirect(True)
-            tip.wm_geometry(f"+{x + 12}+{y + 14}")
-            tk.Label(tip, text=text, background="#ffffe0", relief="solid", borderwidth=1, padx=4).pack()
-            self._tip = tip
-        except tk.TclError:
-            self._tip = None
-
-    def _hide(self, _event: object = None) -> None:
-        if self._after is not None:
-            try:
-                self.tree.after_cancel(self._after)
-            except tk.TclError:
-                pass
-            self._after = None
-        if self._tip is not None:
-            try:
-                self._tip.destroy()
-            except tk.TclError:
-                pass
-            self._tip = None
-        self._key = None
-
-
 class Sidebar(ttk.Frame):
     """Scan tree (recos as child rows) with optional columns, and the Status panel below it."""
 
@@ -96,6 +47,7 @@ class Sidebar(ttk.Frame):
         get_prefs: Optional[Callable[[], Mapping[str, Any]]] = None,
         on_prefs_change: Optional[Callable[[dict], None]] = None,
         on_use_underlay: Optional[Callable[[int, int], None]] = None,
+        on_full_load: Optional[Callable[[int, int], None]] = None,
     ) -> None:
         super().__init__(master, padding=(0, 0, 8, 0))
         self.columnconfigure(0, weight=1)
@@ -105,6 +57,7 @@ class Sidebar(ttk.Frame):
         self._on_select_reco = on_select_reco
         self._on_prefs_change = on_prefs_change
         self._on_use_underlay = on_use_underlay
+        self._on_full_load = on_full_load
         self._scan_ids: list[int] = []
         self._disabled: set[int] = set()
         self._recos: dict[int, list[tuple[int, str]]] = {}
@@ -148,20 +101,28 @@ class Sidebar(ttk.Frame):
         self.tree.configure(
             yscrollcommand=self._yscroll, xscrollcommand=self._auto(self._sb_x)
         )
-        self.tree.heading("#0", text="ID", anchor="center")
+        self.tree.heading("#0", text="ID", anchor="e")
         self.tree.column("#0", width=self._widths.get("id", ID_WIDTH), minwidth=36, anchor="e", stretch=False)
         for key, (title, width, anchor) in COLUMNS.items():
             self.tree.heading(key, text=title, anchor=anchor)
             self.tree.column(key, width=self._widths.get(key, width), minwidth=30, anchor=anchor, stretch=False)
+        self._proto_base = int(self._widths.get("protocol", COLUMNS["protocol"][1]))  # the saved width, never the filled one
+        self.tree.column("protocol", minwidth=self._proto_base, stretch=True)  # native fill: the free width goes here
+        self._press_width = int(self.tree.column("protocol", "width"))
+        self._sep_press = False
+        self._sep_protocol = False
         self._apply_columns()
+        self._border = self._measure_border()
 
+        self._opener = DeferredOpen(self.tree)
         self.tree.bind("<<TreeviewSelect>>", self._handle_select)
         self.tree.bind("<Button-3>", self._on_right_click)
+        self.tree.bind("<ButtonPress-1>", self._on_press, add="+")
         self.tree.bind("<ButtonRelease-1>", self._on_release, add="+")
         self.tree.bind("<<TreeviewOpen>>", self._on_tree_open, add="+")
         self.tree.bind("<<TreeviewClose>>", self.hide_reco_block, add="+")
-        self.tree.bind("<Escape>", self.hide_reco_block, add="+")
-        self.winfo_toplevel().bind("<Escape>", self.hide_reco_block, add="+")
+        self.tree.bind("<Escape>", self._escape_block, add="+")
+        self.winfo_toplevel().bind("<Escape>", self._escape_block, add="+")
         self.tree.bind("<Configure>", self._place_block, add="+")
         self._col_vars: dict[str, tk.BooleanVar] = {}
         self._menu = tk.Menu(self, tearoff=False)
@@ -173,9 +134,10 @@ class Sidebar(ttk.Frame):
             )
         self._row_menu = tk.Menu(self, tearoff=False)
         self._row_menu.add_command(label="Use as underlay", command=self._use_underlay)
+        self._row_menu.add_command(label="Full load", command=self._full_load)
         self._row_target: tuple[Optional[int], Optional[int]] = (None, None)
         self.tree.tag_configure("disabled", foreground="#9a9a9a")
-        self._tip = _RowTip(self.tree, self.tooltip_at)
+        self._tip = CellTip(self.tree, self.tooltip_at)
 
         self.status_panel = StatusPanel(self)
         self.status_panel.grid(row=1, column=0, sticky="ew")
@@ -204,6 +166,40 @@ class Sidebar(ttk.Frame):
         self.hide_reco_block()
         self.tree.configure(displaycolumns=list(DEFAULT_COLUMNS) + list(self._shown_optional))
 
+    def _column_sum(self) -> int:
+        total = int(self.tree.column("#0", "width"))
+        for key in self.shown_columns():
+            total += int(self.tree.column(key, "width"))
+        return total
+
+    def _measure_border(self) -> int:
+        try:
+            return max(0, int(self.tree.winfo_reqwidth()) - self._column_sum())
+        except Exception:
+            return 0
+
+    def _refill_protocol(self) -> None:
+        """After a column change set Protocol so the shown columns fill the inner width (once, no update)."""
+        try:
+            if not self.tree.winfo_ismapped():
+                return
+            inner = int(self.tree.winfo_width()) - self._border
+            others = self._column_sum() - int(self.tree.column("protocol", "width"))
+            self.tree.column("protocol", width=max(self._proto_base, inner - others))
+        except Exception:
+            pass
+
+    def _on_press(self, event: Any) -> None:
+        """A heading separator is pressed: free the Protocol minwidth so the drag can shrink it."""
+        self._sep_press = False
+        self._sep_protocol = False
+        if self.tree.identify_region(event.x, event.y) == "separator":
+            self._sep_press = True
+            # only the Protocol column's own right separator may change the base width
+            self._sep_protocol = self.tree.identify_column(event.x) == self._display_column_id("protocol")
+            self._press_width = int(self.tree.column("protocol", "width"))
+            self.tree.column("protocol", minwidth=30)
+
     def shown_columns(self) -> list[str]:
         """Column keys now displayed after the ID column."""
         return list(DEFAULT_COLUMNS) + list(self._shown_optional)
@@ -219,12 +215,14 @@ class Sidebar(ttk.Frame):
         if key in self._col_vars:
             self._col_vars[key].set(key in self._shown_optional)
         self._apply_columns()
+        self._refill_protocol()
         self._save_prefs()
 
     def column_widths(self) -> dict[str, int]:
         out = {"id": int(self.tree.column("#0", "width"))}
         for key in COLUMNS:
             out[key] = int(self.tree.column(key, "width"))
+        out["protocol"] = int(self._proto_base)  # the base width, not the filled one
         return out
 
     def prefs(self) -> dict:
@@ -260,8 +258,15 @@ class Sidebar(ttk.Frame):
 
     def _use_underlay(self) -> None:
         sid, rid = self._row_target
+        self._opener.flush()
         if sid is not None and callable(self._on_use_underlay):
             self._on_use_underlay(int(sid), int(rid if rid is not None else 1))
+
+    def _full_load(self) -> None:
+        sid, rid = self._row_target
+        self._opener.flush()
+        if sid is not None and callable(self._on_full_load):
+            self._on_full_load(int(sid), int(rid if rid is not None else 1))
 
     def _on_right_click(self, event: Any) -> Optional[str]:
         region = self.tree.identify_region(event.x, event.y)
@@ -274,6 +279,7 @@ class Sidebar(ttk.Frame):
                 return "break"
             try:
                 self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
+                self._row_menu.entryconfigure(1, state="normal" if callable(self._on_full_load) else "disabled")
                 self._row_menu.tk_popup(event.x_root, event.y_root)
             finally:
                 self._row_menu.grab_release()
@@ -288,9 +294,15 @@ class Sidebar(ttk.Frame):
 
     def _on_release(self, event: Any) -> None:
         region = self.tree.identify_region(event.x, event.y)
-        if region == "separator":
+        if self._sep_press:  # finish the press on any release, wherever the pointer is
+            self._sep_press = False
+            width = int(self.tree.column("protocol", "width"))
+            if self._sep_protocol and width != self._press_width:
+                self._proto_base = width  # the user's width is the base
+            self._sep_protocol = False
+            self.tree.column("protocol", minwidth=self._proto_base)
             self._save_prefs()
-        elif region in ("tree", "cell") and self._block is None:
+        elif region in ("tree", "cell") and self._block is None and not self._opener.pending:
             iid = self.tree.identify_row(event.y)
             if iid and _sid_of(iid) not in self._disabled and tuple(self.tree.selection()) == (iid,):
                 self.show_reco_block(_sid_of(iid))  # a click on the selected scan reopens the block
@@ -310,7 +322,7 @@ class Sidebar(ttk.Frame):
         return {_scan_iid(s) for s in self._disabled}
 
     def is_disabled(self, scan_id: int) -> bool:
-        """True for a scan row without reconstructed data (grey, not selectable)."""
+        """True for a scan row without reconstructed data (gray, not selectable)."""
         return int(scan_id) in self._disabled
 
     def _display_column_id(self, key: str) -> str:
@@ -322,7 +334,7 @@ class Sidebar(ttk.Frame):
         """Replace the tree. Items: ``int``, ``(id, label)`` or a row mapping.
 
         A mapping has ``id`` and optional ``protocol``, ``method``, ``method_full``, ``frames``, ``matrix``,
-        ``tr``, ``time`` and ``recos`` (a list of ``(reco id, type)``). ``disabled: True`` makes a grey row that
+        ``tr``, ``time`` and ``recos`` (a list of ``(reco id, type)``). ``disabled: True`` makes a gray row that
         cannot be selected (a scan without reconstructed data).
         """
         self.tree.delete(*self.tree.get_children(""))
@@ -333,6 +345,7 @@ class Sidebar(ttk.Frame):
         self._current_scan = None
         self._current_reco = None
         self.hide_reco_block()
+        self.cancel_pending_open()
         self._known_sel = ()
         for item in scans:
             if isinstance(item, Mapping):
@@ -394,6 +407,7 @@ class Sidebar(ttk.Frame):
             return
         iid = _scan_iid(sid)
         self.hide_reco_block()
+        self.cancel_pending_open()  # the caller opens this scan itself
         self._current_scan = sid
         self._current_reco = None
         self._known_sel = (iid,)
@@ -405,6 +419,8 @@ class Sidebar(ttk.Frame):
         sid = self._current_scan
         if sid is None or int(reco_id) not in self.reco_ids(sid):
             return
+        if self._opener.tag == "reco":
+            self.cancel_pending_open()
         self._current_reco = int(reco_id)
 
     def selected_ids(self) -> tuple[Optional[int], Optional[int]]:
@@ -436,8 +452,17 @@ class Sidebar(ttk.Frame):
         sid = _sid_of(sel[0])
         self._current_scan = sid
         self._current_reco = None
+        self.tree.focus(sel[0])
+        self._opener.request(lambda: self._open_scan(sid), "scan")
+
+    def _open_scan(self, sid: int) -> None:
         self._on_select_scan(sid)  # the controller then selects the first reco
-        self.show_reco_block(sid)
+        if self._current_scan == sid and not self._opener.pending:
+            self.show_reco_block(sid)
+
+    def cancel_pending_open(self) -> None:
+        """Drop a scan or reco open that has not started."""
+        self._opener.cancel()
 
     # -- temporary reco block (scans with 2+ recos)
     def _on_tree_open(self, _event: object = None) -> None:
@@ -483,7 +508,7 @@ class Sidebar(ttk.Frame):
             bt.insert("", "end", iid=f"s{int(sid)}r{int(rid)}", values=(rid, rtype))
         bt.pack(fill="both", expand=True)
         bt.bind("<ButtonRelease-1>", self._on_block_click)
-        bt.bind("<Escape>", self.hide_reco_block)
+        bt.bind("<Escape>", self._escape_block)
         bt.bind("<Button-3>", self._on_block_right_click)
         self._block, self._block_tree = frame, bt
         self._place_block()
@@ -508,6 +533,13 @@ class Sidebar(ttk.Frame):
         except tk.TclError:
             pass
 
+    def _escape_block(self, _event: object = None) -> Optional[str]:
+        """Esc closes the open block and then means nothing more (a drawing tool stays on)."""
+        if self._block is None:
+            return None
+        self.hide_reco_block()
+        return "break"
+
     def hide_reco_block(self, _event: object = None) -> None:
         frame = self._block
         self._block = self._block_tree = None
@@ -524,15 +556,26 @@ class Sidebar(ttk.Frame):
                 pass
 
     def _on_block_click(self, event: Any) -> None:
-        bt, sid = self._block_tree, self._current_scan
-        if bt is None or sid is None:
+        bt = self._block_tree
+        if bt is None or self._current_scan is None:
             return
-        rid = self.block_row_ids(bt.identify_row(event.y))[1]
+        row = bt.identify_row(event.y)
+        rid = self.block_row_ids(row)[1]
         if rid is None:
             return
+        if self._opener.tag == "scan":  # the scan of this reco is opened first
+            self._opener.flush()
+            bt = self._block_tree
+            if bt is None or not bt.exists(row):
+                return
+        bt.selection_set(row)
+        bt.focus(row)
+        self._opener.request(lambda: self._open_reco(int(rid)), "reco")
+
+    def _open_reco(self, rid: int) -> None:
         self.hide_reco_block()
-        self._current_reco = int(rid)
-        self._on_select_reco(int(rid))
+        self._current_reco = rid
+        self._on_select_reco(rid)
 
     def _on_block_right_click(self, event: Any) -> Optional[str]:
         bt = self._block_tree
@@ -544,6 +587,7 @@ class Sidebar(ttk.Frame):
         self._row_target = self.block_row_ids(row)
         try:
             self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
+            self._row_menu.entryconfigure(1, state="normal" if callable(self._on_full_load) else "disabled")
             self._row_menu.tk_popup(event.x_root, event.y_root)
         finally:
             self._row_menu.grab_release()

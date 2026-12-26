@@ -31,8 +31,15 @@ class ViewerTab:
 
         self.right = ViewerRightPanel(self.frame, callbacks=self._cb, tool_box=self.top.tool_box)
         self.right.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=(8, 0))
+        self.top.layers_box.colorbar_sink = self.right.set_colorbar
+        self.top.layers_box.colorbar_size_source = self.right.color_bar_size
+        self.right.color_bar.set_save_command(self.top.layers_box.save_shown_color_bar)
 
         self.last_status = ""  # the status line moved to the Status panel under the scan tree
+
+    def set_background(self, name: str) -> None:
+        self.top.set_background(name)
+        self.right.set_background(name)
 
     def set_crosshair_style(self, style: dict | None) -> None:
         self.right.set_crosshair_style(style)
@@ -54,6 +61,7 @@ class ViewerTab:
         zoom_scale: float | None = None,
         window: tuple[float, float] | None = None,
         layers: dict | None = None,
+        direction_labels: dict | None = None,
     ) -> None:
         self.right.set_views(
             views,
@@ -67,29 +75,30 @@ class ViewerTab:
             zoom_scale=zoom_scale,
             window=window,
             layers=layers,
+            direction_labels=direction_labels,
         )
         self.top.layers_box.refresh()  # layers may have been added, removed, reordered or restyled
+
+    def stop_playback(self) -> None:
+        self.right.stop_playback()
 
     def set_3d(self, provider, key=None) -> None:
         self.right.set_3d(provider, key)
 
-    def set_subject_enabled(self, enabled: bool) -> None:
-        self.top.set_subject_enabled(enabled)
-
-    def set_space_locked(self, locked: bool, tooltip: str = "") -> None:
-        self.top.set_space_locked(locked, tooltip)
-
     def set_status(self, text: str) -> None:
         self.last_status = str(text)
-
-    def set_subject_values(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
-        self.top.set_subject_values(subject_type, pose_primary, pose_secondary)
 
     def set_rgb_state(self, *, enabled: bool, active: bool) -> None:
         self.top.set_rgb_state(enabled=enabled, active=active)
 
     def set_zoom_value(self, value: float) -> None:
         self.top.set_zoom_value(value)
+
+    def set_load_state(self, state: dict) -> None:
+        self.right.set_load_state(state)
+
+    def set_frame_groups(self, state: dict) -> None:
+        self.right.set_frame_groups(state)
 
     def set_controls_enabled(self, enabled: bool) -> None:
         self.top.set_controls_enabled(enabled)

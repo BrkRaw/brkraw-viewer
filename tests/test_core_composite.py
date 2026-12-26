@@ -56,7 +56,7 @@ def test_window_to_index_examples_and_constant_window():
     np.testing.assert_array_equal(cp.window_to_index(np.array([3.0, 4.0]), 5.0, 1.0), [0, 0])
 
 
-def test_layer_rgba_colours_alpha_visibility_and_rules():
+def test_layer_rgba_colors_alpha_visibility_and_rules():
     rgb, a = cp.layer_rgba(V, lut=GRAY, vmin=0.0, vmax=10.0, alpha=0.4, rules={"zero": True})
     assert rgb.shape == (4, 4, 3) and rgb.dtype == np.float32
     assert a.shape == (4, 4) and a.dtype == np.float32
@@ -71,13 +71,13 @@ def test_layer_rgba_colours_alpha_visibility_and_rules():
         cp.layer_rgba(V, lut=GRAY, vmin=0, vmax=1, alpha=1.5)
 
 
-def test_label_rgba_background_hidden_and_uncoloured_labels():
+def test_label_rgba_background_hidden_and_uncolored_labels():
     lab = np.array([[0, 1, 2, 3], [1, 1, 0, 2], [3, 3, 3, 0], [2, 0, 1, 9]], dtype=np.uint16)
     colors = {0: (9, 9, 9), 1: (255, 0, 0), 2: (0, 255, 0), 3: (0, 0, 255)}
     rgb, a = cp.label_rgba(lab, colors=colors, alpha=0.5, hidden_labels={3})
     np.testing.assert_array_equal(rgb[0, 1], [255, 0, 0])
-    np.testing.assert_array_equal(rgb[0, 0], [0, 0, 0])  # label 0 is background, never coloured
-    expect_a = np.where(np.isin(lab, [1, 2]), 0.5, 0.0).astype(np.float32)  # 3 hidden, 9 uncoloured
+    np.testing.assert_array_equal(rgb[0, 0], [0, 0, 0])  # label 0 is background, never colored
+    expect_a = np.where(np.isin(lab, [1, 2]), 0.5, 0.0).astype(np.float32)  # 3 hidden, 9 uncolored
     np.testing.assert_array_equal(a, expect_a)
     with pytest.raises(ValueError, match="labels"):
         cp.label_rgba(lab.astype(float), colors=colors)

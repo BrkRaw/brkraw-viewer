@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -127,15 +127,32 @@ def read_info(path: Union[str, Path]) -> NiftiInfo:
     return NiftiInfo(str(p), p.name, shape, voxel, tr, tr_src, affine_source(hdr), aff)  # type: ignore[arg-type]
 
 
-def load_volume(path: Union[str, Path]) -> Tuple[np.ndarray, np.ndarray]:
-    """``(data as float, world affine)`` of a NIfTI file (3D or 4D)."""
+def load_volume(
+    path: Union[str, Path], *, flatten: bool = False, extra_indices: Optional[Sequence[int]] = None
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``(data as float, world affine)`` of a NIfTI file (3D or 4D).
+
+    A file of more than 4 dimensions (a scan converted without ``-F`` that has several frame groups) is returned as
+    4D: ``flatten`` joins the frame axes (4 on) into one, the first running fastest, which is the order
+    ``brkraw convert -F`` writes for data in file order; otherwise the 4th axis is kept and the later axes are fixed at
+    ``extra_indices`` (0 where not given). Fewer than 3 dimensions is a ValueError.
+    """
     import nibabel as nib
 
     info = read_info(path)
     img = nib.load(info.path)
     data = np.asarray(img.dataobj, dtype=float)
-    if data.ndim not in (3, 4):
-        raise ValueError(f"data: got {data.ndim}-D, expected 3-D or 4-D")
+    if data.ndim < 3:
+        raise ValueError(f"data: got {data.ndim}-D, expected 3-D or more")
+    if data.ndim > 4:
+        if flatten:
+            data = data.reshape(data.shape[:3] + (-1,), order="F")
+        else:
+            extras = list(extra_indices or [])
+            cut: list = [slice(None)] * 4
+            for i, n in enumerate(data.shape[4:]):
+                cut.append(min(max(int(extras[i]) if i < len(extras) else 0, 0), int(n) - 1))
+            data = np.asarray(data[tuple(cut)])
     return data, np.array(info.affine, dtype=float)
 
 

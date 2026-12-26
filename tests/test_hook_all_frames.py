@@ -1,7 +1,7 @@
 """A request for all frames (frame_start and frame_count both None, what the viewer sends
 when a converter hook such as sordino is on) must return every frame, not only the first one.
 
-Synthetic data only; the scan stub honours ``frames=`` like brkraw 0.6 and the sordino hook do.
+Synthetic data only; the scan stub honors ``frames=`` like brkraw 0.6 and the sordino hook do.
 """
 
 from __future__ import annotations

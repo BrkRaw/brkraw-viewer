@@ -7,7 +7,7 @@ Runs only with a display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.m
 - the Drawing mode is available only while the selected layer is an editable label layer;
 - press / motion / release changes the layer data and the rendered plane; Ctrl+Z reverts;
 - Esc cancels a stroke in progress; the right button erases (writes 0);
-- Selection and Drawing are mutually exclusive, and a paint click does not move the crosshair;
+- Selection and Drawing are mutually exclusive, and the release of a stroke moves the crosshair;
 - New label layer (in the Layers box) adds and selects a layer;
 - Save writes a .nii.gz (file dialog patched); removing a dirty layer asks (dialog patched);
 - the Tk root is destroyed in teardown.
@@ -30,6 +30,7 @@ from brkraw_viewer.app.services import memory_limit, viewer_config
 from brkraw_viewer.app.workers import convert_worker
 from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequest
 from brkraw_viewer.ui.main import MainWindow
+from tk_close import close_root as _destroy_root
 
 GB = 1024 * 1024 * 1024
 N = 3
@@ -98,7 +99,7 @@ class Gui:
         if mode == "off":
             self.box.all_tool_buttons["crosshair"].invoke()  # any non-paint tool turns painting off
         else:
-            self.box.all_tool_buttons["brush"].invoke()
+            self.box.set_tool("brush")  # a press on the pressed button would end the tool
             self.btn = 1 if mode == "paint" else 3  # the right button erases
         self.root.update()
 
@@ -106,7 +107,7 @@ class Gui:
         return "normal" if self.ctrl.viewer_paint_state()["enabled"] else "disabled"  # a paint target exists
 
     def roi(self, text):
-        self.box.all_tool_buttons[text.lower()].invoke()
+        self.box.set_tool(text.lower())  # never toggles the tool off (a button press on a pressed ROI toggle does)
         self.root.update()
 
     def xy_of(self, plane, row, col):
@@ -152,28 +153,10 @@ class Gui:
         return planes["xy"][layer_pos][1]
 
 
-def _destroy_root(root):
-    try:
-        jobs = root.tk.splitlist(root.tk.call("after", "info"))
-    except tk.TclError:
-        jobs = ()
-    for job in jobs:
-        try:
-            root.after_cancel(job)
-        except tk.TclError:
-            pass
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    finally:
-        if getattr(tk, "_default_root", None) is root:
-            tk._default_root = None
-
-
-@pytest.fixture
-def gui(monkeypatch, tmp_path, gui_gate):
+def _setup_window(monkeypatch, tmp_path):
+    """The stubs of the 4D phantom; returns the stores to clear."""
     cfg = viewer_config.default_viewer_config()
+    cfg.setdefault("ui", {}).setdefault("viewport", {})["layout"] = "2x2"  # these tests assume the 2x2 grid
     monkeypatch.setattr(viewer_module, "load_viewer_config", lambda root=None: cfg)
     monkeypatch.setattr(memory_limit, "installed_memory", lambda: (64 * GB, False))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -187,12 +170,17 @@ def gui(monkeypatch, tmp_path, gui_gate):
     monkeypatch.setattr(convert_worker, "_ensure_hook_state", lambda loader, sid, enable_hook: scan)
     monkeypatch.setattr(convert_worker, "_frame_axis_number", lambda s, r: 3)
     monkeypatch.setattr(convert_worker, "_resolve_affine_for_space", lambda s, **kw: np.eye(4))
+    return stores
+
+
+def _open_window(tmp_path, before_load=None):
+    """A new window on the phantom (needs ``_setup_window``); ``before_load(ctrl)`` runs as at program start."""
     from brkraw_viewer.ui import assets as _assets
 
     _assets._load_icon_cached.cache_clear()
     root = tk.Tk()
     try:
-        root.geometry("1280x900+0+0")
+        root.geometry("1310x900+0+0")  # 1280 plus the fold strip of the left panel
         ctrl = ViewerController()
 
         def submit(req):
@@ -210,14 +198,27 @@ def gui(monkeypatch, tmp_path, gui_gate):
         ctrl.state.dataset.selected_reco_id = 1
         ctrl._resolve_cycle_frames = lambda: N
         win = MainWindow(root, ctrl)
+        if before_load is not None:
+            before_load(ctrl)
         win.tabs.select_tab("Viewer")
         root.update()
         ctrl._request_viewer_volume()
         g = Gui(root, win, ctrl)
         assert g.pump(lambda: all(v._render_state is not None for v in g.views.values()), 5.0)
+    except BaseException:
+        _destroy_root(root)
+        raise
+    return g
+
+
+@pytest.fixture
+def gui(monkeypatch, tmp_path, gui_gate):
+    stores = _setup_window(monkeypatch, tmp_path)
+    g = _open_window(tmp_path)
+    try:
         yield g
     finally:
-        _destroy_root(root)
+        _destroy_root(g.root)
     for store in stores:
         store.clear()
 
@@ -263,7 +264,7 @@ def test_stroke_changes_data_and_plane_and_ctrl_z_reverts(gui):
     assert not data.any() and not gui.plane_alpha().any()
 
     gui.stroke((5, 4), (12, 14))  # rows = y, cols = x of the axial view
-    assert gui.idx() == crosshair  # the click did not move the crosshair
+    assert gui.idx() == (14, 12, crosshair[2])  # the release moved the crosshair inside the slice
     assert data[4, 5, z] == 1 and data[14, 12, z] == 1  # both ends, data[x, y, z]
     painted = int((data != 0).sum())
     assert painted >= 11  # a gap-free line of brush size 1

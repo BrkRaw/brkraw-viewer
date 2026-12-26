@@ -1,4 +1,4 @@
-# Viewer API for extensions (`viewer_api`, version 1.0)
+# Viewer API for extensions (`viewer_api`, version 1.3)
 
 `viewer_api` is the supported way for an extension or hook to read and drive the core Viewer tab.
 It replaces the private-field route of [howto.md](howto.md) section 3-2 and implements the draft of
@@ -13,20 +13,47 @@ if api is None:
 ```
 
 - `app.viewer_api` (also `ViewerController.viewer_api`) returns one `ViewerAPI`; it is created on first use.
-- `api.api_version` is the string `"1.0"`. Additive changes keep the major number; a breaking change bumps it.
-  Test the version before using calls newer than 1.0.
-- `api.layers`, `api.rois`, `api.view`, `api.events` and `api.overlays` are the sub-APIs below.
+- `api.api_version` is the string `"1.3"`. Additive changes keep the major number; a breaking change bumps it.
+  Test the version before using calls newer than 1.0. Version 1.1 first shipped with brkraw-viewer 0.6.0b3;
+  an extension that needs it checks `api.api_version` (the viewer 0.6.0b2 has 1.0). Version 1.2 adds signed colormaps
+  to the layer style and first ships with brkraw-viewer 0.6.0b4.
+  Version 1.3 spells the key `color` in `rois.list()` and `plots.show` and first ships with brkraw-viewer 0.6.0rc1:
+  `rois.list()` gives `color` (it was `"colour"` up to 1.2, so an extension that reads it changes the key);
+  `plots.show` takes `color` in markers and entries. The old key `"colour"` is still read there, with a
+  `DeprecationWarning`; with both keys `color` counts.
+- `api.layers`, `api.rois`, `api.view`, `api.timecourse`, `api.loading`, `api.movie`, `api.events` and
+  `api.overlays` are the sub-APIs below (`api.timecourse`, `api.loading` and `api.movie` are new in 1.1).
 
 ## Threading rule and error policy
 
 - Every call is main-thread only (the Tk thread, same guard as `LayersAPI`). A call from another thread
   raises `RuntimeError`. From a worker thread, schedule the call with `after` on the Tk root.
 - Bad input raises `ValueError` with the message `name: got X, expected Y`. Values are never clamped silently.
-- `TimeoutError` is raised only by `rois.timecourse(..., wait=True, timeout=...)`.
+- `TimeoutError` is raised only by `rois.timecourse(..., wait=True, timeout=...)` and `loading.full_load(wait=True, timeout=...)`.
 
 ## `api.layers`
 
-The existing `LayersAPI` (LayerHandle surface), unchanged. `ViewerController.layers_api` still returns the same object.
+The existing `LayersAPI` (LayerHandle surface). `ViewerController.layers_api` still returns the same object.
+
+Added in 1.2:
+
+| Call | Result |
+|---|---|
+| `list_colormaps()` | tuple of the colormap names a layer takes: the built-in ones, then the maps saved in the colormap editor |
+| `get_style(layer_id)` | `{cmap, window, alpha, interpolation, negative, neg_cmap, neg_window}` of a layer; `"base"` is the shown scan |
+| `set_style(layer_id, **fields)` | changes any of these fields; a bad field raises `ValueError` and changes nothing |
+
+The `LayerInfo` entries of `list_layers()` also carry `window`, `negative`, `neg_cmap` and `neg_window`; for the shown
+scan read `get_style("base")`.
+
+Signed styles: `negative` (bool) switches the negative map `neg_cmap` on. Then values at or above the low end of
+`window` (at least 0) take `cmap`, values at or below `-low` of `neg_window` take `neg_cmap`, and what lies between is
+transparent. `neg_window` holds magnitudes `(low, high)` with `0 <= low < high`; `None` mirrors the positive range.
+
+```python
+api.layers.set_style(layer_id, cmap="reds-w", window=(2.0, 10.0),
+                     negative=True, neg_cmap="blues-w", neg_window=(2.0, 8.0))
+```
 
 ## `api.rois`
 
@@ -34,8 +61,10 @@ Temporary ROIs of the shown scan.
 
 | Call | Result |
 |---|---|
-| `list()` | list of `{id, shape, geometry, axis, index, n, colour}`; `geometry` is a list of floats in the same form `add` takes (rect `(u0, u1, v0, v1)`, inclusive pixels) |
-| `add(shape, geometry, axis=2, index=None)` | new ROI id (string) |
+| `list()` | list of `{id, shape, geometry, axis, index, thickness, n, color}`; `geometry` is a list of floats in the same form `add` takes (rect `(u0, u1, v0, v1)`, inclusive pixels); `thickness` (1.1) is the number of slices the ROI covers; `n` counts the voxels of all its slices |
+| `add(shape, geometry, axis=2, index=None, thickness=1)` | new ROI id (string). `thickness` (1.1) is odd, 1 or more: the number of slices along `axis` the ROI covers (3 is the "±1 slice" checkbox: the drawn slice and one on each side, fewer at the edge of the volume) |
+| `selected` (1.1) | read: the id of the selected ROI, or `None` (the Voxel tab). Set an id or `None` like clicking that ROI tab; an unknown id raises `ValueError` |
+| `update(roi_id, *, geometry=None, axis=None, index=None, thickness=None)` (1.1) | redraws the ROI in place (id, color and tab stay); an argument left `None` keeps its value. Fires `roi_changed` for the redraw and again when the new timecourse is in. `ValueError` (nothing changes) for an unknown id, a ROI without a drawing yet (use `add`), a ROI drawn on the underlay, or bad geometry, axis, index or thickness |
 | `remove(roi_id)` | removes one ROI; unknown id raises `ValueError` |
 | `clear()` | removes all ROIs |
 | `timecourse(roi_id, *, wait=False, timeout=None)` | `{mean, sd, sem, n}` lists, one value per frame; `None` while the answer is pending unless `wait=True` |
@@ -50,10 +79,49 @@ Temporary ROIs of the shown scan.
 | `extra_indices` | read or set the list of indices of dimensions beyond 4; the length must match |
 | `scan_id`, `reco_id` | read only |
 | `show(scan_id, reco_id=None)` | show a scan (and reco, else the first) |
-| `space` | read or set one of `"raw"`, `"scanner"`, `"subject_ras"` |
+| `space` | read or set one of `"raw"`, `"scanner"`, `"subject_ras"`; the Space buttons in Orientation follow a change made here (0.6.0b3) |
 | `window` | read or set the `(vmin, vmax)` the base image is shown with; set `None` for Auto; reading gives a tuple of floats or `None`. Setting goes through `set_display_style("base", window=...)` (see [Display style](#display-style)) |
 
 Setters check ranges and raise `ValueError` (also when no scan is loaded); they never clamp.
+
+Added in 1.1 (the layout of the viewports; the layout icons, the view picker and the Control checkbox follow):
+
+| Property or call | Notes |
+|---|---|
+| `layout` | read or set `"1x3"` (the default), `"2x2"`, `"single"` or `"mosaic"`; anything else raises `ValueError` |
+| `single_view` | read or set the view the single layout shows: `"x"`, `"y"`, `"z"` or `"3d"`; anything else raises `ValueError` |
+| `fit()` | zoom 1x: the image fits the width or height of its pane |
+| `direction_labels` | read or set (`True` or `False`, else `ValueError`) the direction labels of the Control box; the choice is saved in the viewer settings |
+
+Without a window, `layout`, `single_view` and `direction_labels` read and set the saved choice; `fit()` has nothing to fit.
+
+## `api.timecourse` (1.1)
+
+The Timecourse panel under the viewports.
+
+| Property | Notes |
+|---|---|
+| `is_open` | `True` while the panel is unfolded; set `True` to unfold, `False` to fold (any other value raises `ValueError`). Without a window it reads `False`, and setting it raises `ValueError` |
+| `selected` | the shown tab, `"voxel"`, `"labels"` (1.2: while there is a label layer, with a window) or a ROI id; set it like clicking that tab (`ValueError` for any other key). Without a window it reads and sets the selected ROI |
+
+## `api.loading` (1.1)
+
+Preview and Full load of the shown scan.
+
+| Property or call | Notes |
+|---|---|
+| `state` | `{"mode", "frames", "percent"}`; `mode` is `"none"` (all frames loaded), `"preview"` or `"loading"`; `percent` is a float only while loading, else `None` |
+| `full_load(*, wait=False, timeout=None)` | starts a Full load like the button. Returns `True` when all frames are loaded already or the load started (`wait=False`) or finished (`wait=True`; the Tk loop keeps running); `False` when a load cannot start (no dataset or scan). With `wait=True`: `TimeoutError` after `timeout` seconds, `ValueError` when the load ends without the frames (cancelled or failed) |
+| `cancel()` | cancels a running Full load; no-op when none runs |
+
+## `api.movie` (1.1)
+
+`export(path, *, view, axis, start=None, stop=None, step=1, fps=None, scale=1, fmt=None) -> int` writes a movie as the Save movie dialog does and returns the number of frames.
+
+- `view`: `"xy"`, `"xz"`, `"zy"`, `"mosaic"` (mosaic layout) or `"3d"`. `axis`: the axis that steps: `"frame"`, `"x"`, `"y"` or `"z"`.
+- `start` is the first index (0-based, default 0), `stop` the end (exclusive, default the axis length), `step` the stride.
+- `fps` defaults to the playback speed of the Frame row (1 to 60); `scale` is a whole-pixel enlargement, 1 to 8; `fmt` is `"apng"` or `"gif"` (default: from the suffix of `path`, else apng). A missing suffix is added. The viewer is put back where it was.
+- `ValueError` for bad input, for no loaded scan, for a call without a window (it needs the Viewer tab), and for a Frame movie from a preview: run `loading.full_load(wait=True)` first.
 
 ## `api.events`
 
@@ -74,6 +142,9 @@ callback is logged (logger `brkraw_viewer.viewer_api`) and never stops the viewe
 | `derived_closed` | none (the scan image is back) |
 | `external_opened` | `name` (an external image is shown) |
 | `external_closed` | `name` (external mode ended) |
+| `roi_selected` (1.1) | `id` (the selected ROI id, or `None` for the Voxel tab) |
+| `load_changed` (1.1) | `mode, frames` (as `loading.state`: the load mode or the number of loaded frames changed) |
+| `layout_changed` (1.1) | `layout, single_view` |
 | `viewer_invalidated` | none; fires first when the scan or grid changes, while the old grid is still known |
 
 Write callbacks with `**kwargs` so added arguments do not break them.
@@ -93,8 +164,7 @@ api.overlays.clear(owner, plane=None)
   so re-draw after `scan_changed`/`viewer_ready`).
 - An array whose shape does not match the shown plane raises `ValueError`; a failing overlay never stops rendering.
 
-Note: at the time of writing this section follows the approved spec (item B of the viewer API work); the overlay
-code was not yet merged in the tree this page was checked against, so confirm `getattr(api, "overlays", None)`.
+Overlays are not drawn while an [underlay](#underlay) is shown.
 
 ## Output helpers
 
@@ -118,11 +188,11 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
 
 ## `api.plots`
 
-`viewer_api.plots.show(title, x, entries, *, x_label="time (s)", y_label="signal", window="extension") -> str` draws curves in the label plot window (one window per `window` key) and returns the key.
+`viewer_api.plots.show(title, x, entries, *, x_label="time (s)", y_label="signal", window="extension") -> str` draws curves in a plot window (one window per `window` key) and returns the key.
 
-- `x`: sequence of numbers. `entries`: sequence of dicts with `value` (integer label value) and `mean` (numbers, same length as `x`) required, and `name` (str), `colour` ((r, g, b), 0-255; default from the label palette) and `sem` (same length as `x`; the band is mean -/+ sem) optional.
+- `x`: sequence of numbers. `entries`: sequence of dicts with `value` (integer label value) and `mean` (numbers, same length as `x`) required, and `name` (str), `color` ((r, g, b), 0-255; default from the label palette) and `sem` (same length as `x`; the band is mean -/+ sem) optional.
 - Showing an existing `window` key replaces its data. The window offers a CSV export of the visible curves.
-- Raises `ValueError` on bad input (non-numeric values, length mismatch, bad colour) or when no display is available.
+- Raises `ValueError` on bad input (non-numeric values, length mismatch, bad color) or when no display is available.
 
 `viewer_api.plots.close(key)` closes the window of `key`; it is a no-op when none is open.
 
@@ -196,6 +266,21 @@ class MyExtension:
             self.api.events.unsubscribe(t)
 ```
 
+### Example for 1.1: Full load, an ROI of three slices, its timecourse, a movie
+
+```python
+api = app.viewer_api
+if api.api_version != "1.0":   # 1.1 or newer: brkraw-viewer 0.6.0b3 and later
+    api.loading.full_load(wait=True, timeout=300)          # all frames, Tk keeps running
+    rid = api.rois.add("rect", (10, 20, 10, 20), axis=2, index=5, thickness=3)
+    tc = api.rois.timecourse(rid, wait=True, timeout=60)   # {mean, sd, sem, n}
+    print(len(tc["mean"]), "frames, n =", tc["n"][0], "voxels in 3 slices")
+    api.view.layout = "single"
+    api.view.single_view = "z"
+    frames = api.movie.export("roi_movie.gif", view="xy", axis="frame", start=0, stop=20, fps=10)
+    print(frames, "movie frames")
+```
+
 The ROI `geometry` layout depends on `shape`; see `ViewerController.set_roi` for the accepted shapes.
 
 ## Display style
@@ -208,10 +293,13 @@ One style model, `brkraw_viewer.core.layers.DisplayStyle`, holds the style field
 | `window` | `None` (Auto) or a finite `(lo, hi)` pair with `hi > lo`, as floats |
 | `alpha` | opacity, 0.0 to 1.0 |
 | `interpolation` | `"linear"` or `"nearest"` (`DisplayStyle.smooth` is `interpolation == "linear"`) |
+| `negative` | `True` or `False`: the negative map is on (default `False`) |
+| `neg_cmap` | colormap name of the negative side, a non-empty str (default `"blues-w"`) |
+| `neg_window` | `None` (mirrors the positive range) or magnitudes `(low, high)` with `0 <= low < high` |
 
 `DisplayStyle.update(**fields)` checks every field with the shared `check_cmap`, `check_window`, `check_alpha` and `check_interpolation` rules before it changes any, and raises `LayerError` (named by the field, form `name: got X, expected Y`) for an unknown field or a bad value. `Layer` and `LayerStack` use the same rules.
 
-`ViewerController.set_display_style(target, **fields)` is the one path of every style change (the Layer frame of the Layers box and `api.view.window` go through it). `target` is `"base"` (the shown scan), `"underlay"` (the shown scan drawn over the underlay: `cmap`, `alpha`, `interpolation`; `window` is the underlay's own) or the id of an image, label or rgb layer. All fields are checked before any applies; a bad value raises `ValueError` (`LayerError` for a layer) naming the field, and an unknown field, or the base layer id given as a layer, raises `ValueError`. It re-renders the views. It is a controller method, not part of `viewer_api`; extensions use `api.view.window` and the layers API for the base window and layer styles.
+`ViewerController.set_display_style(target, **fields)` is the one path of every style change (the Layer frame of the Layers box and `api.view.window` go through it). `target` is `"base"` (the shown scan), `"underlay"` (the shown scan drawn over the underlay: `cmap`, `alpha`, `interpolation`; `window` is the underlay's own) or the id of an image, label or rgb layer. All fields are checked before any applies; a bad value raises `ValueError` (`LayerError` for a layer) naming the field, and an unknown field, or the base layer id given as a layer, raises `ValueError`. It re-renders the views. It is a controller method, not part of `viewer_api`; extensions use `api.view.window` and the layers API (`get_style`, `set_style`) for the base window and layer styles.
 
 ## Settings schema (Config tab)
 
@@ -242,7 +330,7 @@ Code: `src/brkraw_viewer/ui/tabs/config/settings_form.py` (`fields_from_schema`,
 
 ## Plugin manager window
 
-`brkraw_viewer.ui.windows.plugin_manager.open_plugin_manager(parent, on_changed=None, kinds=None, runner=...)` opens the one Plugin manager window and returns the `tk.Toplevel`. `kinds` filters the plugins by kind (the Extensions tab passes `["viewer-extension"]`, the Config tab's **Manage packages...** passes `["cli"]`); `on_changed(action, message)` is called after an install, update or remove. The main window has no Plugins tab: use the **+** button of the Extensions tab. See [Plugin manager](../user/plugins.md).
+`brkraw_viewer.ui.windows.plugin_manager.open_plugin_manager(parent, on_changed=None, kinds=None, runner=...)` opens the one Plugin manager window and returns the `tk.Toplevel`. `kinds` filters the plugins by kind (**Install extensions...** in the Extensions menu passes `["viewer-extension"]`, **Install hooks...** in the Hook gear menu passes `["hook"]`, and the Config tab's **Manage packages...** passes `["cli"]`); `on_changed(action, message)` is called after an install, update or remove. The main window has no tab of its own for it: open the window from one of these entries. See [Plugin manager](../user/plugins.md).
 
 ## Underlay
 
@@ -266,7 +354,7 @@ While an underlay is shown, painting and extension overlays are off.
 
 ## Markers in `plots.show`
 
-`plots.show(..., markers=None)` accepts a list of dicts: `start` (x units, required), `end` (None draws a dashed vertical line at `start`; a number greater than `start` draws a light band), `label` (str or None) and `colour` ((r, g, b) 0-255 or None; default one colour per label). A legend lists the labels. Display only: the CSV export is unchanged. Bad input raises `ValueError`.
+`plots.show(..., markers=None)` accepts a list of dicts: `start` (x units, required), `end` (None draws a dashed vertical line at `start`; a number greater than `start` draws a light band), `label` (str or None) and `color` ((r, g, b) 0-255 or None; default one color per label). A legend lists the labels. Display only: the CSV export is unchanged. Bad input raises `ValueError`.
 
 ```python
 viewer_api.plots.show("Task", x, entries, markers=[
