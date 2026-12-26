@@ -157,7 +157,8 @@ class UnderlayMixin:
             raise ValueError(f"path: got {src.name!r}, expected a name ending in .nii or .nii.gz")
         if not src.is_file():
             raise ValueError(f"path: got {str(src)!r}, expected an existing file")
-        self._force_nifti_space()  # world = the NIfTI's RAS space: the scan is read in subject_ras
+        if not self._force_nifti_space():  # world = the NIfTI's RAS space: the scan is read in subject_ras
+            return
         self._ul_file = str(src)
         self._ul_choice = (-1, 0)
         self._underlay = None
@@ -407,8 +408,12 @@ class UnderlayMixin:
         except Exception:
             data, disp = vol, np.eye(4)
         try:
+            partial = raw.size > vol.size or self._underlay_frames(info[0], info[1]) > 1
+            if self._park is not None:  # asked for on the scan that waits now: it waits with it
+                self._add_parked_layer(np.asarray(data), np.asarray(disp, dtype=float), name, partial)
+                return
             lid = self._add_array_layer(np.asarray(data), np.asarray(disp, dtype=float), name=name, kind="image")
-            if raw.size > vol.size or self._underlay_frames(info[0], info[1]) > 1:
+            if partial:
                 self.__dict__.setdefault("_layer_partial", set()).add(lid)
                 self._render_viewer_views()
         except ValueError as exc:

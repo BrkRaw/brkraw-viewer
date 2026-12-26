@@ -1,10 +1,13 @@
-"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.3).
+"""Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.4).
 
+1.4 adds ``registration`` (the transform of a layer and the registration mode) and the events
+``registration_action`` and ``registration_finished``.
 1.3 spells the key ``color`` in ``rois.list()`` and ``plots.show``; ``plots.show`` still reads the
 ``"colour"`` of 1.2, with a DeprecationWarning.
 1.2 adds signed colormaps to the layer style (``layers.get_style`` / ``set_style``, ``LayerInfo``).
 
-One facade with ``layers``, ``rois``, ``view``, ``timecourse``, ``loading``, ``movie`` and ``events``. Every call is main-thread
+One facade with ``layers``, ``rois``, ``view``, ``timecourse``, ``loading``, ``movie``, ``registration``
+and ``events``. Every call is main-thread
 only (RuntimeError elsewhere); bad input raises ValueError and is never clamped silently.
 It imports no Tk.
 """
@@ -26,7 +29,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("brkraw_viewer.viewer_api")
 
-API_VERSION = "1.3"
+API_VERSION = "1.4"
 _COLOR_KEY_1_2 = "colour"  # read by plots.show when a dict has no "color"
 EVENT_NAMES = (
     "crosshair_changed",
@@ -46,6 +49,8 @@ EVENT_NAMES = (
     "roi_selected",
     "load_changed",
     "layout_changed",
+    "registration_action",
+    "registration_finished",
 )
 SPACES = ("raw", "scanner", "subject_ras")
 
@@ -201,7 +206,7 @@ class ROIsAPI:
 
 
 class ViewAPI:
-    """Read and set the crosshair, frame, extra indices, shown scan/reco and space."""
+    """Read and set the crosshair, position choice, center (zero) point, frame, extra indices, shown scan/reco and space."""
 
     def __init__(self, ctl: "ViewerController") -> None:
         self._ctl = ctl
@@ -233,6 +238,45 @@ class ViewAPI:
                 raise ValueError(f"{name}: got {i}, expected 0..{n - 1}")
             vals.append(i)
         self._ctl.set_crosshair_data(*vals)
+
+    @property
+    def position(self) -> str:
+        """How every view writes the position: "number" (voxel), "scanner" (mm; a NIfTI's world) or
+        "zero" (mm from the center point). Setting "zero" without a center point sets it at the crosshair."""
+        _main_thread()
+        return self._ctl.position_mode()
+
+    @position.setter
+    def position(self, value: str) -> None:
+        _main_thread()
+        self._ctl.set_position_mode(value)
+
+    def crosshair_in(self, form: str) -> Tuple[float, float, float]:
+        """The crosshair as "number" (voxel indices), "scanner" (mm) or "zero" (mm from the center point),
+        whatever is shown now. ValueError without an image or, for "zero", without a center point."""
+        _main_thread()
+        return self._ctl.crosshair_position(form)
+
+    @property
+    def center(self) -> Optional[Tuple[float, float, float]]:
+        """The center (zero) point as ``(x, y, z)`` in world mm of the shown space, or None."""
+        _main_thread()
+        return self._ctl.mosaic_center()
+
+    def set_center(self, x: float, y: float, z: float) -> None:
+        """Set the center (zero) point, ``x, y, z`` in world mm of the shown space (not voxel indices):
+        ``position`` turns to "zero" and the views and mosaic tiles show their distance from it. ValueError for a value that is not a finite number or
+        without a loaded image."""
+        _main_thread()
+        for name, v in zip("xyz", (x, y, z)):
+            if isinstance(v, (bool, str)) or not hasattr(v, "__float__") or not math.isfinite(float(v)):
+                raise ValueError(f"{name}: got {v!r}, expected a finite number (world mm)")
+        self._ctl.set_mosaic_center((float(x), float(y), float(z)))
+
+    def clear_center(self) -> None:
+        """Remove the center point; ``position`` "zero" turns to "number" (slice numbers again)."""
+        _main_thread()
+        self._ctl.clear_mosaic_center()
 
     @property
     def frame(self) -> int:
@@ -313,6 +357,8 @@ class ViewAPI:
             if rid not in recos:
                 raise ValueError(f"reco_id: got {rid}, expected one of {recos}")
         self._ctl.action_select_scan(sid)
+        if self._ctl.state.dataset.selected_scan_id != sid:  # canceled at the unsaved-labels question
+            return
         if rid is not None and self._ctl.state.dataset.selected_reco_id != rid:
             self._ctl.action_select_reco(rid)
 
@@ -375,6 +421,64 @@ class ViewAPI:
         if not isinstance(value, bool):
             raise ValueError(f"direction_labels: got {value!r}, expected True or False")
         self._ctl.on_viewer_direction_labels_change(value)
+
+
+class RegistrationAPI:
+    """The transform of a layer (4x4, world of the layer to world of the scan) and the registration mode.
+
+    Events: ``registration_action`` (``layer_id``, ``transform``) after every finished action of the mode (a
+    drag, a field, Fit, Reset, Undo, Redo, a step, a set); ``registration_finished`` (``layer_id``,
+    ``applied``, ``transform`` or None) when the mode ends."""
+
+    def __init__(self, ctl: "ViewerController") -> None:
+        self._ctl = ctl
+
+    def get_transform(self, layer_id: str):
+        """A copy of the layer's 4x4 transform, or None when it has none."""
+        _main_thread()
+        return self._ctl.layer_transform(layer_id)
+
+    def set_transform(self, layer_id: str, matrix) -> None:
+        """Set it; for the layer in the mode this is one action (Undo takes it back)."""
+        _main_thread()
+        if matrix is None:
+            raise ValueError("transform: got None, expected a 4x4 matrix (clear_transform removes it)")
+        self._ctl.set_layer_transform(layer_id, matrix)
+
+    def clear_transform(self, layer_id: str) -> None:
+        _main_thread()
+        self._ctl.set_layer_transform(layer_id, None)
+
+    @property
+    def active(self) -> Optional[str]:
+        """The layer in the mode, or None."""
+        _main_thread()
+        return self._ctl.registration_layer()
+
+    def enter(self, layer_id: str) -> None:
+        _main_thread()
+        self._ctl.enter_registration(layer_id)
+
+    def apply(self) -> None:
+        """Keep the transform and leave the mode."""
+        _main_thread()
+        self._ctl.apply_registration()
+
+    def cancel(self) -> None:
+        """Put back the transform from before and leave the mode."""
+        _main_thread()
+        self._ctl.cancel_registration()
+
+    def add_step(self, label: str, callback: Callable[..., Any]) -> int:
+        """Add a button to the mode (for example "Automatic"). ``callback(layer_id, transform)`` runs on the
+        Tk thread and returns the new 4x4 transform (one action) or None; a step that takes long returns
+        None and calls ``set_transform`` later."""
+        _main_thread()
+        return self._ctl.add_registration_step(label, callback)
+
+    def remove_step(self, token: int) -> None:
+        _main_thread()
+        self._ctl.remove_registration_step(token)
 
 
 class TimecourseAPI:
@@ -692,6 +796,7 @@ class ViewerAPI:
         self.timecourse = TimecourseAPI(ctl)
         self.loading = LoadingAPI(ctl)
         self.movie = MovieAPI(ctl)
+        self.registration = RegistrationAPI(ctl)
 
     def log(self, text: str, level: str = "INFO", source: Optional[str] = None) -> None:
         """Write ``text`` to the viewer's Log window (safe from any thread).

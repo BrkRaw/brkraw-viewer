@@ -14,7 +14,8 @@ aggressive rendering.
 
 ## Overlays in your own viewport
 
-The Viewer tab has no overlay interface. If your panel draws overlays in its own
+To draw on the Viewer tab, use `viewer_api` (plane overlays and layers, see [viewer-api.md](viewer-api.md)). If your
+panel draws overlays in its own
 viewport (for example a `ViewportCanvas`, see `howto.md`):
 
 - Keep the coordinates of the image you display and map clicks back through that
@@ -26,7 +27,8 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
 
 - `brkraw_viewer/app/controller/` contains the application controller (`viewer.py`), the dataset
   controller (`dataset.py`), and mixins of `ViewerController`: `underlay.py` (underlay and image layers),
-  `nifti_mode.py` (NIfTI mode), `pvsession.py` (Load > ParaVision session), the style panel path and `viewer_api.py` /
+  `nifti_mode.py` (NIfTI mode), `waiting.py` (ROIs of other grids, and the layers and underlay of a scan behind a shown
+  file), `pvsession.py` (Load > ParaVision session), the style panel path and `viewer_api.py` /
   `layers_api.py` (the extension APIs).
 - `brkraw_viewer/core/` has the display-independent parts: `layers.py` (`Layer`, `LayerStack` and
   `DisplayStyle`, the one style model: `cmap`, `window`, `alpha`, `interpolation`), `resample.py`, `underlay.py`,
@@ -37,7 +39,7 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
   (config, registry, hook discovery, worker manager) and the background worker
   with its request/result types and shared-memory helpers.
 - `brkraw_viewer/ui/main/` and `ui/tabs/` contain the Tk window and tab UI: `main/sidebar.py` (scan tree),
-  `main/orientation.py` (the Orientation section of the left panel), `main/status_panel.py`, `main/nifti_navigator.py` (file navigator of the NIfTI mode), `main/subject_bar.py` (top bar with the hook
+  `main/orientation.py` (the Orientation section of the left panel), `main/status_panel.py`, `main/nifti_navigator.py` (file navigator of the tab NIfTI), `main/subject_bar.py` (top bar with the hook
   controls), and in `tabs/viewer/` the side panel (`top_panel.py`, `roi_tool_box.py`, `segment_tool_box.py`, `paint_tool.py`,
   `layers_box.py`, `colormap_card.py` for the Colormap section), the 3D pane `view3d.py` and its `axis_guide.py`. `tabs/config/settings_form.py` is the Config tab form; `tabs/extensions/` holds `ExtensionWindows`, which
   opens each extension from the Extensions menu (`main/subject_bar.py`) in its own window.
@@ -63,7 +65,7 @@ viewport (for example a `ViewportCanvas`, see `howto.md`):
   `add_nifti_layer` and `add_nifti_label_layer`; `nifti_mode` is true while a folder is open. World space is RAS mm: a NIfTI
   maps to world by its sform (when `sform_code > 0`, else the qform) and a scan by its `subject_ras` affine; nothing is resampled.
   While a NIfTI is part of the view `space_locked()` is true and the Space is fixed to `subject_ras`. The view protocol
-  (`app/protocols.py`) carries `prompt_open_nifti_folder`, `prompt_open_nifti_file`, `show_nifti_navigator` and `hide_nifti_navigator`.
+  (`app/protocols.py`) carries `prompt_open_nifti_folder`, `prompt_open_nifti_file`, `show_nifti_navigator`, `hide_nifti_navigator`, `set_nifti_back` and `set_viewer_roi_waiting`.
 
 Keep shared visualization behavior in the Viewer and modality-specific panels
 in optional Viewer hooks. Protect behavior with tests before splitting a large

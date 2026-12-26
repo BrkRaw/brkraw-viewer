@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import re
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from .crosshair_card import CrosshairCard
 from .deferred_open import DeferredOpen
 from ..components.tooltip import CellTip
 from .status_panel import StatusPanel
@@ -35,6 +37,12 @@ def _scan_iid(sid: int) -> str:
     return f"s{int(sid)}"
 
 
+def keep_list_height(panel: tk.Misc) -> None:
+    """The list (row 0) never gets lower than its heading and a few rows, however many cards stand below."""
+    line = tkfont.Font(root=panel, name="TkDefaultFont", exists=True).metrics("linespace")
+    panel.rowconfigure(0, minsize=6 * int(line))
+
+
 class Sidebar(ttk.Frame):
     """Scan tree (recos as child rows) with optional columns, and the Status panel below it."""
 
@@ -48,6 +56,7 @@ class Sidebar(ttk.Frame):
         on_prefs_change: Optional[Callable[[dict], None]] = None,
         on_use_underlay: Optional[Callable[[int, int], None]] = None,
         on_full_load: Optional[Callable[[int, int], None]] = None,
+        on_select_layer: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__(master, padding=(0, 0, 8, 0))
         self.columnconfigure(0, weight=1)
@@ -91,7 +100,7 @@ class Sidebar(ttk.Frame):
         box.columnconfigure(0, weight=1)
         box.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(
-            box, columns=tuple(COLUMNS), show="tree headings", selectmode="browse", height=14
+            box, columns=tuple(COLUMNS), show="tree headings", selectmode="browse", height=10
         )
         self.tree.grid(row=0, column=0, sticky="nsew")
         self._sb_y = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
@@ -139,8 +148,11 @@ class Sidebar(ttk.Frame):
         self.tree.tag_configure("disabled", foreground="#9a9a9a")
         self._tip = CellTip(self.tree, self.tooltip_at)
 
+        self.crosshair_card = CrosshairCard(self, on_select=on_select_layer)
+        self.crosshair_card.grid(row=1, column=0, sticky="ew", pady=(6, 0))
         self.status_panel = StatusPanel(self)
-        self.status_panel.grid(row=1, column=0, sticky="ew")
+        self.status_panel.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        keep_list_height(self)
 
     # -- helpers
     @staticmethod
@@ -413,6 +425,14 @@ class Sidebar(ttk.Frame):
         self._known_sel = (iid,)
         self.tree.selection_set(iid)
         self.tree.see(iid)
+
+    def clear_selection(self) -> None:
+        """No scan row is selected (another image is shown): a click on any scan opens it."""
+        self.hide_reco_block()
+        self.cancel_pending_open()
+        self._current_scan = self._current_reco = None
+        self._known_sel = ()
+        self.tree.selection_remove(*self.tree.selection())
 
     def select_reco_id(self, reco_id: int) -> None:
         """Remember the open reco of the current scan (the scan row stays selected)."""

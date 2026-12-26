@@ -9,7 +9,7 @@ docs/dev/gui.md).
 - selecting an editable label layer enables Drawing, any other row disables it;
 - New label layer adds a layer and selects it;
 - Up and Down change the order of the layer stack and are disabled for the base and at the ends;
-- Delete removes a layer (the unsaved-edits question is patched) and never the base;
+- Delete removes a layer (the unsaved-labels question is patched) and never the base;
 - colormap and display range apply to an image layer; invalid ranges change nothing;
 - the list follows the Python layers API and the visibility toggle.
 """
@@ -17,13 +17,14 @@ docs/dev/gui.md).
 from __future__ import annotations
 
 import re
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 import numpy as np
 import pytest
 
 from brkraw_viewer.core.colormaps import ALL_CMAPS
 from test_paint_tool_gui import _new_layer, gui  # noqa: F401  (fixture: window on a 4D phantom)
+from brkraw_viewer.ui.windows import unsaved_labels
 
 
 def _walk(widget):
@@ -223,12 +224,12 @@ def test_delete_removes_a_layer_and_asks_about_unsaved_edits(gui, monkeypatch):
 
     asked = []
 
-    def ask(title, message, **kw):
-        asked.append((title, message))
+    def ask(parent, names):
+        asked.append(list(names))
         return answer[0]
 
-    answer = [False]
-    monkeypatch.setattr(messagebox, "askyesno", ask)
+    answer = ["cancel"]
+    monkeypatch.setattr(unsaved_labels, "ask_unsaved_labels", ask)
     lid, data = _new_layer(gui)
     gui.paint.brush_var.set(1)
     gui.mode("paint")
@@ -236,8 +237,8 @@ def test_delete_removes_a_layer_and_asks_about_unsaved_edits(gui, monkeypatch):
     assert data.any() and lid in ctrl._layer_dirty
     gui.layers.delete_button.invoke()
     gui.root.update()
-    assert len(asked) == 1 and lid in ctrl._layers.ids() and lid in _listed(gui)  # kept on No
-    answer[0] = True
+    assert len(asked) == 1 and lid in ctrl._layers.ids() and lid in _listed(gui)  # kept on Cancel
+    answer[0] = "discard"
     gui.layers.delete_button.invoke()
     gui.root.update()
     assert len(asked) == 2 and lid not in ctrl._layers.ids() and _listed(gui) == [base_id]

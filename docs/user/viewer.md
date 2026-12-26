@@ -17,7 +17,8 @@ Use the Load menu to open:
 - A dataset open in ParaVision (see [ParaVision session](#paravision-session))
 - NIfTI folders and files (see [NIfTI mode](#nifti-mode))
 
-The scan tree on the left controls what is shown in the viewport. Each scan is a row
+The panel on the left has two tabs, **Scans** and **NIfTI**. The scan tree of the tab **Scans** controls which scan is
+shown in the viewport (the tab **NIfTI** lists NIfTI files, see [NIfTI mode](#nifti-mode)). Each scan is a row
 (the ID is in the tree column) and its reconstructions fold under it as child rows; the
 first scan is selected when a dataset opens. The **Protocol** and **Method** columns are
 always shown; right-click the list header to switch the optional columns **Frames**,
@@ -25,8 +26,9 @@ always shown; right-click the list header to switch the optional columns **Frame
 dimensions beyond the first three (1 for a 3D shape). The columns fill the width of the list. Column widths and the chosen columns are kept in the viewer
 settings. Hover a method to see its full name. Right-click a scan or reco row and choose **Use as
 underlay** to use it as the [underlay](#underlay). The Reco column (reco ids) shows which reconstructions a scan has. A scan with one reco opens directly and has no
-arrow. A click on a scan, reco or NIfTI file row highlights it at once and shows a busy cursor, then opens it; if you click
-several rows quickly, only the last one is opened. Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
+arrow. A click on a scan or reco row highlights it at once and shows a busy cursor, then opens it; if you click
+several rows quickly, only the last one is opened. The same holds for a NIfTI file row when a click shows the file
+(see [NIfTI mode](#nifti-mode)). Selecting a scan with two or more recos opens its first reco and the reco block opens in place under the scan row at once: a heading row (Reco, Type) across the full width, then one line per reco. The scans below move down and move back when the block closes, and the block scrolls with the tree. The row has an arrow, and clicking the arrow also opens or closes the block.
 Click a reco in the block to open it; press Esc or click another row to close the block. Right-click a reco
 in the block and choose **Use as underlay** to use it as the underlay. In a folder dataset, a scan without
 reconstructed data is listed as a gray row that cannot be opened; its tooltip is "No reconstructed data".
@@ -38,7 +40,7 @@ the settings, reopens the current dataset and selects the same scan and
 reconstruction again. The **Study Info** button in the top bar opens the study parameters.
 The **Hook** controls are in the same top bar (see [Controls](#controls)).
 
-The left panel (the scan list, or the NIfTI file navigator) folds with a strip at its inner edge, as the right panel does; folded, the
+The left panel (the tabs **Scans** and **NIfTI** with their lists) folds with a strip at its inner edge, as the right panel does; folded, the
 views get the room. The [Orientation](#controls) section stands at the top of this panel. Open or folded and the width are remembered in the viewer settings. Opening data unfolds it.
 
 For a shared or external registry file, launch with:
@@ -59,11 +61,17 @@ ParaVision is asked.
 - Several are listed with study, scan and reco. Double-click a row, press Return or press **Open**; **Esc** or
   **Cancel** closes the list.
 - Otherwise a message says which case it is: there is no ParaVision on this computer; ParaVision was found but cannot
-  be reached (is it running, and was it started by your account?); or ParaVision is running with no dataset open. Only
-  the ParaVision of the same account can be found. A dataset whose folder cannot be read gives a message with its path.
+  be reached; or ParaVision is running with no dataset open. When it cannot be reached, the message says whether a
+  ParaVision of your account is running but does not answer or none runs under your account, names the account of a
+  ParaVision that another user runs (when one is seen), and lists under **What was tried** each try with its result.
+  Only the ParaVision of the same account can be found. A dataset whose folder cannot be read gives a message with its
+  path.
 
-The viewer looks for ParaVision in the folder named by `XWINNMRHOME`, then in `/opt/PV*` (newest version first), and
-uses `pvcmd` on `PATH` when neither has it.
+On Linux (0.6.1) the viewer first asks with the whole environment of a running ParaVision process of your account, so
+it also works when the viewer was not started from the ParaVision terminal. Then it looks for ParaVision in the folder
+named by `XWINNMRHOME`, else in `/opt/PV*` (newest version first), and uses `pvcmd` on `PATH` when neither has it.
+The whole query ends within 30 s. It changes nothing in ParaVision or in your own environment, and no value of an
+environment variable is shown or logged.
 
 This is new and was tested with a stand-in for ParaVision, not on a console. If it does not work on yours, please
 report it on the [issue tracker](https://github.com/brkraw/brkraw-viewer/issues).
@@ -81,12 +89,15 @@ them again. It does not reopen a dataset or a file, and layers and ROIs are not 
 - **Space** and **Flip**, the crosshair and its style, the playback speed (fps);
 - colormap, range, opacity and interpolation of the shown scan and of the underlay, with the negative map and its
   range, and the [color bar](#color-bar) switch;
-- the style that new image layers start with (colormap, range, opacity, interpolation, negative map) and the opacity
-  that new label layers start with;
+- the style that new image layers start with (colormap, range, opacity, interpolation, negative map, and since 0.6.1
+  the [threshold](#threshold-of-an-image-layer) settings and the outline color; not a threshold taken from another
+  layer), and the opacity, **Fill**, **Borders** and line color that new label layers start with;
+- the [position](#position) choice (**No.**, **Scan** or **Zero**; not the zero point);
 - the 3D choice of the shown scan (mode, opacity curve, glass) and **Fast / Full**;
 - the [background](#background) (Black or White).
 
-The 3D [cut-away](#cut-away) and the Hook **Apply** state are not saved. A remembered range is used only when it
+The 3D [cut-away](#cut-away), the Hook **Apply** state, the zero point and [registration](#registration) transforms are
+not saved. A remembered range is used only when it
 overlaps the data, so that no image turns blank.
 
 **Presets** keep the same settings under a name. The **Presets** menu in the top bar has:
@@ -95,7 +106,8 @@ overlaps the data, so that no image turns blank.
   and asks before it replaces a preset of that name;
 - the saved presets: click one to apply it;
 - **Delete**: pick a preset to delete (the viewer asks first);
-- **Reset to defaults**: back to the settings of a first start; negative maps of image layers are switched off.
+- **Reset to defaults**: back to the settings of a first start; negative maps, thresholds and outlines of image layers
+  are switched off, and label layers are filled again without borders.
 
 The files are in the BrkRaw config folder (`~/.brkraw`, or `BRKRAW_CONFIG_HOME`): `viewer/last_session.json` for the
 last session and `viewer/presets/<name>.json`, one file per preset. Copy a preset file to use it on another computer.
@@ -177,7 +189,8 @@ stands beside the icons and shows the chosen view alone.
 - **2x2**: the three orthogonal slice views and the [3D view](#3d-view) in the fourth cell. The
   cell shows a hint ("3D view") until a layer is drawn in 3D.
 - **Single**: one view fills the area. Click **Y**, **Z**, **X** or **3D** in the view picker beside the layout icons
-  to pick it; only that view's slider stays in the row.
+  to pick it; only that view's slider stays in the row. In a narrow window the [position](#position) box, and if needed
+  the view picker too, move to a second line so that the slider stays usable.
 - **Mosaic**: a grid of slices of one orientation (see [Mosaic](#mosaic)).
 
 Resizing the window keeps the views square-ish and the crosshair in sync across views. Every change of view (another layout,
@@ -195,12 +208,57 @@ another single view, a resized window) fits the image to the width or height of 
 
 *Figure: the single layout showing the Z view; the view picker Y Z X 3D stands beside the layout icons.*
 
+## Position
+
+(0.6.1) The viewer can write the crosshair position as voxel numbers or in mm. The small drop-down left of the layout
+icons chooses it for the slice views, the single view and the mosaic together:
+
+| Choice | Meaning | What + means, scanner data | What + means, NIfTI |
+| --- | --- | --- | --- |
+| **No.** (the default) | Number (voxel): the voxel number of the shown grid, starting at 0 | a higher voxel number | a higher voxel number |
+| **Scan** (**World** for a NIfTI) | Scanner (mm): mm in the frame of the scanner, as the converter gives it; for a NIfTI, the world of its affine | along the scanner's own x, y or z axis (no anatomical meaning is claimed, also when **Space** is subject RAS) | toward R (x), A (y), S (z), the NIfTI convention |
+| **Zero** | From zero (mm): mm from the zero point, along the axes of the shown space | in subject RAS toward R (x), A (y), S (z); in the scanner and raw spaces the positive x, y or z axis of that space | toward R (x), A (y), S (z) |
+
+In the mm choices:
+
+- The three slider fields show mm, named by the axis each slider runs along. Type a value and press Return (or leave the
+  field) to move the crosshair to the nearest voxel. The sliders and arrows still step voxels.
+- A slice title shows the position of the slice along its normal, for example "X-Y (z=+1.50 mm)". In a tilted scan the
+  planes do not lie along the axes; the title then reads **d**, the distance along the normal, and the fields give the
+  three coordinates.
+- Values have one decimal for voxels of 1 mm and more and two for smaller voxels.
+- The **Crosshair** row of the Status panel reads the three coordinates in mm (with "(off)" when the crosshair is
+  hidden).
+- Saved slice pictures and movies carry the slice title; mosaic tiles show the position instead of the slice number.
+
+A scan that gives no scanner frame keeps the slider fields as numbers in **Scan**.
+
+**Zero point.** The button beside the drop-down reads **0**: it sets the zero point (for example the AC) at the
+crosshair. Once a point is set the button shows a cross, and it clears the point. Choosing **Zero** without a point sets
+it at the crosshair and says so in the status bar. Clearing while **Zero** is chosen goes back to **No.** The point
+stays at the same place when you show another scan or reco of the dataset, another space, subject type or pose, or flip
+an axis. A NIfTI file keeps it only when it was set in subject RAS. Another dataset clears it, as does a change for
+which no link between the two images exists; the status bar then says why. The zero point is not kept when the viewer
+closes. It does not wait with a scan: showing a NIfTI file over the scan and going back to the scan clears it. To go
+back to voxel numbers, choose **No.**
+
+**Flip and mm.** A [flip](#controls) mirrors the scan's world coordinates. In **Zero** the position of a voxel therefore
+changes its sign along the flipped axis (the zero point stays on its voxel). **Scan** keeps the scanner position of each
+voxel.
+
+The position choice changes only what is written: no value, file or conversion changes. Extensions read and set it
+through `viewer_api.view` (see [Viewer API](../dev/viewer-api.md#apiview)).
+
 ## Mosaic
 
 In the mosaic layout the slider row shows **Orientation** (Axial, Coronal, Sagittal), **Start**, **End**, **Step**,
 **Columns** and **Order** instead of the three sliders, on a second line when one is too short; leaving mosaic
-restores the sliders.
+restores the sliders. The [position](#position) box stays in the row.
 
+- A tile is titled with its slice number, or in **Scan** and **Zero** with its position in mm, for example "+1.0 mm".
+  In **Zero** the slice of the zero point reads "0.0 mm" and the others give their distance from it along the slice
+  axis (slice gap included); this does not depend on **Order**. When the zero point lies outside the volume, the tooltip
+  of a tile says so. **Start**, **End** and **Step** stay slice numbers.
 - The tiles stand edge to edge, without lines or gaps; unused cells are black. Tiles draw the same layers, colormaps and opacity as
   the slice views.
 - **Start** and **End** are the first and the last slice (End is included). Start 20, End 60 and Step 5 give the slices
@@ -217,7 +275,7 @@ restores the sliders.
 - **Wheel**: the plain wheel moves the selected slice; **Shift** + wheel zooms all tiles together.
 - One screenshot button at the top right of the mosaic saves the whole mosaic as one PNG picture: all tiles with their
   layers and ROI outlines, edge to edge without gaps, as drawn on the screen.
-- A movie of the mosaic shows the crosshair on the selected slice only.
+- A movie of the mosaic shows the crosshair on the selected slice only, and every tile carries its title.
 - The defaults come from the volume: Start 0, End at the last slice, a Step that gives at most about 20 tiles between
   them, and a Columns value near the square root of the tile count (at most 12).
 - Step and Columns that you change are kept when you open another volume; an End left at the last slice stays at the
@@ -227,7 +285,7 @@ restores the sliders.
 ![The mosaic layout: axial slices of the rat EPI in four columns](img/mosaic.png)
 
 *Figure: the mosaic layout with Orientation, Start 0, End 63, Step 4, Columns 4 and Order I to S. The tiles carry their
-slice numbers, and the screenshot button is at the top right of the mosaic.*
+slice numbers (the position box was added after these pictures), and the screenshot button is at the top right of the mosaic.*
 
 ![An ROI drawn on a mosaic tile, its time course in the Timecourse panel below](img/mosaic-roi.png)
 
@@ -301,6 +359,9 @@ An image layer (or the shown scan) with a [map of N colors](#n-colors-for-labels
 layer is, with the same color for each value as in the slice views and hard borders between them. MIP and Composite
 are not offered for it.
 
+The 3D view draws a layer with its [registration](#registration) transform. Region borders, thresholds and outlines of
+layers are not drawn in 3D.
+
 ### Axis guide
 
 While a layer is drawn in 3D, a small axis guide stands in the top left corner of the 3D view and turns with the
@@ -349,7 +410,8 @@ other arrangements).
   to the point where you release the button (see [ROI tool box](#roi-tool-box)).
 - **Mouse wheel** over a view steps through the slices of that view.
 - **Shift + mouse wheel** zooms, and moves the position to the voxel under the pointer.
-- The **X, Y, Z** boxes and sliders set the position directly.
+- The **X, Y, Z** boxes and sliders set the position directly; the boxes show voxel numbers or mm (see
+  [Position](#position)).
 - **Frame** appears when the data has more than one frame, **Slicepack** when the
   scan has more than one slicepack, and **Dim 5, Dim 6, ...** for data with more
   than four dimensions.
@@ -377,7 +439,9 @@ are at hand on every tab. It is folded at first; its title shows the space in us
   fixed to subject RAS (see [NIfTI mode](#nifti-mode)).
 - **Type / Pose**: the subject type and position, chosen by hand, available when viewing subject RAS; **RESET** returns
   to the values taken from the scan.
-- **Flip**: per-axis visual flip for quick inspection.
+- **Flip**: per-axis visual flip for quick inspection. It mirrors the scan's world coordinates too, so positions in mm
+  from the zero point change sign along that axis (see [Position](#position)). Click the flip again to undo it. Files and
+  conversions are not changed by it unless the Convert tab is set to use the viewer orientation.
 
 Rodent scans of old ParaVision versions (5.1) record no subject type; the viewer takes such a scan as **Quadruped**,
 as brkraw does. For a human scan without a recorded type, choose **Biped** by hand. The recorded position can be wrong
@@ -474,7 +538,8 @@ fill and lasso is on.
   selected it sets the thickness of the next drawing. The choice is remembered. The voxel count, the statistics, the timecourse and
   the CSV cover all slices of the ROI; the CSV names them in its `# slices:` line.
 - **Delete ROI** (right end of the row) removes the selected ROI. There is no Plot button: selecting an ROI row or its tab shows its
-  timecourse (the Voxel tab shows the crosshair voxel). Below the row the ROI list names every ROI with its shape, voxel count and the whole **Mean** value (not cut to a few digits).
+  timecourse (the Voxel tab shows the crosshair voxel). Below the row the ROI list names every ROI of the shown grid (ROIs
+  of other grids [wait](#looking-at-something-else-and-coming-back)) with its shape, voxel count and the whole **Mean** value (not cut to a few digits).
 - **Brush**, **Eraser**, **Fill**, **Lasso** (Segment tool box): paint tools; the left button paints and the right button erases voxels of the
   label layer (on macOS, where the right button is Button-2, that button erases). See
   [Label painting](#label-painting).
@@ -509,6 +574,11 @@ and, when it is drawn in 3D, "[3D]". A name too long for its column is cut befor
 
 *Figure: the Layers box with the shown scan (drawn in 3D) and the underlay. There is no room for the name of the base
 row, so its marks "(base) [3D]" stand alone.*
+- Right-click a layer row (0.6.1; on macOS also Control-click) for **Register to the scan...**, **Save transform...**,
+  **Load transform...**, **Save layer on the scan's grid...** and **Clear transform**, see [Registration](#registration).
+- A label layer has its **Fill** and **Borders** switches, and an image layer above the base its **Threshold** line, in
+  the Layer frame; see [Region borders](#region-borders-of-label-layers) and
+  [Threshold](#threshold-of-an-image-layer).
 - Selecting an editable label layer makes it the layer the paint tools act on. See
   [Label painting](#label-painting) for what happens when you select another row while painting.
 - **New label layer** (in the + menu) adds an empty editable label layer ("Label 1", "Label 2", ...) on the shown
@@ -539,6 +609,40 @@ row, so its marks "(base) [3D]" stand alone.*
 
 The list follows layers added or removed in the GUI, through the
 [Python layers API](../dev/hooks.md) (provisional) and on a scan reload.
+
+### Region borders of label layers
+
+(0.6.1) With a label layer selected, the Layer frame of the **Control** box has a row **Draw** with two switches:
+
+- **Fill** (on by default): the colored regions, with the layer's opacity.
+- **Borders** (off by default): lines where the label number changes, about one screen pixel wide at any zoom. The line
+  lies inside the region, two touching regions share one line, and the edge of the image has none. Hidden labels count
+  as background.
+
+The switches are independent: switch **Fill** off and **Borders** on to see a map under the region outlines. While
+**Borders** is on, the row **Lines** chooses **Label colors** (each label's own color) or **One color**; click the color
+square to choose it. The chosen color is kept when you switch **Borders** off and on. Border lines are opaque and lie
+above every layer, whatever the order in the list; the crosshair and ROI outlines stay above them. The check box of the
+row in the **Layers** box hides them with the layer. They are drawn in the slice views, the mosaic, screenshots and
+movies (at the export size), over an underlay too, but not in 3D. To undo, switch **Borders** off and **Fill** on. The
+labels, their statistics and saved label files do not change.
+
+### Threshold of an image layer
+
+(0.6.1) With an image layer above the base selected, the Layer frame has one line:
+
+- **Threshold**: a number, 0 or more, compared with the absolute value of the layer, so it acts on both signs of a
+  [negative map](#colormaps). Empty (the default) is off. Press Return or leave the field to apply it.
+- **fade** or **hide**: what happens below the threshold. **fade** (the default) multiplies the opacity by
+  (|value| / threshold) squared; **hide** draws nothing. At and above the threshold the layer has its own opacity.
+- **Outline**: a line one screen pixel wide around what is at or above the threshold, black unless an extension set
+  another color. It lies above the layer and below region borders.
+
+It shows in the slice views, the mosaic, registration, screenshots and movies, over an underlay too, but not in 3D. An
+extension can compare the values of another image layer instead, for example color an effect by its t value (see
+[Viewer API](../dev/viewer-api.md#apilayers)); the number you type is then compared with that layer. If that layer is
+removed, the threshold is switched off and the status bar says so. To undo, empty the field and clear **Outline**. The
+threshold changes the picture only: values at the crosshair, statistics, saved files and conversions stay as they are.
 
 ## Colormaps
 
@@ -673,7 +777,9 @@ CC BY 4.0), registered to this scan for the picture, resampled to it and grouped
 
 An underlay shows another image as the background, for example an anatomical scan below a functional one.
 Choose it from the **+** menu of the **Layers** box (**Underlay**, then a scan/reco of the dataset or **NIfTI file...**),
-from the **Source** drop-down of the underlay row, or with **Use as underlay** on a row of the scan tree or the NIfTI file navigator. The underlay is one row at the bottom of the
+from the **Source** drop-down of the underlay row, or with **Use as underlay** on a row of the scan tree or the NIfTI file navigator.
+It stays when you choose another scan, and it [waits](#looking-at-something-else-and-coming-back) while a NIfTI file is
+shown in place of the scan. The underlay is one row at the bottom of the
 layer list with its value at the crosshair; its check box hides or shows it.
 
 - Each image is drawn at its own resolution.
@@ -682,36 +788,155 @@ layer list with its value at the crosshair; its check box hides or shows it.
   drawn over the underlay, so 0 shows only the underlay.
 - Values stay on the shown scan: the crosshair value, timecourse, ROI statistics and extension calls do not use the underlay.
 - A warning shows when the two images do not overlap.
-- Limits: painting and extension overlays are off while an underlay is shown, and a scan that is not 3D cannot be used as underlay.
+- Overlays that extensions draw on a slice (`viewer_api.overlays`) are shown over the underlay too (0.6.1), each only
+  on the slice it was set for; they are resampled for the picture only.
+- Limits: painting is off while an underlay is shown, and a scan that is not 3D cannot be used as underlay.
 
 Extensions can set it through `viewer_api.set_underlay`; see [Viewer API](../dev/viewer-api.md).
 
+## Registration
+
+(0.6.1) Registration places an image or label layer on the scan by hand. Right-click the layer's row in the **Layers**
+box and choose **Register to the scan...** (an extension can also start it). It is not offered for the shown scan or the
+underlay.
+
+While it is on:
+
+- The views switch to the 2x2 layout and the layout icons are off. A bar over the views reads
+  "Registration: <layer> to <scan>" with **Apply** and **Cancel**.
+- The **Registration** box takes the place of the ROI tool and Segment tool boxes. Painting and ROI drawing are off.
+- Each slice view shows a yellow frame around the layer. Drag inside it to move, a side square to stretch one
+  direction, a corner square to stretch both, and the round handle to turn. Each view moves the layer in its plane.
+  Hold **Shift** for finer steps.
+- **Ctrl+click** (Command-click also works on macOS) moves the crosshair. The wheel steps through slices and zooms as
+  usual.
+- The fields **Move mm**, **Turn deg** and **Size %** (x, y, z, about the center of the layer) agree with the frame;
+  type a value and press Return.
+- **Undo** (or **Ctrl+Z**) and **Redo** (**Ctrl+Y** or **Ctrl+Shift+Z**) step through the actions; one drag is one
+  action. **Reset** removes the whole transform.
+- **Fit to** and **Fit** put the center and box size of the layer on **the scan** or on another label layer (a mask).
+- An extension may add its own button, for example for an automatic step; its result is one action that you can correct
+  or undo.
+
+**Apply** keeps the transform with the layer. **Cancel** puts back the one from before. **Esc** during a drag drops the
+drag; otherwise it cancels the mode and asks first when there are changes. Showing another scan, showing a NIfTI file
+in place of the scan, or removing the layer cancels too. Then the layout, crosshair and zoom from before come back, and the layer is drawn aligned
+everywhere: slice views, mosaic, 3D, screenshots and movies. The value at the crosshair and the label statistics read
+it at its new place.
+
+The layer's file and array are never changed. The transform lives in memory: it is not saved with the session or
+presets. To keep it, use (in the box, or in the right-click menu of the layer):
+
+- **Save transform...** / **Load transform...**: a JSON file with the 4x4 matrix (layer world to scan world).
+- **Save layer on the scan's grid...**: a new `.nii.gz`, resampled once from the original (nearest for labels; for
+  images as the layer's own interpolation), 0 outside the layer.
+
+To undo after **Apply**, choose **Clear transform** in the right-click menu. A label layer that has a transform cannot be
+painted until you clear it (the **Layers** box says "Has a transform: painting is off."); **Save label...** writes such a layer as
+it was, without the transform.
+
 ## NIfTI mode
 
-The Load menu has **Folder (NIfTI)...** and **File (NIfTI: .nii, .nii.gz)...**. The viewer then shows NIfTI files
-instead of a Bruker dataset (an open dataset is closed first).
+The Load menu has **Folder (NIfTI)...** and **File (NIfTI: .nii, .nii.gz)...**. The files are listed in the tab
+**NIfTI** of the left panel. An open dataset stays open: the scan, its layers, ROIs, view and settings stay, and the
+shown image does not change.
 
-- A folder opens a **file navigator** in place of the scan tree: a tree of the NIfTI files in the folder and its
-  subfolders with the columns **Name** and **Dims**, read from the headers only, and the Status panel below it.
-  Right-click the list header to switch the optional columns **Frames** (on by default), **Voxel** and **TR** on or off;
-  the chosen columns and their widths are kept.
-  Opening a single file opens its folder with that file selected and shown.
-- Selecting a file shows it as the image. Right-click a file for **Open**, **Add as image layer**, **Add as label layer**
-  and **Use as underlay**. The **+** menu of the Layers box also takes **NIfTI file...** as image layer or underlay.
+- The tab **NIfTI** holds a **file navigator**: a tree of the NIfTI files in the folder and its subfolders with the
+  columns **Name** and **Dims**, read from the headers only, and the Status panel below it. Right-click the list header
+  to switch the optional columns **Frames** (on by default), **Voxel** and **TR** on or off; the chosen columns and their
+  widths are kept. A name that its column cuts is shown whole in a tooltip.
+  Opening a single file lists its folder with that file selected. Without a dataset the file is shown at once; with one
+  it is only selected.
+- Changing the tab changes the list only, never the image. The cards below the lists describe the image that is shown.
+- Without a dataset, or while a file is shown, a click on a file shows it as the image. While a scan is shown, a click
+  only selects the file: double-click it, press Return or choose **Show as image** to show it.
+- Right-click a file for **Show as image**, **Add as image layer**, **Add as label layer** and **Use as underlay**. An
+  entry that cannot work now is gray and says why, for example "(already shown)" or "(no image shown)". The **+** menu
+  of the Layers box also takes **NIfTI file...** as image layer or underlay.
+- To go back to a scan, choose it in the tab **Scans** or press **Back to scan N** at the top of the tab **NIfTI** (see
+  [Looking at something else and coming back](#looking-at-something-else-and-coming-back)).
+- The **x** button right of the tabs (**Close the NIfTI folder**) empties the tab. If a file of the folder is shown, it
+  is closed and the open scan returns, or the view is empty without a dataset. Closing or opening a dataset does not
+  close the folder; opening a dataset switches the list to the tab **Scans**.
 - Alignment is in world space (RAS, mm): a NIfTI is placed by its own affine (the sform when its code is above 0, else the qform) and a Bruker
-  scan by its subject RAS affine. Each image is read at the world position of the crosshair; nothing is resampled and the values do not change.
+  scan by its subject RAS affine. Each image is read at the world position of the crosshair; no file is resampled and the values do not change.
+  A [registration](#registration) transform is applied on top of a layer's affine.
 - While a NIfTI is part of the view the **Space** choice is fixed to subject RAS (the radio buttons for raw and scanner are
   disabled, with a tooltip saying so); a scan shown at the time is reloaded in subject RAS.
 - A NIfTI file locks **Space** only. The session and presets then leave **Space** and **Flip** alone: a preset does
   not change them, and closing the viewer keeps the values saved earlier.
 - When a NIfTI file is opened, the view settings stay as they are (background, layout, panels, crosshair, colormap,
   negative map, opacity). The range starts at Auto for the new image; a range restored from the last session is applied
-  to the first image shown, when it overlaps the data. Layers and ROIs of the image shown before are not kept.
+  to the first image shown, when it overlaps the data. Layers that you add to a shown file are removed when another
+  file or a scan takes its place (painted labels that are not saved are asked about first). What happens to the layers,
+  ROIs and underlay of a scan is in the next section.
 - A label NIfTI with a `*_dseg.nii.gz` name takes its names and colors from the `dseg.tsv` beside it, otherwise from the viewer's label sidecar.
   A warning shows when an added image and the scan do not overlap in world space.
 - The status rows describe the NIfTI (dimensions, frames) instead of the scan.
 
 The ROI list keeps its column headings when it holds no ROIs. An empty ROI list and an empty Segment table keep a white body with the hint shown inside it.
+
+## Looking at something else and coming back
+
+While one study is open, looking at another image does not cost you your work.
+
+### A NIfTI file while a scan is open
+
+Open the file or its folder (see [NIfTI mode](#nifti-mode)), then look at it in one of two ways:
+
+- **As a layer on the scan**: right-click the file and choose **Add as image layer** or **Add as label layer** (or **Use
+  as underlay**). The scan stays shown with its layers and ROIs. The Space turns to subject RAS, so ROIs may wait (see
+  below).
+- **As the image**: **Show as image** (or double-click, or Return). The file takes the place of the scan. The viewer
+  asks nothing, because nothing is lost.
+
+While a file is shown this way, the layers (with their order, visibility, colors, unsaved labels and undo), the underlay
+with its style and the ROIs of the scan wait. None of them is drawn over the file. The status line says what waits, for
+example "Scan 5 waits with 2 layers and 1 ROI". **Back to scan 5** at the top of the tab **NIfTI** brings all of it
+back; choosing the scan in the tab **Scans** does the same. The reco, Space, slicepack, crosshair, zoom and frame
+return too (the frame not while the scan comes back as a [preview](#preview-and-full-load)). Showing several files one
+after the other loses nothing that waits. If you choose another scan instead, the waiting layers and underlay appear on
+that scan, as between any two scans.
+
+### ROIs, layers and the underlay between scans
+
+Layers and the underlay stay when you choose another scan or reco of the study. A layer is drawn where its own affine
+puts it.
+
+An ROI belongs to the grid it was drawn on: the matrix size and the position in the scanner.
+
+- On another scan or reco with the **same grid** the same ROIs are shown, and their timecourses and statistics are
+  computed again from the new data.
+- On another grid they **wait**. They are not deleted, and nothing is moved to another grid: no ROI is shifted or
+  resampled. The ROI tool box says how many wait and where, for example "2 ROIs wait on scan 5". Go back to that grid
+  and they return with their shape, slice, thickness and color. ROIs that you draw meanwhile get new numbers.
+- A change of flip, slicepack or converter hook follows the same rule. After a change of **Space** the ROIs keep their
+  place in the image when they fit the new planes; otherwise they wait until you set the Space back.
+- ROIs of scans and ROIs of NIfTI files are kept apart, also when the grids are the same. Two files with the same grid
+  show the same ROIs.
+
+**Caution:** layers and ROIs that stay from one scan to another are right only while the animal did not move between the
+scans. Check their position on each scan before you use the numbers.
+
+### When things go, and when the viewer asks
+
+- **Closing the dataset or opening another one** removes every layer in the **Layers** list and the layers that wait
+  behind a shown NIfTI file. It also drops the underlay and all ROIs, shown or waiting.
+- **A NIfTI file shown over a scan when you close the dataset** stays, with its own layers, the ROIs shown on it and a
+  NIfTI underlay. What waits behind it goes. Opening another dataset closes the file, with its layers.
+- **Opening the same dataset again** keeps the layers in the list. The underlay and all ROIs are dropped. If a file is
+  shown, it is closed with its own layers, and the layers that wait behind it go too.
+- If the dataset cannot be opened, the present one stays as it was (labels that you discarded at the question below
+  stay discarded).
+- **Without a dataset**, ROIs of a file wait while another file is shown. Closing the file or the NIfTI folder deletes
+  the ROIs of all files. The first dataset you open does not delete them; they wait.
+- The viewer asks (**Save...**, **Discard**, **Cancel**) about unsaved labels before you close the dataset, open a
+  dataset (also the same one again) or close the window (the question also names waiting layers), before you leave a
+  shown file on which you painted, and when you delete such a layer. **Discard** removes those labels at once.
+  **Cancel** changes nothing.
+
+Layers and ROIs are not saved when the viewer closes. Save labels with **Save label...** (see
+[Label painting](#label-painting)).
 
 ## ROI timecourse
 
@@ -722,7 +947,7 @@ take the height. It is folded until the first ROI is drawn and then unfolds by i
 Tabs at the top of the panel (real tabs; the ROI color and the close mark are inside the tab):
 
 - **Voxel**: the timecourse of the voxel under the crosshair.
-- **ROI1, ROI2, ...**: one tab per ROI, with the ROI color in the tab and a close mark (**x**) in the same tab that deletes that ROI. Closing a tab falls back to the Voxel tab. With many ROIs, when the tabs do not fit, a button at the right end of the strip shows how many are hidden and opens a list of all of them; the mouse wheel over the strip steps through the tabs.
+- **ROI1, ROI2, ...**: one tab per ROI of the shown grid, with the ROI color in the tab and a close mark (**x**) in the same tab that deletes that ROI. Closing a tab falls back to the Voxel tab. With many ROIs, when the tabs do not fit, a button at the right end of the strip shows how many are hidden and opens a list of all of them; the mouse wheel over the strip steps through the tabs.
 - **Labels**: the mean timecourse of each label, see [Labels tab](#labels-tab). It stands after **Voxel** while there
   is a label layer.
 - **+** (the last tab): adds the next ROI, the same as **+ Add ROI** in the ROI tool box.
@@ -761,6 +986,8 @@ the one shown last, or the top label layer. **Plot** in the Segment tool box unf
 - Middle: **Overlay** (all labels in one plot) or **Stack** (one plot per label), the y axis control and the plot with
   a band of mean +/- 1 SEM.
 - Right: a table (label, n, mean, SD, tSNR) and **Export CSV** of the ticked labels.
+
+For a label layer with a [registration](#registration) transform the statistics use the labels where they are drawn.
 
 Data with a single volume show the table only. In a [preview](#preview-and-full-load) the tab shows
 **Full load needed**.
@@ -802,6 +1029,9 @@ The save button opens the **Save movie** dialog with these fields:
 
 **Save...** asks for a file name and exports with progress; **Cancel** stops it.
 
+The crosshair in a movie has the color chosen in the viewer (0.6.1). In the mm [position](#position) choices a slice
+movie carries the slice title, and a mosaic movie always titles its tiles. Region borders are drawn at the export size.
+
 ![The Save movie dialog over the viewer, with View, Axis, Range, fps, Format and Scale](img/save-movie-dialog.png)
 
 *Figure: the Save movie dialog.*
@@ -837,6 +1067,7 @@ The tools share the one mouse-tool group with the ROI tool box: pressing one rel
 1. Press a paint tool. It paints the selected editable label layer; with none selected it goes on with the label layer
    you painted last, and makes a new one ("Label 1", "Label 2", ...) on the shown scan's grid only when there is none
    (it needs a loaded scan). **New label layer** in the + menu of the Layers box starts another one.
+   A layer with a [registration](#registration) transform cannot be painted, and painting is off in the registration mode.
 2. Press in a view or a mosaic tile and drag: the left button writes the selected label and the right button writes 0.
    Points outside the volume are ignored. On release the crosshair goes to the release point.
    - **Brush**: a disc (or square) of the set size in the slice shown in that view; with **3D brush** a ball (or cube) of voxels.
@@ -929,7 +1160,8 @@ open. The `+` menu can also add a study folder or an archive file.
 - One scan or NIfTI file is the base image at a time; other images are added as layers or as the underlay. The layer
   core (grids, resampling, layer composition, ROI statistics) is in `brkraw_viewer.core`.
 - Brightness is one range per frame unless you change it in the Layer frame of the **Control** box.
-- NIfTI images are placed by their affine only: nothing is resampled, and the Space is fixed to subject RAS while one is shown.
+- NIfTI images are placed by their affine (and a [registration](#registration) transform, if you set one): no file is
+  resampled for display, and the Space is fixed to subject RAS while one is shown.
 - Extensions add layers, ROIs and plots to the Viewer tab through `viewer_api`; see [the viewer API](../dev/viewer-api.md). An extension that has a panel opens it from the Extensions menu, in its own window.
 
 ## Config output preview

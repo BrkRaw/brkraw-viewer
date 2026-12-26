@@ -124,10 +124,14 @@ class DatasetController:
 
     def open_dataset(self, path: Path) -> DatasetSummary:
         loader = brkapi.BrukerLoader(path, disable_hook=True)
-        self._loader = loader
-        self._study_info = loader.subject or {}
-        self._scan_info = self._loader.info(scope="scan", as_dict=True)
+        # read everything before the first assignment: a study that fails here leaves the present one as it was
+        study_info = loader.subject or {}
+        scan_info = loader.info(scope="scan", as_dict=True)
         scan_ids = list(loader.avail.keys())
+        self._loader = loader
+        self._study_info = study_info
+        self._scans.clear()  # also for the same path: a scan may have grown
+        self._scan_info = scan_info
         self._summary = DatasetSummary(path=path, scan_ids=scan_ids)
         self._scan_info_cache.clear()
         self._hook_name_cache.clear()

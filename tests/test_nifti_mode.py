@@ -59,19 +59,26 @@ def _save(path, arr=None, affine=A2, shape=(6, 6, 4), zooms=None, qform=None, dt
     return arr
 
 
+def _open(ctrl, path):
+    """Open the file and, the dataset of the fixture being open, choose "Show as image"."""
+    ctrl.open_nifti_file(path)
+    ctrl.nifti_show(path)
+
+
 def test_open_nifti_file_shows_the_file_in_nifti_mode_with_status_rows(env, tmp_path):
     ctrl = env
     spy = ctrl._view = _Spy()
     _save(tmp_path / "bold.nii.gz", shape=(6, 6, 4, 3), zooms=(2.0, 2.0, 2.0, 9.0))
     (tmp_path / "bold.json").write_text(json.dumps({"RepetitionTime": 1.5}))
-    ctrl.open_nifti_file(tmp_path / "bold.nii.gz")
+    _open(ctrl, tmp_path / "bold.nii.gz")
     assert ctrl.nifti_mode and ctrl.external_mode
     tree, select = spy.navigator[-1]
     assert tree.path == str(tmp_path) and select == str(tmp_path / "bold.nii.gz")
     assert ctrl.state.viewer.space == "subject_ras"
     rows = {r[0]: r[1] for r in spy.rows[-1]}
-    assert rows["Dims"] == "6 x 6 x 4 x 3" and rows["Voxel size"] == "2 x 2 x 2 mm"
-    assert rows["TR"] == "1.5 s" and rows["Affine"] == "sform"
+    assert rows["Image"] == "bold.nii.gz"
+    assert rows["Matrix"] == "6 x 6 x 4" and rows["Frames"] == "3" and rows["Voxel"] == "2 mm"
+    assert rows["TR"] == "1.5 s" and {r[0]: r for r in spy.rows[-1]}["Space"][3] == "Affine: sform"
     assert {r[0]: r for r in spy.rows[-1]}["TR"][3] == "sidecar"
     assert ctrl.space_locked() and spy.locks[-1][0] is True
     data, affine = ctrl.viewer_api.layers.get_image()
@@ -95,9 +102,9 @@ def test_leaving_the_mode_hides_the_navigator_and_unlocks_the_space(env, tmp_pat
     ctrl = env
     spy = ctrl._view = _Spy()
     _save(tmp_path / "a.nii.gz")
-    ctrl.open_nifti_file(tmp_path / "a.nii.gz")
+    _open(ctrl, tmp_path / "a.nii.gz")
     ctrl.close_external()
-    ctrl._leave_nifti_mode()
+    ctrl.close_nifti_folder()
     assert not ctrl.nifti_mode and spy.hidden == 1
     assert not ctrl.space_locked() and spy.locks[-1] == (False, "")
 
@@ -106,7 +113,7 @@ def test_image_layer_uses_the_files_world_affine_not_the_qform(env, tmp_path):
     ctrl = env
     ctrl._view = _Spy()
     _save(tmp_path / "base.nii.gz")
-    ctrl.open_nifti_file(tmp_path / "base.nii.gz")
+    _open(ctrl, tmp_path / "base.nii.gz")
     ctrl.viewer_api.layers.list_layers()  # brings the base layer up to date
     shift = A2.copy()
     shift[:3, 3] = [2.0, 0.0, 0.0]  # layer voxel i sits at base voxel i + 1
@@ -127,7 +134,7 @@ def test_a_disjoint_image_warns_about_the_world_extents(env, tmp_path):
     ctrl = env
     spy = ctrl._view = _Spy()
     _save(tmp_path / "base.nii.gz")
-    ctrl.open_nifti_file(tmp_path / "base.nii.gz")
+    _open(ctrl, tmp_path / "base.nii.gz")
     ctrl.viewer_api.layers.list_layers()
     far = A2.copy()
     far[:3, 3] = [5000.0, 0.0, 0.0]
@@ -182,7 +189,7 @@ def test_dseg_with_a_table_opens_as_a_label_layer_with_that_table(env, tmp_path)
     labels[3:] = 2
     _save(tmp_path / "sub-01_dseg.nii.gz", arr=labels)
     (tmp_path / "sub-01_dseg.tsv").write_text("index\tname\tcolor\n1\tLeft\t#ff0000\n2\tRight\t#00ff00\n")
-    ctrl.open_nifti_file(tmp_path / "sub-01_dseg.nii.gz")
+    _open(ctrl, tmp_path / "sub-01_dseg.nii.gz")
     ids = ctrl._layers.ids()
     assert len(ids) == 2 and ctrl._layers.get(ids[1]).kind == "label"
     table = ctrl.label_table(ids[1])
@@ -195,7 +202,7 @@ def test_label_layer_without_a_table_uses_palette_colors(env, tmp_path):
     ctrl = env
     ctrl._view = _Spy()
     _save(tmp_path / "base.nii.gz")
-    ctrl.open_nifti_file(tmp_path / "base.nii.gz")
+    _open(ctrl, tmp_path / "base.nii.gz")
     ctrl.viewer_api.layers.list_layers()
     _save(tmp_path / "seg.nii.gz", arr=np.ones((6, 6, 4), np.uint8))
     lid = ctrl.add_nifti_label_layer(tmp_path / "seg.nii.gz")

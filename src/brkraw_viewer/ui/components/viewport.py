@@ -11,7 +11,14 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw
 
 from ...core.background import WHITE_HEX, text_color
-from ...core.composite import composite_over, window_to_index
+from ...core.composite import (
+    composite_over,
+    draw_borders,
+    has_borders,
+    label_borders,
+    screen_borders,
+    window_to_index,
+)
 from ...core.window import default_window, normalize_window
 from ...utils import debug_log
 from ..assets import load_icon
@@ -23,6 +30,7 @@ ClickCallback = Callable[[int, int], None]
 ZoomCallback = Callable[[float, Optional[Tuple[int, int]]], None]
 ScrollCallback = Callable[[int], None]
 
+from brkraw_viewer.core.movie import draw_title  # noqa: E402
 from brkraw_viewer.core.crosshair import (  # noqa: E402
     CROSSHAIR_DASH,
     CROSSHAIR_GAP_PX,
@@ -213,6 +221,8 @@ class ViewportCanvas(ttk.Frame):
         self._roi_shape_ids: List[int] = []
         self._click_enabled = True
         self._lasso_outline: Optional[tuple] = None  # (points, closed, color) of the lasso / polygon drawn
+        self.handle_painter: Optional[Callable[[], None]] = None  # draws the registration frame after the image
+        self._draft: Optional[dict] = None  # what a drag keeps (draft_draw)
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
         self._focus_rc: Optional[Tuple[int, int]] = None
@@ -230,6 +240,7 @@ class ViewportCanvas(ttk.Frame):
         # cache
         self._last_base: Optional[np.ndarray] = None
         self._last_title: str = ""
+        self.capture_title: str = ""  # written on the saved picture of this view (a position in mm)
         self._last_res: Tuple[float, float] = (1.0, 1.0)
         self._last_overlay: Optional[OverlaySpec] = None
         # Display window (vmin, vmax) of the base, computed by the caller once per frame
@@ -337,6 +348,7 @@ class ViewportCanvas(ttk.Frame):
         resampling = getattr(Image, "Resampling", Image)
         resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
         pic = Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample)
+        pic = self._with_borders(pic, (img_h, img_w))
         out = Image.new("RGB", (cw, ch), (255, 255, 255) if self._background == WHITE_HEX else (0, 0, 0))
         out.paste(pic, (int(ox), int(oy)))
         draw = ImageDraw.Draw(out)
@@ -373,15 +385,32 @@ class ViewportCanvas(ttk.Frame):
         if self._last_overlay is not None:
             base_rgb = self._apply_overlay(base_rgb, self._last_overlay)
 
+        # Border lines are about one screen pixel wide: with them the picture is saved enlarged by the whole
+        # factor nearest to the size on the screen, so the saved lines are as thin as the shown ones.
+        factor = 1
+        state = self._render_state
+        if has_borders(self._last_layers) and state is not None:
+            img_h, img_w, _ox, _oy, tw, th = state
+            factor = max(1, min(8, int(round(max(tw / img_w, th / img_h)))))
+        shape = base_rgb.shape[:2]
+        if has_borders(self._last_layers):
+            large = np.repeat(np.repeat(base_rgb, factor, axis=0), factor, axis=1)
+            base_rgb = np.flipud(draw_borders(np.flipud(large).copy(), self._last_layers, shape))
+
         rgba = self._overlay_rgba
         if rgba is not None:
             arr = np.asarray(rgba)
+            if factor > 1 and arr.ndim == 3 and arr.shape[:2] == shape:
+                arr = np.repeat(np.repeat(arr, factor, axis=0), factor, axis=1)
             if arr.shape[:2] == base_rgb.shape[:2] and arr.shape[2] == 4:
                 alpha = arr[:, :, 3:4].astype(np.float32) / 255.0
                 over = arr[:, :, :3].astype(np.float32)
                 base_rgb = (base_rgb.astype(np.float32) * (1.0 - alpha) + over * alpha).astype(np.uint8)
 
-        pil_img = Image.fromarray(np.flipud(base_rgb), mode="RGB")
+        picture = np.flipud(base_rgb)
+        if self.capture_title:
+            picture = draw_title(np.array(picture), self.capture_title, text_color(self._background))
+        pil_img = Image.fromarray(picture, mode="RGB")
         out_path = Path(path)
         try:
             out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1099,6 +1128,7 @@ class ViewportCanvas(ttk.Frame):
             return
 
         self._rendered_size = self._render_key()
+        self._draft = None
         self._canvas.delete("all")
         # After delete("all"), all canvas items are gone - reset stored ids so layers recreate.
         self._img_id = None
@@ -1201,6 +1231,7 @@ class ViewportCanvas(ttk.Frame):
         resampling = getattr(Image, "Resampling", Image)
         resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
         pil_img = pil_img.resize((tw, th), resample)
+        pil_img = self._with_borders(pil_img, base.shape[:2])
 
         self._tk_img = ImageTk.PhotoImage(pil_img, master=self._canvas)
         ox = base_ox
@@ -1237,7 +1268,110 @@ class ViewportCanvas(ttk.Frame):
             self.add_box(r0, c0, r1, c1, color=color, width=width)
         self._draw_shape()
         self._draw_lasso_outline()
+        if self.handle_painter is not None:
+            self.handle_painter()
         self._raise_direction_labels()
+
+    def draft_draw(self, under: list, moved: Optional[tuple], over: list, step: int) -> None:
+        """Put a new picture on the view while a layer is dragged, without drawing the view anew.
+
+        ``under`` and ``over`` are the planes of the layers that stay; they are composed once, at the size on
+        the screen. ``moved`` is the moved layer's plane, ``step`` times smaller than the image. Only the part
+        of the screen the moved layer covers is composed again.
+        """
+        state = self._render_state
+        if state is None or self._last_base is None or self._tk_img is None:
+            return
+        parts = [self._last_base, *under, None, *over]
+        cache = self._draft
+        if (cache is None or cache["state"] != state or len(cache["parts"]) != len(parts)
+                or any(a is not b for a, b in zip(cache["parts"], parts))):
+            cache = self._draft = self._draft_prepare(state, parts, under, over)
+        rows, cols = cache["rows"] // step, cache["cols"] // step
+        out = cache["under"].copy()
+        codes = None
+        if moved is not None:
+            rgb, alpha = moved
+            rows = np.minimum(rows, alpha.shape[0] - 1)
+            cols = np.minimum(cols, alpha.shape[1] - 1)
+            border = getattr(moved, "border", None)
+            used = alpha > 0 if border is None else (alpha > 0) | (border.codes != 0)
+            ys = np.flatnonzero(used.any(axis=1)[rows])
+            xs = np.flatnonzero(used.any(axis=0)[cols])
+            if ys.size and xs.size:
+                # one pixel more on every side: the border of a region is found against what is around it
+                box = (slice(max(ys[0] - 1, 0), ys[-1] + 2), slice(max(xs[0] - 1, 0), xs[-1] + 2))
+                take = np.ix_(rows[box[0]], cols[box[1]])
+                part = out[box].astype(np.float32)
+                blend = rgb[take].astype(np.float32)
+                blend -= part
+                blend *= alpha[take][:, :, np.newaxis]
+                blend += part + 0.5
+                out[box] = np.clip(blend, 0, 255).astype(np.uint8)
+                if border is not None:
+                    codes = (box, border.codes[take], border.palette, border.under)
+        if cache["over"] is not None:
+            color, through = cache["over"]
+            out = np.clip(color + through * out + 0.5, 0, 255).astype(np.uint8)
+        for outlines in (True, False):  # outlines first: region borders lie above them
+            for where, colors, under_borders in cache["lines_under"]:
+                if under_borders == outlines:
+                    out[where] = colors
+            if codes is not None and codes[3] == outlines:
+                box, screen, palette, _under = codes
+                lines = label_borders(screen)
+                out[box][lines] = palette[screen[lines]]
+            for where, colors, under_borders in cache["lines_over"]:
+                if under_borders == outlines:
+                    out[where] = colors
+        self._tk_img.paste(Image.fromarray(out, mode="RGB"))
+
+    def _draft_prepare(self, state: tuple, parts: list, under: list, over: list) -> dict:
+        """What stays during a drag, at the size on the screen (top row first)."""
+        img_h, img_w, _ox, _oy, tw, th = state
+        base = np.asarray(self._last_base)
+        if np.iscomplexobj(base):
+            base = np.abs(base)
+        resampling = getattr(Image, "Resampling", Image)
+        resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
+
+        def scaled(rgb: np.ndarray) -> np.ndarray:
+            return np.array(Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample))
+
+        def lines(layers: list) -> list:
+            found = []
+            for layer in layers:
+                border = getattr(layer, "border", None)
+                if border is None or border.codes.shape != base.shape[:2]:
+                    continue
+                codes = screen_borders(np.flipud(border.codes), (th, tw))
+                where = np.nonzero(codes)
+                found.append((where, border.palette[codes[where]], border.under))
+            return found
+
+        above = None
+        if over:  # color and what shows through, from the layers composed over black and over white
+            black = np.zeros((img_h, img_w, 3), dtype=np.uint8)
+            color = scaled(self._composite_layers(black, over)).astype(np.float32)
+            white = scaled(self._composite_layers(black + np.uint8(255), over)).astype(np.float32)
+            above = (color, (white - color) / np.float32(255.0))
+        return {
+            "state": state,
+            "parts": parts,
+            "under": scaled(self._composite_layers(self._base_to_rgb(base, self._last_window), under)),
+            "over": above,
+            "lines_under": lines(under),
+            "lines_over": lines(over),
+            # the image row and column of every screen row and column
+            "rows": img_h - 1 - ((np.arange(th) * 2 + 1) * img_h) // (2 * th),
+            "cols": ((np.arange(tw) * 2 + 1) * img_w) // (2 * tw),
+        }
+
+    def _with_borders(self, picture: Image.Image, shape: Tuple[int, int]) -> Image.Image:
+        """``picture`` (scaled, as shown) with the border lines of the layers, found at its size."""
+        if not has_borders(self._last_layers):
+            return picture
+        return Image.fromarray(draw_borders(np.array(picture), self._last_layers, tuple(shape)), mode="RGB")
 
     def _render_overlay_layer(self) -> None:
         if self._overlay_rgba is None:

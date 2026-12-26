@@ -19,6 +19,7 @@ from typing import Callable, Optional
 
 from brkraw_viewer.core import colormaps
 from brkraw_viewer.core.colormaps import ALL_CMAPS, LABELS_CMAP, label_color_table, table as colormap_table
+from brkraw_viewer.core.layers import BELOW
 
 from brkraw_viewer.core.window import WINDOW_PRESETS
 from brkraw_viewer.core import render3d as r3d
@@ -28,12 +29,17 @@ from brkraw_viewer.ui.components.opacity_curve import OpacityCurve
 from brkraw_viewer.ui.components.popup import place_popup
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.ui import icons
+from brkraw_viewer.ui.components import color_picker
 from brkraw_viewer.ui.components.tooltip import CellTip, Tooltip
 from brkraw_viewer.ui.tabs.viewer.colormap_card import ColormapCard
 from brkraw_viewer.ui.windows.color_bar_save import open_save_window
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, compact
+from brkraw_viewer.ui.tabs.viewer.registration_box import ask_load_transform, ask_save_on_grid, ask_save_transform
 
 CMAPS = ALL_CMAPS
+#: The choices of a label layer's line color.
+_LABEL_COLORS, _ONE_COLOR = "Label colors", "One color"
+_DEFAULT_LINE_COLOR = "#ffff00"
 _BOX = 13
 _BOX_PAD = 4  # fixed padding on each side of the box image in the narrow check column
 _VALUE_WIDTH = 64  # px; the Value column is wider when a number needs it, and Name gives the room
@@ -127,6 +133,7 @@ class LayersBox(ttk.LabelFrame):
         gap = 1 if dense else 3  # between the rows of the style controls
         self._callbacks = callbacks
         self._on_changed = on_changed
+        self.rows_sink: Optional[Callable[[list], None]] = None  # gets the rows at every refresh
         self._rows: list[dict] = []
         self._selected: Optional[str] = None
         self._synced: Optional[tuple] = None
@@ -186,6 +193,11 @@ class LayersBox(ttk.LabelFrame):
         self.tree.bind("<ButtonRelease-1>", lambda _e: self._show_values(), add="+")
         self.tree.bind("<Configure>", lambda _e: self.after_idle(self._refit), add="+")
         self.tree.bind("<Button-1>", self._on_click, add="+")
+        self.tree.bind("<Button-3>", self._on_layer_menu, add="+")
+        if self.tk.call("tk", "windowingsystem") == "aqua":  # the right button is Button-2 on macOS
+            self.tree.bind("<Button-2>", self._on_layer_menu, add="+")
+            self.tree.bind("<Control-Button-1>", self._on_layer_menu)
+        self.layer_menu: Optional[tk.Menu] = None
         self.tree.bind("<Motion>", self._on_motion, add="+")
         self.tree.bind("<Leave>", self._hide_base_tip, add="+")
         self.tree.bind("<ButtonPress>", self._hide_base_tip, add="+")
@@ -205,6 +217,8 @@ class LayersBox(ttk.LabelFrame):
         for idx, btn in enumerate((self.new_button, self.up_button, self.down_button, self.delete_button)):
             btn.grid(row=0, column=idx + 1, padx=(0, 2), sticky="ns")
         self.add_menu: Optional[tk.Menu] = None
+        #: why the selected label layer cannot be painted: it has a transform
+        self.moved_note = ttk.Label(self, text="Has a transform: painting is off.", width=1, anchor="w")
 
         # Colormap, range and opacity: built into ``style_parent`` (the side panel's Control section) when the
         # caller passes one, else into this box. Full width; every change applies at once (no Apply button).
@@ -259,6 +273,8 @@ class LayersBox(ttk.LabelFrame):
         self.colorbar_size_source: Optional[Callable] = None
         self._bar_row: Optional[dict] = None  # the row whose bar is on the main window
         self._build_colormap(card_parent, callbacks, gap)
+        self._build_borders(style, title_font, gap)
+        self._build_threshold(style, gap)
         self.range_frame = ttk.Frame(style)
         self.range_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
         self.range_frame.columnconfigure(0, weight=1)
@@ -380,6 +396,147 @@ class LayersBox(ttk.LabelFrame):
 
         self.refresh()
 
+    def _build_borders(self, style: ttk.Frame, title_font, gap: int) -> None:
+        """A label layer's fill and border switches and the color of its border lines (hidden for other rows)."""
+        self.border_frame = ttk.Frame(style)
+        self.border_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
+        self.border_frame.columnconfigure(0, minsize=title_font.measure("Colormap (+)") + 6)
+        ttk.Label(self.border_frame, text="Draw").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        switches = ttk.Frame(self.border_frame)
+        switches.grid(row=0, column=1, columnspan=2, sticky="w")
+        self.fill_var = tk.BooleanVar(master=self, value=True)
+        self.fill_check = ttk.Checkbutton(switches, text="Fill", variable=self.fill_var,
+                                          command=lambda: self._set_borders(fill=bool(self.fill_var.get())))
+        self.fill_check.grid(row=0, column=0, sticky="w")
+        self.borders_var = tk.BooleanVar(master=self, value=False)
+        self.borders_check = ttk.Checkbutton(switches, text="Borders", variable=self.borders_var,
+                                             command=lambda: self._set_borders(borders=bool(self.borders_var.get())))
+        self.borders_check.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self.line_label = ttk.Label(self.border_frame, text="Lines")
+        self.line_label.grid(row=1, column=0, sticky="w", padx=(0, 4), pady=(gap, 0))
+        self.line_var = tk.StringVar(master=self, value=_LABEL_COLORS)
+        self.line_combo = ttk.Combobox(self.border_frame, textvariable=self.line_var,
+                                       values=(_LABEL_COLORS, _ONE_COLOR), state="readonly", width=14)
+        self.line_combo.grid(row=1, column=1, sticky="w", pady=(gap, 0))
+        self.line_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_line_choice())
+        self.line_swatch = tk.Canvas(self.border_frame, width=14, height=14, highlightthickness=1,
+                                     highlightbackground="#888888", cursor="hand2")
+        self.line_swatch.grid(row=1, column=2, sticky="w", padx=(4, 0), pady=(gap, 0))
+        self.line_swatch.bind("<Button-1>", lambda _e: self.pick_line_color())
+        Tooltip(self.line_swatch, "Color of the border lines; click to choose")
+        self._line_color: Optional[str] = None
+        self.border_frame.grid_remove()
+
+    def _refresh_borders(self, row: Optional[dict], info: Optional[dict]) -> None:
+        if row is None or info is None or info.get("borders") is None:
+            self.border_frame.grid_remove()
+            return
+        self.border_frame.grid()
+        lines, color = bool(info["borders"]), info.get("border_color")
+        self.fill_var.set(bool(info["fill"]))
+        self.borders_var.set(lines)
+        self._line_color = color
+        self.line_var.set(_LABEL_COLORS if color is None else _ONE_COLOR)
+        for widget in (self.line_label, self.line_combo):
+            widget.grid() if lines else widget.grid_remove()
+        if lines and color is not None:
+            self.line_swatch.configure(background=color)
+            self.line_swatch.grid()
+        else:
+            self.line_swatch.grid_remove()
+
+    def _set_borders(self, **fields) -> None:
+        row = self._row(self._selected)
+        if row is None:
+            return
+        try:
+            self._call("on_viewer_label_style", row["id"], **fields)
+        except ValueError as exc:
+            self.error_var.set(str(exc))
+            return
+        self._after_change()
+
+    def _on_line_choice(self) -> None:
+        one = self.line_var.get() == _ONE_COLOR
+        self._set_borders(border_color=(self._line_color or _DEFAULT_LINE_COLOR) if one else None)
+
+    def pick_line_color(self) -> None:
+        """Ask for the one color of the border lines."""
+        rgb = color_picker.ask_color(self, self._line_color or _DEFAULT_LINE_COLOR, "Border color")
+        if rgb is not None:
+            self._set_borders(border_color=color_picker.to_hex(rgb))
+
+    def _build_threshold(self, style: ttk.Frame, gap: int) -> None:
+        """An image layer's threshold, what lies below it and the outline, on one line (hidden for other rows).
+
+        No label column of its own width: the line must not ask the side panel for more room."""
+        self.threshold_frame = ttk.Frame(style)
+        self.threshold_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
+        ttk.Label(self.threshold_frame, text="Threshold").pack(side=tk.LEFT, padx=(0, 4))
+        self.threshold_var = tk.StringVar(master=self, value="")
+        self.threshold_entry = ttk.Entry(self.threshold_frame, textvariable=self.threshold_var, width=4)
+        self.threshold_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        for event in ("<Return>", "<FocusOut>"):
+            self.threshold_entry.bind(event, lambda _e: self._on_threshold_entry())
+        Tooltip(self.threshold_entry, "compared with the absolute value; empty: off")
+        self.below_var = tk.StringVar(master=self, value="fade")
+        self.below_combo = ttk.Combobox(self.threshold_frame, textvariable=self.below_var, values=BELOW,
+                                        state="readonly", width=4)
+        self.below_combo.pack(side=tk.LEFT, padx=(4, 0))
+        self.below_combo.bind("<<ComboboxSelected>>", lambda _e: self._set_threshold(below=self.below_var.get()))
+        Tooltip(self.below_combo, "values under the threshold: faded or hidden")
+        self.outline_var = tk.BooleanVar(master=self, value=False)
+        self.outline_check = ttk.Checkbutton(
+            self.threshold_frame, text="Outline", variable=self.outline_var,
+            command=lambda: self._set_threshold(outline=bool(self.outline_var.get())))
+        self.outline_check.pack(side=tk.LEFT, padx=(4, 0))
+        #: (layer id, text shown) of the field: typed text goes to that layer
+        self._threshold_synced: Optional[tuple] = None
+        self.threshold_frame.grid_remove()
+
+    def _refresh_threshold(self, row: Optional[dict], info: Optional[dict]) -> None:
+        if row is None or info is None or "below" not in info:
+            self.threshold_frame.grid_remove()
+            self._threshold_synced = None
+            return
+        self.threshold_frame.grid()
+        value = info.get("threshold")
+        synced = (row["id"], "" if value is None else f"{value:g}")
+        if synced != self._threshold_synced:  # a redraw does not overwrite what is being typed
+            self._threshold_synced = synced
+            self.threshold_var.set(synced[1])
+        self.below_var.set(str(info["below"]))
+        self.outline_var.set(bool(info["outline"]))
+
+    def _apply_threshold_text(self) -> bool:
+        """The typed threshold goes to the layer the field belongs to (empty: off); True when it did."""
+        if self._threshold_synced is None:
+            return False
+        layer_id, shown = self._threshold_synced
+        text = self.threshold_var.get().strip()
+        if text == shown or self._row(layer_id) is None:
+            return False
+        try:
+            self._call("on_viewer_style_change", layer_id, threshold=float(text) if text else None)
+        except ValueError:
+            self.threshold_var.set(shown)
+            self.error_var.set(f"Threshold: got {text!r}, expected a number >= 0 or nothing")
+            return False
+        self._threshold_synced = (layer_id, text)
+        self.error_var.set("")
+        return True
+
+    def _on_threshold_entry(self) -> None:
+        if self._apply_threshold_text():
+            self._after_change()
+
+    def _set_threshold(self, **fields) -> None:
+        if self._threshold_synced is None:
+            return
+        self._apply_threshold_text()
+        self._call("on_viewer_style_change", self._threshold_synced[0], **fields)
+        self._after_change()
+
     def _build_colormap(self, card_parent: Optional[tk.Misc], callbacks, gap: int) -> None:
         """The Colormap section's content: the layer's name, then the card, or why there is nothing to set
         with the strip of the layer's colors (a label table, an underlay, the "labels" map).
@@ -479,7 +636,8 @@ class LayersBox(ttk.LabelFrame):
             return []
 
     def build_add_menu(self) -> tk.Menu:
-        """The Add menu: New label layer; Underlay > (scans, NIfTI file...); Image layer > (scans, NIfTI file...)."""
+        """The Add menu: New label layer; Label layer > (NIfTI file...); Underlay and Image layer > (scans,
+        NIfTI file...)."""
         menu = tk.Menu(self, tearoff=0)
         getter = getattr(self._callbacks, "viewer_paint_state", None)
         can_new = bool((getter() if callable(getter) else {}).get("can_new"))
@@ -495,10 +653,61 @@ class LayersBox(ttk.LabelFrame):
             image.add_separator()
         under.add_command(label="NIfTI file...", command=self.add_underlay_nifti)
         image.add_command(label="NIfTI file...", command=self.add_image_nifti)
+        label = tk.Menu(menu, tearoff=0)
+        label.add_command(label="NIfTI file...", command=self.add_label_nifti)
+        menu.add_cascade(label="Label layer", menu=label)
         menu.add_cascade(label="Underlay", menu=under)
         menu.add_cascade(label="Image layer", menu=image)
         self.add_menu = menu
         return menu
+
+    def build_layer_menu(self, layer_id: str) -> tk.Menu:
+        """The menu of one layer row: registration and its files. What a row cannot do is off, with why."""
+        if self.layer_menu is not None:
+            self.layer_menu.destroy()
+        menu = self.layer_menu = tk.Menu(self, tearoff=0)
+        refusal = getattr(self._callbacks, "registration_refusal", None)
+        reason = refusal(layer_id) if callable(refusal) else "not available"
+        busy = getattr(self._callbacks, "registration_layer", None)
+        current = busy() if callable(busy) else None
+        register = "Register to the scan..."
+        off = reason or (None if current is None else "registration is on: Apply or Cancel first")
+        menu.add_command(
+            label=register if off is None else f"{register} ({off})", state="normal" if off is None else "disabled",
+            command=lambda: self._registration_call("enter_registration", layer_id))
+        state = "normal" if reason is None else "disabled"
+        moved = reason is None and self._callbacks.layer_transform(layer_id) is not None
+        menu.add_separator()
+        menu.add_command(label="Save transform...", state=state,
+                         command=lambda: ask_save_transform(self, self._callbacks, layer_id))
+        menu.add_command(label="Load transform...", state=state,
+                         command=lambda: ask_load_transform(self, self._callbacks, layer_id))
+        menu.add_command(label="Save layer on the scan's grid...", state=state,
+                         command=lambda: ask_save_on_grid(self, self._callbacks, layer_id))
+        menu.add_command(label="Clear transform", state="normal" if moved else "disabled",
+                         command=lambda: self._registration_call("set_layer_transform", layer_id, None))
+        return menu
+
+    def _registration_call(self, name: str, *args) -> None:
+        try:
+            self._call(name, *args)
+        except ValueError as exc:
+            messagebox.showerror("Registration", str(exc), parent=self)
+        self._after_change()
+
+    def _on_layer_menu(self, event: tk.Event) -> Optional[str]:
+        layer_id = self.tree.identify_row(event.y)
+        if not layer_id:
+            return None
+        menu = self.build_layer_menu(layer_id)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass
+        return "break"
 
     def _post_add_menu(self) -> None:
         menu = self.build_add_menu()
@@ -537,6 +746,13 @@ class LayersBox(ttk.LabelFrame):
         if not path:
             return
         self._call("on_viewer_layer_add_nifti", path)
+        self._after_change()
+
+    def add_label_nifti(self, path: Optional[str] = None) -> None:
+        path = path or self._ask_nifti("Label layer (NIfTI)")
+        if not path:
+            return
+        self._call("on_viewer_layer_add_label_nifti", path)
         self._after_change()
 
     # ----- state -----
@@ -590,6 +806,8 @@ class LayersBox(ttk.LabelFrame):
             if chosen["kind"] == "label" and chosen["editable"]:
                 self._selected = None  # the paint target was cleared elsewhere
         self._rows = rows
+        if self.rows_sink is not None:
+            self.rows_sink(rows)
         self._busy = True
         try:
             self.tree.delete(*self.tree.get_children())
@@ -611,6 +829,11 @@ class LayersBox(ttk.LabelFrame):
         self._refresh_style()
         self._refresh_underlay()
         self._refresh_3d()
+        row = self._row(self._selected)
+        if row is not None and row.get("moved") and row["kind"] == "label":
+            self.moved_note.grid(row=3, column=0, sticky="ew")
+        else:
+            self.moved_note.grid_remove()
 
     def _refit(self) -> None:
         """The Kind column for the rows and the tree's width, then the texts cut for their columns."""
@@ -997,6 +1220,8 @@ class LayersBox(ttk.LabelFrame):
                 info = {"cmap": row["cmap"], "window": row["window"], "used": row["window"], "range": None,
                         "source": None, "discrete": row["kind"] == "label", "cmaps": colormaps.all_names(),
                         "presets": tuple(WINDOW_PRESETS), "kind": row["kind"]}
+        self._refresh_borders(row, info)
+        self._refresh_threshold(row, info)
         if info is None:
             self._synced = None
             self._auto = None
@@ -1197,6 +1422,11 @@ class LayersBox(ttk.LabelFrame):
             return  # the echo of a refresh
         self._choose(layer_id)
 
+    def select_row(self, layer_id: str) -> None:
+        """Select the row of ``layer_id``, as a click on it does."""
+        if self._row(layer_id) is not None:
+            self._choose(layer_id)
+
     def select_base(self) -> None:
         """Select the scan's row, as a click on it does."""
         self._choose(next((r["id"] for r in self._rows if r["base"]), None))
@@ -1205,6 +1435,7 @@ class LayersBox(ttk.LabelFrame):
         self._end_opacity_drag()  # a pending value goes to the OLD layer
         self._apply_opacity_text(self._opacity_owner)  # so does a typed value, if the old layer still exists
         self._opacity_owner = None  # the field is filled for the new layer
+        self._apply_threshold_text()
         self._selected = layer_id
         self._call("on_viewer_layer_select", layer_id)
         self._after_change()

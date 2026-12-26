@@ -20,7 +20,7 @@ from brkraw_viewer.core import colormaps
 from brkraw_viewer.core import labeltable
 from brkraw_viewer.core.composite import effective_ranges
 from brkraw_viewer.core.histogram import ScanHistogram, log_histogram
-from brkraw_viewer.core.layers import DisplayStyle
+from brkraw_viewer.core.layers import LABEL_FIELDS, THRESHOLD_FIELDS, DisplayStyle
 from brkraw_viewer.core.lutfiles import read_lut_file
 from brkraw_viewer.core.window import WINDOW_PRESETS, data_range, preset_window
 
@@ -135,9 +135,35 @@ class StylePanelMixin:
             "interpolation": "nearest" if s["kind"] == "label" else s["interpolation"],
             "window": s["window"], "used": used, "range": span, "source": source, "discrete": discrete,
             "label_colors": self._own_label_colors(row_id) if s["kind"] == "label" else None,
+            **self._border_fields(s),
+            **self._threshold_fields(s),
             "cmaps": self._offered_cmaps(row_id, s), "presets": tuple(WINDOW_PRESETS),
             "scope": scope, "scope_available": available, "scope_note": note, "computing": computing,
         }
+
+    def _border_fields(self, s: dict) -> dict:
+        """``fill``, ``borders`` and ``border_color`` of a label layer's row (not the base row)."""
+        if s["kind"] != "label" or s["target"] in ("base", "underlay"):
+            return {}
+        layer = self._layers.get(s["target"])
+        return {"fill": layer.fill, "borders": layer.borders, "border_color": layer.border_color}
+
+    def _threshold_fields(self, s: dict) -> dict:
+        """The threshold fields and ``border_color`` of an image layer's row (not the base, not the underlay)."""
+        if s["kind"] != "image" or s["target"] in ("base", "underlay"):
+            return {}
+        layer = self._layers.get(s["target"])
+        return {key: getattr(layer, key) for key in THRESHOLD_FIELDS + ("border_color",)}
+
+    def on_viewer_label_style(self, row_id: str, **fields: Any) -> None:
+        """Set how a label layer is drawn: ``fill``, ``borders`` and ``border_color`` (None: the label colors)."""
+        unknown = [k for k in fields if k not in LABEL_FIELDS]
+        if unknown:
+            raise ValueError(f"style: got {sorted(unknown)}, expected fields within {list(LABEL_FIELDS)}")
+        if self._layers.index(row_id) == 0:
+            raise ValueError(f"row_id: got {row_id!r}, expected a label layer over the scan")
+        if self._layers.update(row_id, **fields):
+            self._render_viewer_views()
 
     def _offered_cmaps(self, row_id: str, s: dict) -> tuple:
         """The maps of the Layer box: those of N colors only where the drawn values are whole numbers."""
@@ -307,9 +333,12 @@ class StylePanelMixin:
             self._view.schedule_poll(lambda: self._scan_step(row_id, job), 1)
 
     def on_viewer_style_change(self, row_id: str, **fields: Any) -> None:
-        """Apply style fields (cmap, window, alpha, interpolation) of a row at once; every field is checked first."""
+        """Apply style fields (cmap, window, alpha, interpolation; for an image layer above the base also the
+        threshold fields and ``border_color``) of a row at once; every field is checked first."""
         target = self._style_target(row_id)
-        DisplayStyle().update(**fields)  # all-or-nothing: a bad field changes nothing
+        layer_only = () if target in ("base", "underlay") else THRESHOLD_FIELDS + ("border_color",)
+        # all-or-nothing: a bad field changes nothing (the layer stack checks the image layer's own fields)
+        DisplayStyle().update(**{k: v for k, v in fields.items() if k not in layer_only})
         if target == "base" and self._underlay_usable():
             rest = {k: v for k, v in fields.items() if k != "window"}
             if "window" in fields:

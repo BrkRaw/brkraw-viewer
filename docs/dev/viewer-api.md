@@ -1,4 +1,4 @@
-# Viewer API for extensions (`viewer_api`, version 1.3)
+# Viewer API for extensions (`viewer_api`, version 1.4)
 
 `viewer_api` is the supported way for an extension or hook to read and drive the core Viewer tab.
 It replaces the private-field route of [howto.md](howto.md) section 3-2 and implements the draft of
@@ -13,16 +13,29 @@ if api is None:
 ```
 
 - `app.viewer_api` (also `ViewerController.viewer_api`) returns one `ViewerAPI`; it is created on first use.
-- `api.api_version` is the string `"1.3"`. Additive changes keep the major number; a breaking change bumps it.
+- `api.api_version` is the string `"1.4"`. Additive changes keep the major number; a breaking change bumps it.
   Test the version before using calls newer than 1.0. Version 1.1 first shipped with brkraw-viewer 0.6.0b3;
   an extension that needs it checks `api.api_version` (the viewer 0.6.0b2 has 1.0). Version 1.2 adds signed colormaps
   to the layer style and first ships with brkraw-viewer 0.6.0b4.
   Version 1.3 spells the key `color` in `rois.list()` and `plots.show` and first ships with brkraw-viewer 0.6.0rc1:
   `rois.list()` gives `color` (it was `"colour"` up to 1.2, so an extension that reads it changes the key);
   `plots.show` takes `color` in markers and entries. The old key `"colour"` is still read there, with a
-  `DeprecationWarning`; with both keys `color` counts.
-- `api.layers`, `api.rois`, `api.view`, `api.timecourse`, `api.loading`, `api.movie`, `api.events` and
-  `api.overlays` are the sub-APIs below (`api.timecourse`, `api.loading` and `api.movie` are new in 1.1).
+  `DeprecationWarning`; with both keys `color` counts. Version 1.4 (see [New in 1.4](#new-in-14)) first ships with
+  brkraw-viewer 0.6.1.
+- `api.layers`, `api.rois`, `api.view`, `api.timecourse`, `api.loading`, `api.movie`, `api.registration`,
+  `api.events` and `api.overlays` are the sub-APIs below (`api.timecourse`, `api.loading` and `api.movie` are new in
+  1.1, `api.registration` in 1.4).
+
+## New in 1.4
+
+- [`api.view`](#apiview): `position`, `crosshair_in(form)`, `center`, `set_center(x, y, z)` and `clear_center()`.
+- [`api.registration`](#apiregistration-14): `get_transform`, `set_transform`, `clear_transform`, `active`, `enter`,
+  `apply`, `cancel`, `add_step` and `remove_step`.
+- [Events](#apievents) `registration_action` and `registration_finished`.
+- [Layer style fields](#apilayers) `threshold`, `below`, `threshold_layer`, `outline` (image layers), `fill`,
+  `borders` (label layers) and `border_color` (both).
+- [Plane overlays](#apioverlays-plane-overlays) are drawn over an underlay, and a mosaic tile shows only those of its own
+  slice.
 
 ## Threading rule and error policy
 
@@ -43,6 +56,23 @@ Added in 1.2:
 | `get_style(layer_id)` | `{cmap, window, alpha, interpolation, negative, neg_cmap, neg_window}` of a layer; `"base"` is the shown scan |
 | `set_style(layer_id, **fields)` | changes any of these fields; a bad field raises `ValueError` and changes nothing |
 
+Added in 1.4 (display only: values, saved files and statistics do not change):
+
+| Field | Layer | Meaning |
+|---|---|---|
+| `threshold` | image, above the base | `None` (off, the default) or a finite number >= 0, compared with the absolute value |
+| `below` | image | `"fade"` (the default: opacity times `(abs(value) / threshold) ** 2`) or `"hide"`; NaN stays transparent |
+| `threshold_layer` | image | `None`, or the id of another image layer above the base whose absolute values are compared instead (its grid may differ); a layer naming itself or a cycle is refused. Removing that layer sets this and `threshold` to `None` |
+| `outline` | image | `True` draws a one-pixel line around what reaches the threshold (needs a `threshold`) |
+| `border_color` | image, label | color of the outline (image; `None` = black) or of the region borders (label; `None` = each label's color): `"#rrggbb"` or `(r, g, b)` in 0..255 |
+| `fill` | label | `True` (default): the regions are filled with the layer's `alpha` |
+| `borders` | label | `False` (default): opaque lines where the label number changes, above all layers |
+
+`get_style` of an image layer above the base also returns `threshold`, `below`, `threshold_layer`, `outline` and
+`border_color`, and `set_style` takes them. It does not return `fill` or `borders`, and `set_style` refuses those two:
+set them with `add_overlay(..., fill=..., borders=...)` or `set_overlay(layer_id, fill=..., borders=...)`. These two
+calls take all the fields above. `LayerInfo` does not carry the fields of this table.
+
 The `LayerInfo` entries of `list_layers()` also carry `window`, `negative`, `neg_cmap` and `neg_window`; for the shown
 scan read `get_style("base")`.
 
@@ -57,7 +87,9 @@ api.layers.set_style(layer_id, cmap="reds-w", window=(2.0, 10.0),
 
 ## `api.rois`
 
-Temporary ROIs of the shown scan.
+Temporary ROIs of the shown image. A ROI belongs to the grid it was drawn on. ROIs of other grids wait: `list()` does not
+give them, `selected`, `update`, `remove` and `timecourse` do not take their ids, `clear()` leaves them, and `add` does
+not reuse their ids (see [the user guide](../user/viewer.md#looking-at-something-else-and-coming-back)).
 
 | Call | Result |
 |---|---|
@@ -83,6 +115,19 @@ Temporary ROIs of the shown scan.
 | `window` | read or set the `(vmin, vmax)` the base image is shown with; set `None` for Auto; reading gives a tuple of floats or `None`. Setting goes through `set_display_style("base", window=...)` (see [Display style](#display-style)) |
 
 Setters check ranges and raise `ValueError` (also when no scan is loaded); they never clamp.
+
+Added in 1.4 (the position choice and the zero point; see [Position](../user/viewer.md#position)):
+
+| Property or call | Notes |
+|---|---|
+| `position` | read or set how every view writes the position: `"number"`, `"scanner"` (mm; a NIfTI's world) or `"zero"` (mm from the zero point). Setting `"zero"` without a zero point sets it at the crosshair; anything else raises `ValueError` |
+| `crosshair_in(form)` | the crosshair as `(x, y, z)` in `"number"` (voxel indices), `"scanner"` or `"zero"` (mm), whatever is shown. `ValueError` without an image, for `"zero"` without a zero point, or when the scan has no scanner frame |
+| `center` | the zero point as `(x, y, z)` in world mm of the shown space, or `None` (read only) |
+| `set_center(x, y, z)` | sets the zero point, in world mm of the shown space (not voxel indices); `position` turns to `"zero"`. `ValueError` for a value that is not a finite number or without a loaded image |
+| `clear_center()` | removes the zero point; `position` `"zero"` turns to `"number"` |
+
+A flip mirrors the world coordinates of the scan: `center` and positions from the zero point change with it, while
+`crosshair_in("scanner")` of a voxel does not.
 
 Added in 1.1 (the layout of the viewports; the layout icons, the view picker and the Control checkbox follow):
 
@@ -123,6 +168,27 @@ Preview and Full load of the shown scan.
 - `fps` defaults to the playback speed of the Frame row (1 to 60); `scale` is a whole-pixel enlargement, 1 to 8; `fmt` is `"apng"` or `"gif"` (default: from the suffix of `path`, else apng). A missing suffix is added. The viewer is put back where it was.
 - `ValueError` for bad input, for no loaded scan, for a call without a window (it needs the Viewer tab), and for a Frame movie from a preview: run `loading.full_load(wait=True)` first.
 
+## `api.registration` (1.4)
+
+The transform of an image or label layer above the base and the [registration mode](../user/viewer.md#registration). A
+transform is a 4x4 matrix from the world of the layer to the world of the scan; the layer is drawn with
+`transform @ affine`, and its array and affine never change (`list_layers()` still gives the affine of the file).
+
+| Property or call | Notes |
+|---|---|
+| `get_transform(layer_id)` | a copy of the matrix, or `None` when the layer has none |
+| `set_transform(layer_id, matrix)` | sets it (finite, invertible, last row `0 0 0 1`); for the layer in the mode this is one action that Undo takes back. `None` raises `ValueError` |
+| `clear_transform(layer_id)` | removes it |
+| `active` | the id of the layer in the mode, or `None` (read only) |
+| `enter(layer_id)` | starts the mode; `ValueError` when it is already on, no scan is loaded or the layer cannot be moved |
+| `apply()` / `cancel()` | keeps the transform, or puts back the one from before, and leaves the mode; `ValueError` when the mode is off |
+| `add_step(label, callback) -> int` | adds a button to the mode; `callback(layer_id, transform)` runs on the Tk thread and returns the new matrix (one action) or `None`. A long step returns `None` and calls `set_transform` later. A callback that raises is logged and shown in the status bar |
+| `remove_step(token)` | removes that button; an unknown token raises `ValueError` |
+
+The calls that take a layer raise `ValueError` for the base layer, the underlay, an rgb layer or an unknown id. While
+the mode is on, `view.layout` and `view.single_view` cannot be set (`ValueError`). A layer with a transform cannot be
+painted; label statistics and `label_timecourse` use the labels where they are drawn.
+
 ## `api.events`
 
 `subscribe(name, callback)` returns an integer token; `unsubscribe(token)` removes it (an unknown token
@@ -145,9 +211,23 @@ callback is logged (logger `brkraw_viewer.viewer_api`) and never stops the viewe
 | `roi_selected` (1.1) | `id` (the selected ROI id, or `None` for the Voxel tab) |
 | `load_changed` (1.1) | `mode, frames` (as `loading.state`: the load mode or the number of loaded frames changed) |
 | `layout_changed` (1.1) | `layout, single_view` |
+| `registration_action` (1.4) | `layer_id, transform` (the 4x4 matrix), after every finished action of the mode: a drag, a field, Fit, Reset, Undo, Redo, a step or `set_transform`. Setting a transform outside the mode sends no event |
+| `registration_finished` (1.4) | `layer_id, applied, transform` (the matrix, or `None` when the layer has none) when the mode ends |
 | `viewer_invalidated` | none; fires first when the scan or grid changes, while the old grid is still known |
 
 Write callbacks with `**kwargs` so added arguments do not break them.
+
+Events when a ROI, layer or underlay waits and comes back:
+
+- A ROI that waits sends no `roi_removed`, and a ROI that returns sends no `roi_added`. `roi_selected` fires when the
+  selection changes with it (`id` is `None`, or the returning ROI). `roi_changed` fires when its new timecourse is in.
+- `roi_removed` is sent once for each ROI that is deleted, waiting ones included: when the dataset is closed or a
+  dataset is opened in its place (also the same one), and when the last shown file or external image is closed with no
+  dataset open. ROIs shown on a NIfTI file that stays on screen when the dataset is closed are not deleted.
+- There are no layer events. `api.layers` does not hand out waiting layers, and nothing is sent when a layer waits,
+  returns or is deleted with its dataset.
+- While a NIfTI file is shown in place of a scan, the scan's underlay is gone: `underlay_changed` fires with both ids
+  `None`, and again with the underlay's ids (or `path`) when the scan returns.
 
 ## `api.overlays` (plane overlays)
 
@@ -164,7 +244,12 @@ api.overlays.clear(owner, plane=None)
   so re-draw after `scan_changed`/`viewer_ready`).
 - An array whose shape does not match the shown plane raises `ValueError`; a failing overlay never stops rendering.
 
-Overlays are not drawn while an [underlay](#underlay) is shown.
+Since 0.6.1 overlays are drawn while an [underlay](#underlay) is shown too. The array stays in the plane of the shown
+scan's grid; the viewer samples it onto the plane drawn (linear only for finite arrays with no hard transparency in a
+continuous map, else nearest), and it is transparent outside the scan. There it is drawn only on the slice it was set
+for: the slice the crosshair was on at the `set_param` / `set_rgba` call. The same holds for a mosaic tile without an
+underlay, which shows only the overlays of its own slice. In the slice views without an underlay an overlay stays until
+you replace or clear it, also when you move to another slice, so set it again on `crosshair_changed`.
 
 ## Output helpers
 
@@ -183,7 +268,7 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
 
 ## Series and repetition time
 
-- `viewer_api.get_series(*, timeout=None) -> (array, affine)`: the whole series of the shown scan and reco as a float array `(x, y, z, t)` with a 4x4 affine, on the same display grid and orientation as `layers.get_image()` (current slice pack and hook state). All frames are loaded by the worker while the Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the result. A 3D scan gives `t=1`; in external image mode the held array is returned. Raises `ValueError` when no scan is shown or the load fails, and `TimeoutError` after `timeout` seconds.
+- `viewer_api.get_series(*, timeout=None) -> (array, affine)`: the whole series of the shown scan and reco as a float array `(x, y, z, t)` with a 4x4 affine, on the same display grid and orientation as `layers.get_image()` (current slice pack and hook state). All frames are loaded by the worker while the Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the result. A 3D scan gives `t=1`; in external image mode the held array is returned. Raises `ValueError` when no scan is shown or the load fails, also ("ask again") when the dataset is changed, closed or reloaded while it waits, and `TimeoutError` after `timeout` seconds.
 - `viewer_api.repetition_time`: the TR of the shown scan in seconds (VisuAcqRepetitionTime), the `tr` of an external image, or None.
 
 ## `api.plots`
@@ -202,8 +287,8 @@ Both calls must run on the main thread.
 
 Module-level calls on `viewer_api`, used by an extension that shows its own 3D or 4D array (for example a NIfTI it produced) in the Viewer tab.
 
-- `viewer_api.open_external(data, affine, *, name, tr=None)`: shows `data` (3D `x, y, z` or 4D `x, y, z, t`, numeric) with the 4x4 `affine`, read-only. `name` is a non-empty label; `tr` is None or a positive number in seconds. Bad input raises `ValueError`. The loaded dataset is unloaded, any ROI is dropped, and the Viewer tab is selected. Addons, Params and Convert are disabled. Fires `viewer_ready` then `external_opened` (`name`).
-- `viewer_api.close_external()`: leaves the mode, clears the image and re-enables the tabs; fires `external_closed` (`name`). No-op outside the mode.
+- `viewer_api.open_external(data, affine, *, name, tr=None)`: shows `data` (3D `x, y, z` or 4D `x, y, z, t`, numeric) with the 4x4 `affine`, read-only. `name` is a non-empty label; `tr` is None or a positive number in seconds. Bad input raises `ValueError`. A loaded dataset is unloaded, which drops its ROIs, layers and underlay (unsaved labels are asked about first; Cancel keeps everything). Without a dataset, the layers of a shown image are removed and its ROIs wait for an image on their grid. The Viewer tab is selected. Addons, Params and Convert are disabled. Fires `viewer_ready` then `external_opened` (`name`).
+- `viewer_api.close_external()`: leaves the mode, clears the image and its layers and re-enables the tabs; fires `external_closed` (`name`). Without a dataset the ROIs of all external images and files are deleted. No-op outside the mode.
 - `viewer_api.external_mode`: True while an external image is shown.
 - While the mode is on, saving and convert are refused: `save_overlay` and `output_base` raise `ValueError` (close the external image first); exports from the UI show a refusal in the status bar. Opening a dataset or another external image closes the current one first.
 
@@ -211,7 +296,7 @@ Module-level calls on `viewer_api`, used by an extension that shows its own 3D o
 
 Module-level calls on `viewer_api`, used by an extension that shows an image computed from the scan while the dataset stays loaded.
 
-- `viewer_api.show_derived(data, affine, *, name, tr=None)`: shows `data` (3D `x, y, z` or 4D `x, y, z, t`, numeric) with the finite 4x4 `affine` instead of the scan image. The dataset, the selected scan and reco, the crosshair and the ROIs stay; the frame slider follows the derived image's `t`. The status reads `<name> (derived)`. Saving and Convert keep working on the scan. A second call replaces the derived image. Bad input raises `ValueError`. It also works on top of an external image. Fires `derived_shown` (`name`).
+- `viewer_api.show_derived(data, affine, *, name, tr=None)`: shows `data` (3D `x, y, z` or 4D `x, y, z, t`, numeric) with the finite 4x4 `affine` instead of the scan image. The dataset, the selected scan and reco and the crosshair stay. ROIs are shown when the derived image has the grid they were drawn on, with timecourses from the derived data; otherwise they wait and return with `close_derived`. The frame slider follows the derived image's `t`. The status reads `<name> (derived)`. Saving and Convert keep working on the scan. A second call replaces the derived image. Bad input raises `ValueError`. It also works on top of an external image. Fires `derived_shown` (`name`).
 - `viewer_api.close_derived()`: back to the scan image (same scan and reco, crosshair kept); fires `derived_closed`.
 - `viewer_api.derived_name`: the name of the shown derived image, or None.
 - Selecting another scan, Refresh or opening a dataset closes the derived image.
@@ -350,7 +435,7 @@ if under is not None:
 ```
 - Event `underlay_changed` (`scan_id`, `reco_id`; both None when cleared).
 
-While an underlay is shown, painting and extension overlays are off.
+While an underlay is shown, painting is off. Extension [plane overlays](#apioverlays-plane-overlays) are drawn over it.
 
 ## Markers in `plots.show`
 

@@ -93,16 +93,23 @@ class LayoutToggles(tk.Frame):
         self._on_select = on_select
         self.buttons: Dict[str, tk.Canvas] = {}
         self._value = DEFAULT_LAYOUT
+        self.enabled = True
         for col, kind in enumerate(LAYOUTS):
             cv = tk.Canvas(self, width=_size_for(1)[0], height=_size_for(1)[1], highlightthickness=1, bd=0, cursor="hand2")
             cv.grid(row=0, column=col, padx=(0 if col == 0 else 2, 0))
-            cv.bind("<Button-1>", lambda _e, k=kind: self.select(k))
+            cv.bind("<Button-1>", lambda _e, k=kind: self.enabled and self.select(k))
             self.buttons[kind] = cv
         self.select(DEFAULT_LAYOUT, notify=False)
 
     @property
     def value(self) -> str:
         return self._value
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = bool(enabled)
+        for cv in self.buttons.values():
+            cv.configure(cursor="hand2" if self.enabled else "arrow")
+        self.select(self._value, notify=False)
 
     def select(self, kind: str, *, notify: bool = True) -> None:
         kind = normalize_layout(kind)
@@ -113,7 +120,7 @@ class LayoutToggles(tk.Frame):
             w, h = _size_for(thick)
             cv.configure(highlightbackground="#3478f6" if on else "#999999",
                          highlightthickness=thick, width=w, height=h)
-            _draw_icon(cv, k, "#3478f6" if on else "#555555")
+            _draw_icon(cv, k, ("#3478f6" if on else "#555555") if self.enabled else "#bbbbbb")
         if notify:
             self._on_select(kind)
 
@@ -138,6 +145,7 @@ class ViewportLayout:
         self._layout, self._single = self._read()
         self.toggles: Optional[LayoutToggles] = None
         self._mosaic: Optional[tk.Misc] = None
+        self._held: Optional[Tuple[str, str]] = None  # the choice to come back to while the layout is held
         debug_log.event("layout", "start layout=%s picked=%s", self._layout, self._single)
         self.apply()
 
@@ -159,16 +167,42 @@ class ViewportLayout:
         self.toggles.select(self._layout, notify=False)
         return self.toggles
 
+    @property
+    def held(self) -> bool:
+        return self._held is not None
+
+    def hold(self, layout: str) -> None:
+        """Show ``layout`` and keep it until ``release``; the saved choice does not change."""
+        if self._held is None:
+            self._held = (self._layout, self._single)
+        self._layout = normalize_layout(layout)
+        self._show_held(False)
+
+    def release(self) -> None:
+        """Back to the choice from before ``hold``."""
+        if self._held is None:
+            return
+        (self._layout, self._single), self._held = self._held, None
+        self._show_held(True)
+
+    def _show_held(self, enabled: bool) -> None:
+        if self.toggles is not None:
+            self.toggles.select(self._layout, notify=False)
+            self.toggles.set_enabled(enabled)
+        self.apply()
+        if self._on_change is not None:
+            self._on_change()
+
     def set_layout(self, layout: str) -> None:
         layout = normalize_layout(layout)
-        if layout == self._layout:
+        if layout == self._layout or self.held:
             return
         self._layout = layout
         self._finish()
 
     def set_single(self, axis: str) -> None:
         axis = normalize_single(axis)
-        if axis == self._single:
+        if axis == self._single or self.held:
             return
         self._single = axis
         self._finish()

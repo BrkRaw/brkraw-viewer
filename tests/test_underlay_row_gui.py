@@ -29,7 +29,7 @@ def _walk(widget):
 def _entries(menu):
     last = menu.index("end")
     out = []
-    for i in range(0 if last is not None else 1, (last or -1) + 1):
+    for i in range(0 if last is None else last + 1):
         if menu.type(i) in ("command", "cascade"):
             out.append((i, menu.type(i), menu.entrycget(i, "label")))
     return out
@@ -90,8 +90,10 @@ def test_add_menu_structure(gui, monkeypatch):
     monkeypatch.setattr(gui.ctrl, "underlay_options", lambda: list(OPTIONS))
     menu = gui.layers.build_add_menu()
     assert [(k, t) for _i, k, t in _entries(menu)] == [
-        ("command", "New label layer"), ("cascade", "Underlay"), ("cascade", "Image layer"),
+        ("command", "New label layer"), ("cascade", "Label layer"), ("cascade", "Underlay"),
+        ("cascade", "Image layer"),
     ]
+    assert [t for _i, _k, t in _entries(_submenu(menu, "Label layer"))] == ["NIfTI file..."]
     for name in ("Underlay", "Image layer"):
         sub = _submenu(menu, name)
         labels = [t for _i, _k, t in _entries(sub)]

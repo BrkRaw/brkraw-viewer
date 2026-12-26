@@ -191,11 +191,13 @@ def test_status_panel_rows_and_warning_color(tk_roots):
         panel.set_rows([("Space", "Subject RAS"), ("Frames", "5 of 10", True), ("TR", "-", False)])
         root.update()
         assert panel.value_of("Frames") == "5 of 10" and panel.value_of("RGB") is None
-        warn_labels = [w for _a, w in panel._widgets if str(w.cget("foreground")) == WARN_COLOR]
-        assert len(warn_labels) == 1 and warn_labels[0].cget("text") == "5 of 10"
+        warned = [i for i in panel.canvas.find_all()
+                  if panel.canvas.type(i) == "text" and panel.canvas.itemcget(i, "fill") == WARN_COLOR]
+        assert [panel.canvas.itemcget(i, "text") for i in warned] == ["5 of 10"]
         panel.set_rows([("Space", "Scanner")])
         root.update()
         assert panel.rows == [("Space", "Scanner", False)]
-        assert not panel._widgets[1][0].winfo_ismapped()
+        assert "Frames" not in [panel.canvas.itemcget(i, "text") for i in panel.canvas.find_all()
+                                if panel.canvas.type(i) == "text"]
     finally:
         tk_roots.destroy(root)

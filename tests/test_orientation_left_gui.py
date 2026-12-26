@@ -98,11 +98,11 @@ def test_with_a_nifti_file_it_stays_above_the_navigator_and_locks(gui, tmp_path)
     _settle(gui)
     nav = win.nifti_nav
     assert nav is not None and orient.winfo_ismapped() and _bottom(orient) <= nav.winfo_rooty()
-    nav.select_path(str(tmp_path / "top.nii"))
+    gui.ctrl.on_nifti_select(str(tmp_path / "top.nii"))  # "Show as image" over the scan
     _settle(gui)
     assert str(orient._space_radios["raw"].cget("state")) == "disabled" and orient.space_lock_tip
     gui.ctrl.close_external()
-    gui.ctrl._leave_nifti_mode()
+    gui.ctrl.close_nifti_folder()
     _settle(gui)
     assert _bottom(orient) <= win.sidebar.winfo_rooty()
 

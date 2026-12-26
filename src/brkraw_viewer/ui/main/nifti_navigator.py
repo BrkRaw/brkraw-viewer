@@ -11,8 +11,12 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from brkraw_viewer.core.niftiinfo import TreeNode
 
+from ..components.column_fit import CELL_PAD, style_font
+from ..components.tooltip import CellTip, Tooltip
+
+from .crosshair_card import CrosshairCard
 from .deferred_open import DeferredOpen
-from .sidebar import Sidebar
+from .sidebar import Sidebar, keep_list_height
 from .status_panel import StatusPanel
 
 COLUMNS: dict[str, tuple[str, int, str]] = {
@@ -26,11 +30,15 @@ OPTIONAL_COLUMNS = ("frames", "voxel", "tr")
 DEFAULT_OPTIONAL = ("frames",)
 NAME_WIDTH = 190
 
-MENU_LABELS = ("Open", "Add as image layer", "Add as label layer", "Use as underlay")
+MENU_LABELS = ("Show as image", "Add as image layer", "Add as label layer", "Use as underlay")
 
 
 class NiftiNavigator(ttk.Frame):
-    """Folder tree of NIfTI files; selecting a file calls ``on_select(path)``."""
+    """Folder tree of NIfTI files; selecting a file calls ``on_select(path)``.
+
+    While ``opens_on_click()`` is False a click selects only, and a double click or Return calls ``on_open``.
+    ``menu_reasons(path)`` gives per menu entry why it cannot work now (shown in the gray entry), or None.
+    """
 
     def __init__(
         self,
@@ -43,12 +51,21 @@ class NiftiNavigator(ttk.Frame):
         on_use_underlay: Optional[Callable[[str], None]] = None,
         get_prefs: Optional[Callable[[], Mapping[str, Any]]] = None,
         on_prefs_change: Optional[Callable[[dict], None]] = None,
+        on_select_layer: Optional[Callable[[str], None]] = None,
+        opens_on_click: Optional[Callable[[], bool]] = None,
+        shown_path: Optional[Callable[[], Optional[str]]] = None,
+        menu_reasons: Optional[Callable[[str], Sequence[Optional[str]]]] = None,
+        on_back: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(master, padding=(0, 0, 8, 0))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self._on_select = on_select
         self._on_prefs_change = on_prefs_change
+        self._opens_on_click = opens_on_click
+        self._shown_path = shown_path
+        self._menu_reasons = menu_reasons
+        self._pressed_selected = False
         self._handlers = (on_open or on_select, on_add_image, on_add_label, on_use_underlay)
         self._files: dict[str, str] = {}  # iid -> path of a file row
         self._known_sel: tuple[str, ...] = ()
@@ -66,18 +83,22 @@ class NiftiNavigator(ttk.Frame):
         box = ttk.Frame(self)
         box.grid(row=0, column=0, sticky="nsew")
         box.columnconfigure(0, weight=1)
-        box.rowconfigure(0, weight=1)
+        box.rowconfigure(1, weight=1)
+        self.back_button = ttk.Button(box, text="", command=on_back or "")
+        self.back_button.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+        self.back_button.grid_remove()  # only while a scan waits
+        self.back_tip = Tooltip(self.back_button, "")
         cols = prefs.get("columns")
         if isinstance(cols, list):
             self._shown_optional = [c for c in OPTIONAL_COLUMNS if c in cols]
         else:
             self._shown_optional = list(DEFAULT_OPTIONAL)
-        self.tree = ttk.Treeview(box, columns=tuple(COLUMNS), show="tree headings", selectmode="browse", height=14)
-        self.tree.grid(row=0, column=0, sticky="nsew")
+        self.tree = ttk.Treeview(box, columns=tuple(COLUMNS), show="tree headings", selectmode="browse", height=10)
+        self.tree.grid(row=1, column=0, sticky="nsew")
         sb_y = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
-        sb_y.grid(row=0, column=1, sticky="ns")
+        sb_y.grid(row=1, column=1, sticky="ns")
         sb_x = ttk.Scrollbar(box, orient="horizontal", command=self.tree.xview)
-        sb_x.grid(row=1, column=0, sticky="ew")
+        sb_x.grid(row=2, column=0, sticky="ew")
         self.tree.configure(yscrollcommand=Sidebar._auto(sb_y), xscrollcommand=Sidebar._auto(sb_x))
         self.tree.heading("#0", text="Name", anchor="w")
         self.tree.column("#0", width=self._widths.get("name", NAME_WIDTH), minwidth=60, anchor="w", stretch=True)
@@ -86,8 +107,12 @@ class NiftiNavigator(ttk.Frame):
             self.tree.column(key, width=self._widths.get(key, width), minwidth=30, anchor=anchor, stretch=False)
         self._apply_columns()
         self._opener = DeferredOpen(self.tree)
+        self.name_tip = CellTip(self.tree, self.tooltip_at)
         self.tree.bind("<<TreeviewSelect>>", self._handle_select)
         self.tree.bind("<Button-3>", self._on_right_click)
+        self.tree.bind("<ButtonPress-1>", self._on_press, add="+")
+        self.tree.bind("<Double-Button-1>", self._on_double)
+        self.tree.bind("<Return>", self._on_return)
         self.tree.bind("<ButtonRelease-1>", self._on_release, add="+")
 
         self.menu = tk.Menu(self, tearoff=False)
@@ -102,8 +127,33 @@ class NiftiNavigator(ttk.Frame):
             self._col_menu.add_checkbutton(
                 label=COLUMNS[key][0], variable=var, command=lambda k=key: self.set_column_shown(k, self._col_vars[k].get()))
 
+        self.crosshair_card = CrosshairCard(self, on_select=on_select_layer)
+        self.crosshair_card.grid(row=1, column=0, sticky="ew", pady=(6, 0))
         self.status_panel = StatusPanel(self)
-        self.status_panel.grid(row=1, column=0, sticky="ew")
+        self.status_panel.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        keep_list_height(self)
+
+    def set_back(self, label: Optional[str], tooltip: str = "") -> None:
+        """Show the button back to the waiting scan with ``label``; None removes it and its room."""
+        self.back_tip.text = tooltip
+        if label is None:
+            self.back_button.grid_remove()
+            return
+        self.back_button.configure(text=label)
+        self.back_button.grid()
+
+    def tooltip_at(self, x: int, y: int) -> str:
+        """The full file name when (x, y) is over a name that its column cuts, else an empty string."""
+        iid = self.tree.identify_row(y)
+        if not iid or self.tree.identify_column(x) != "#0":
+            return ""
+        name = str(self.tree.item(iid, "text"))
+        depth, parent = 1, self.tree.parent(iid)
+        while parent:
+            depth, parent = depth + 1, self.tree.parent(parent)
+        indent = int(str(ttk.Style(self).lookup("Treeview", "indent") or 20))
+        room = int(self.tree.column("#0", "width")) - depth * indent - CELL_PAD
+        return name if style_font(self.tree, "Treeview", "TkDefaultFont").measure(name) > room else ""
 
     # -- content
     def set_tree(self, root: TreeNode, select: Optional[str] = None) -> None:
@@ -205,9 +255,46 @@ class NiftiNavigator(ttk.Frame):
             self._opener.cancel()
             return
         self.tree.focus(sel[0])
+        if not self._click_opens():  # select only; a later click may open it
+            self._known_sel = ()
+            self._opener.cancel()
+            return
         self._opener.request(lambda: self._on_select(path), "file")
 
+    def _click_opens(self) -> bool:
+        return self._opens_on_click is None or bool(self._opens_on_click())
+
+    def _open_file(self, path: str) -> None:
+        self._opener.request(lambda: self._handlers[0](path), "file")
+
+    def _on_press(self, event: Any) -> None:
+        iid = self.tree.identify_row(event.y)
+        self._pressed_selected = bool(iid) and tuple(self.tree.selection()) == (iid,)
+
+    def _on_double(self, event: Any) -> Optional[str]:
+        iid = self.tree.identify_row(event.y)
+        path = self._files.get(iid) if iid else None
+        if not path:
+            return None  # a folder row folds and unfolds as usual
+        if not self._click_opens():  # else the click has opened it already
+            self._open_file(path)
+        return "break"
+
+    def _on_return(self, _event: object = None) -> Optional[str]:
+        path = self.selected_path()
+        if not path:
+            return None
+        self._open_file(path)
+        return "break"
+
     def _on_release(self, event: Any) -> None:
+        pressed, self._pressed_selected = self._pressed_selected, False
+        if pressed and self._shown_path is not None and self._click_opens() and not self._opener.pending:
+            # a row that was selected without being shown: this click shows it
+            iid = self.tree.identify_row(event.y)
+            path = self._files.get(iid) if iid else None
+            if path and path != self._shown_path():
+                self._open_file(path)
         if self.tree.identify_region(event.x, event.y) == "separator" and callable(self._on_prefs_change):
             try:
                 self._on_prefs_change(self.prefs())
@@ -232,10 +319,18 @@ class NiftiNavigator(ttk.Frame):
         if not path:
             return None
         self._target = path
-        for i, h in enumerate(self._handlers):
-            self.menu.entryconfigure(i, state="normal" if callable(h) else "disabled")
+        self.update_menu(path)
         try:
             self.menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.menu.grab_release()
         return "break"
+
+    def update_menu(self, path: str) -> None:
+        """Gray the entries that cannot work for ``path`` now; a Tk menu has no tooltip, so the text says why."""
+        reasons = list(self._menu_reasons(path)) if self._menu_reasons is not None else []
+        for i, h in enumerate(self._handlers):
+            why = reasons[i] if i < len(reasons) else None
+            self.menu.entryconfigure(
+                i, label=MENU_LABELS[i] + (f" ({why})" if why else ""),
+                state="normal" if callable(h) and not why else "disabled")

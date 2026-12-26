@@ -301,6 +301,7 @@ class View3DMixin:
                 src = self._viewer_volume if pos == 0 else self._layer_data.get(lay.id)
                 parts.append((lay.id, id(src), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
                               tuple(o.get("tf") or ()), bool(o.get("glass")), float(lay.alpha), lay.cmap, lay.window,
+                              lay.placed_affine.tobytes(),
                               self._3d_signed_key(lay, pos), lay.interpolation, int(st.frame_index), str(st.space),
                               _colormaps.revision(), (self._3d_labels_map(lay) or (None,))[0],
                               tuple(sorted(self._layer_custom_colors.get(lay.id, {}).items()))
@@ -406,9 +407,10 @@ class View3DMixin:
             if data is None:
                 return None
             frame = self._layers.frame_for(lay.id, base_frame)
-            key = (lay.id, id(data), frame, grid.shape, grid.affine.tobytes(), str(grid.space), nearest)
+            key = (lay.id, id(data), frame, grid.shape, grid.affine.tobytes(), str(grid.space), nearest,
+                   lay.placed_affine.tobytes())
             vol = self._first3d(data, frame)
-            src_grid = Grid(tuple(vol.shape[:3]), lay.affine, lay.space)
+            src_grid = Grid(tuple(vol.shape[:3]), lay.placed_affine, lay.space)
             interp = "nearest" if nearest else lay.interpolation
             fill = 0 if nearest else np.nan
         cache = self.__dict__.setdefault("_3d_cache", {})

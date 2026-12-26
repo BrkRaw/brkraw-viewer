@@ -1,7 +1,9 @@
 """Plane overlays for extensions: ``viewer_api.overlays`` (main thread only).
 
 Overlays are keyed by (owner, plane) and drawn above the image and the layers, ordered by
-``zindex`` (ties by registration order). They are 2D arrays on the shown plane, not layers.
+``zindex`` (ties by registration order). They are 2D arrays on the shown plane, not layers. Over an
+underlay each is sampled onto the plane drawn, and only for the slice it was set for; a mosaic tile
+shows it only for that slice too.
 The controller owns the store, so a tab detach/attach redraws them; a scan or grid change
 clears them after ``viewer_invalidated`` was announced. This module imports no Tk.
 """
@@ -30,11 +32,12 @@ def plane_shape(grid_shape: Tuple[int, ...], plane: str) -> Tuple[int, int]:
 
 
 class _Entry:
-    __slots__ = ("kind", "zindex", "seq", "data", "cmap", "alpha", "vmin", "vmax")
+    __slots__ = ("kind", "zindex", "seq", "data", "cmap", "alpha", "vmin", "vmax", "slice_index")
 
     def __init__(self, kind, zindex, seq, data, cmap=None, alpha=1.0, vmin=0.0, vmax=1.0):
         self.kind, self.zindex, self.seq, self.data = kind, zindex, seq, data
         self.cmap, self.alpha, self.vmin, self.vmax = cmap, alpha, vmin, vmax
+        self.slice_index = 0  # slice of the shown scan the array was set for
 
 
 class OverlaysAPI:
@@ -122,8 +125,18 @@ class OverlaysAPI:
 
     def _put(self, owner: str, plane: str, entry: _Entry) -> None:
         entry.seq = next(self._seq)
+        entry.slice_index = self._current_slice(plane)
         self._store[(owner, plane)] = entry
         self._redraw()
+
+    def _current_slice(self, plane: str) -> int:
+        """The slice of the shown scan that ``plane`` shows now (clamped like the renderer)."""
+        from ...core.underlay import OVERLAY_PLANES
+
+        axis = OVERLAY_PLANES[plane][0]
+        st = self._ctl.state.viewer
+        index = (st.x_index, st.y_index, st.z_index)[axis]
+        return min(max(int(index), 0), int(self._ctl._display_grid().shape[axis]) - 1)
 
     def _redraw(self) -> None:
         try:
@@ -151,31 +164,72 @@ class OverlaysAPI:
             self._grid_key = None
         self._store.clear()  # viewer_invalidated was announced by the caller
 
-    def planes(self, grid_shape: Tuple[int, ...]) -> Dict[str, list]:
-        """(rgb 0..255 float, alpha) tuples per plane in zindex order; a bad entry is skipped."""
-        out: Dict[str, list] = {p: [] for p in PLANES}
-        from .viewer import _lut
+    def planes(self, grid_shape: Tuple[int, ...], onto: Optional[tuple] = None,
+               tile: Optional[tuple] = None) -> Dict[str, list]:
+        """(rgb 0..255 float, alpha) tuples per plane in zindex order; a bad entry is skipped.
 
+        ``onto`` (an underlay is shown) is ``(render grid, shown grid, render cursor, shown indices,
+        linear)``: each array is sampled onto the render slice drawn, nearest unless ``linear`` and the
+        array has no hard transparency; an array of another slice than the shown one is left out.
+        ``tile`` (a mosaic tile without an underlay) is the shown indices of the tile: the same rule.
+        """
+        out: Dict[str, list] = {p: [] for p in PLANES}
         for plane in PLANES:
             items = sorted(((k, e) for k, e in self._store.items() if k[1] == plane),
                            key=lambda ke: (ke[1].zindex, ke[1].seq))
+            coords = None  # shown indices of the render pixels, computed once per plane
             for (owner, _), e in items:
                 try:
                     if e.data.shape[:2] != plane_shape(grid_shape, plane):
                         continue
-                    if e.kind == "rgba":
-                        out[plane].append((e.data[..., :3] * 255.0, e.data[..., 3]))
-                    else:
-                        from ...core.composite import window_to_index
+                    if onto is None:
+                        from ...core.underlay import OVERLAY_PLANES
 
-                        idx = window_to_index(e.data, e.vmin, e.vmax)
-                        colors = np.asarray(_lut(e.cmap), dtype=np.uint8)
-                        rgb = colors[idx, :3].astype(np.float32)
-                        a = np.where(np.isfinite(e.data), np.float32(e.alpha), np.float32(0.0)).astype(np.float32)
-                        if colors.shape[1] == 4:  # a saved map with transparent parts
-                            a = (a * (colors[idx, 3] / np.float32(255.0))).astype(np.float32)
-                        out[plane].append((rgb, a))
+                        if tile is not None and e.slice_index != int(tile[OVERLAY_PLANES[plane][0]]):
+                            continue
+                        out[plane].append(self._colored(e, e.data))
+                        continue
+                    from ...core import underlay as _ul
+
+                    render, shown, cursor, indices, linear = onto
+                    axis = _ul.OVERLAY_PLANES[plane][0]
+                    if e.slice_index != int(indices[axis]):
+                        continue
+                    if coords is None:
+                        coords = _ul.overlay_coords(render, shown, plane, cursor[axis])
+                    values, inside = _ul.sample_overlay(
+                        e.data, coords, plane, e.slice_index, shown.shape, bool(linear) and self._soft(e))
+                    rgb, a = self._colored(e, values)
+                    out[plane].append((rgb, np.where(inside, a, np.float32(0.0)).astype(np.float32)))
                 except Exception:
                     logger.warning("Overlay of %r on %s dropped", owner, plane, exc_info=True)
                     self._store.pop((owner, plane), None)
         return out
+
+    @staticmethod
+    def _soft(e: _Entry) -> bool:
+        """True when the array may be sampled linearly: not labels and no hard transparency."""
+        if e.kind == "rgba":
+            return bool(np.all(e.data[..., 3] > 0.0))
+        from ...core import colormaps
+        from .viewer import _lut
+
+        if e.cmap == colormaps.LABELS_CMAP or colormaps.is_labels(e.cmap):
+            return False
+        return bool(np.all(np.isfinite(e.data))) and np.asarray(_lut(e.cmap)).shape[1] == 3
+
+    @staticmethod
+    def _colored(e: _Entry, data: np.ndarray) -> tuple:
+        """``(rgb 0..255 float, alpha)`` of the entry's values ``data``."""
+        if e.kind == "rgba":
+            return data[..., :3] * 255.0, data[..., 3]
+        from ...core.composite import window_to_index
+        from .viewer import _lut
+
+        idx = window_to_index(data, e.vmin, e.vmax)
+        colors = np.asarray(_lut(e.cmap), dtype=np.uint8)
+        rgb = colors[idx, :3].astype(np.float32)
+        a = np.where(np.isfinite(data), np.float32(e.alpha), np.float32(0.0)).astype(np.float32)
+        if colors.shape[1] == 4:  # a saved map with transparent parts
+            a = (a * (colors[idx, 3] / np.float32(255.0))).astype(np.float32)
+        return rgb, a

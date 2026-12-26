@@ -41,8 +41,15 @@ class ViewerTab:
         self.top.set_background(name)
         self.right.set_background(name)
 
+    def set_registration(self, state: dict | None) -> None:
+        self.right.set_registration(state)
+        self.top.set_registration(state)
+
     def set_crosshair_style(self, style: dict | None) -> None:
         self.right.set_crosshair_style(style)
+
+    def set_position(self, state: dict) -> None:
+        self.right.set_position(state)
 
     def set_smooth(self, smooth: bool) -> None:
         self.right.set_smooth(smooth)

@@ -1,3 +1,71 @@
+# Release v0.6.1rc1
+
+Date: 2026-12-26
+
+This is a release candidate of 0.6.1.
+
+Requires brkraw >=0.6.2,<0.7
+
+Changes since 0.6.0
+
+Summary
+
+- Read the crosshair position as voxel numbers, in scanner mm, or in mm from a zero point that you set.
+- Draw labels as region borders, and give maps a threshold, fading and an outline.
+- Move, turn and stretch an added layer by hand with the new registration mode, and save the result.
+- Maps drawn by extensions now also appear over an underlay.
+- Look at NIfTI files beside an open scan; ROIs, layers and the underlay stay while one study is open.
+- A fix for a scan using values of a study that was opened before; see Fixed.
+- A repair for loading a dataset that is open in ParaVision.
+
+What you see
+
+- A new drop-down left of the layout icons sets the position: voxel numbers, scanner mm, or mm from a zero point.
+- The button beside it sets the zero point at the crosshair. Mosaic tiles then show positions instead of slice numbers.
+- A label layer can be drawn filled, as region borders, or both, in the label colors or in one color.
+- An image layer can have a threshold. Values below it fade or are hidden, and an outline can mark the rest.
+- Right-click an image or label layer and choose "Register to the scan..." to move, turn and stretch it by hand.
+- Apply keeps the transform. You can save it, or save the layer on the grid of the scan as a new file.
+- Maps that extensions draw on a slice are shown over an underlay too.
+- The left panel has the tabs Scans and NIfTI. Opening NIfTI files no longer closes the open dataset.
+- Look at a NIfTI file beside an open scan, as the image in its place or as a layer on it.
+- "Back to scan N" at the top of the tab NIfTI returns to the scan with its ROIs, layers and underlay.
+- While one study is open, layers and the underlay stay when you choose another scan.
+- ROIs are shown on every scan with the same grid. Where the grid differs they wait with their scan.
+- A file name that is cut in the NIfTI list is shown whole in a tooltip.
+- Painted labels that are not saved are not discarded without a question (Save, Discard or Cancel).
+- Label files also open from the + menu of the Layers box (Label layer > NIfTI file...).
+- The list under the crosshair position names the label there for each visible label layer.
+
+For extensions
+
+- viewer_api 1.4 reads and sets the position form and the zero point.
+- It can read and set the transform of a layer, run the registration mode and add its own steps to that mode.
+- New layer style settings cover threshold, outline, fill and region borders.
+- ROIs that wait for their grid are not listed, and waiting sends no removal event.
+- get_series raises ValueError ("ask again") if the dataset is changed, closed or reloaded while it waits.
+
+Fixed
+
+- A ParaVision session is found from any terminal of the account that runs ParaVision, also from an icon start.
+- The mosaic showed a map of an extension on every slice; it now shows it only on its own slice.
+- The crosshair in movies now has the color that you chose.
+- After you flip an axis, added layers are now placed as they are after loading the scan with that flip.
+- If you opened another study without closing the first, a scan with the same number could show and use
+  the orientation, repetition time and parameters of the first study, also for a conversion with the
+  orientation of the viewer. This is in 0.3.0 to 0.6.0. Check the orientation of data converted that way.
+- Layers of a closed study no longer stay in the list.
+
+Known limits
+
+- The ParaVision repair was tested with a stand-in for ParaVision, not yet at a console.
+- Region borders, thresholds and outlines are not drawn in 3D.
+- A transform is not kept with the session. Save it to a file if you need it later.
+- A flip changes the sign of positions from the zero point along the flipped axis.
+- Kept ROIs and layers stay at the same scanner position, so they are off if the animal moved between scans.
+- ROIs, layers and the underlay are not kept after the study is closed or the viewer ends. Saved label
+  files are.
+
 # Release v0.6.0
 
 Date: 2026-12-24

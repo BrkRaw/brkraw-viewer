@@ -77,7 +77,7 @@ def test_navigator_context_menu_entries_reach_their_handlers(tk_roots, tmp_path)
     nav.set_tree(_tree(tmp_path))
     root.update()
     labels = [nav.menu.entrycget(i, "label") for i in range(4)]
-    assert labels == list(MENU_LABELS) == ["Open", "Add as image layer", "Add as label layer", "Use as underlay"]
+    assert labels == list(MENU_LABELS) == ["Show as image", "Add as image layer", "Add as label layer", "Use as underlay"]
     nav._target = str(tmp_path / "top.nii")
     for i in range(4):
         nav.menu.invoke(i)
@@ -109,13 +109,14 @@ def test_open_nifti_file_replaces_the_scan_tree_and_locks_the_space(gui, monkeyp
     _tree(tmp_path)
     monkeypatch.setattr(win, "prompt_open_nifti_file", lambda: tmp_path / "top.nii")
     ctrl.on_open_nifti_file()
+    ctrl.on_nifti_select(str(tmp_path / "top.nii"))  # a scan is shown: "Show as image"
     gui.root.update()
     assert win.nifti_navigator_active() and ctrl.nifti_mode and ctrl.external_mode
     assert win.nifti_nav.winfo_manager() == "grid" and win.sidebar.winfo_manager() == ""
     assert win.nifti_nav.selected_path() == str(tmp_path / "top.nii")
     panel = win.nifti_nav.status_panel
-    assert panel.value_of("Dims") == "6 x 5 x 4" and panel.value_of("Affine") == "sform"
-    assert panel.value_of("Voxel size") == "2 x 2 x 2 mm"
+    assert panel.value_of("Matrix") == "6 x 5 x 4" and panel.tooltip_of("Space") == "Affine: sform"
+    assert panel.value_of("Voxel") == "2 mm"
     top = win.orientation
     assert str(top._space_radios["raw"].cget("state")) == "disabled"
     assert str(top._space_radios["scanner"].cget("state")) == "disabled"
@@ -123,19 +124,22 @@ def test_open_nifti_file_replaces_the_scan_tree_and_locks_the_space(gui, monkeyp
     assert top._space_var.get() == "subject_ras" and top.space_lock_tip
 
 
-def test_selecting_in_the_navigator_shows_the_file_and_leaving_restores_the_scan_tree(gui, tmp_path):
+def test_selecting_in_the_navigator_shows_the_file_and_leaving_restores_the_scan_tree(gui, monkeypatch, tmp_path):
     ctrl, win = gui.ctrl, gui.win
+    monkeypatch.setattr(ctrl.dataset, "reco_entries", lambda sid: [(1, "")])  # the scan can be loaded again
     _tree(tmp_path)
     ctrl.open_nifti_folder(tmp_path)
     gui.root.update()
     nav = win.nifti_nav
     assert nav is not None and not ctrl.external_mode
-    nav.select_path(str(tmp_path / "sub-01" / "bold.nii.gz"))
+    ctrl.on_nifti_select(str(tmp_path / "sub-01" / "bold.nii.gz"))  # "Show as image" over the scan
     gui.root.update()
     assert ctrl.external_mode and ctrl.viewer_api.layers.get_image()[0].shape == (4, 4, 4, 7)
     ctrl.close_external()
-    ctrl._leave_nifti_mode()
+    assert gui.pump(lambda: ctrl._viewer_volume is not None)  # the scan is loaded again
+    ctrl.close_nifti_folder()
     gui.root.update()
     assert win.nifti_nav is None and win.sidebar.winfo_manager() == "grid"
     top = win.orientation
     assert str(top._space_radios["raw"].cget("state")) != "disabled"
+    assert str(top._space_radios["scanner"].cget("state")) != "disabled"

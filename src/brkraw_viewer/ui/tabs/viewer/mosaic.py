@@ -2,7 +2,7 @@
 
 Pure helpers (no Tk): ``defaults_for`` / ``clamp_settings`` / ``tile_indices`` / ``grid_shape`` /
 ``order_choices`` / ``order_direction`` / ``order_reversed``.
-``MosaicControls`` holds Orientation, Start, End, Step, Columns and Order for the slider row; ``MosaicView`` is the
+``MosaicControls`` holds Orientation, Start, End, Step, Columns, Order for the slider row; ``MosaicView`` is the
 tile area. Tiles are ``ViewportCanvas`` widgets fed through the same ``set_view`` path as the slice
 views (layers, colormaps, opacity, crosshair); the tile planes come from the controller
 (``viewer_mosaic_tiles``), which runs the slice rendering once per tile slice.
@@ -153,7 +153,7 @@ class MosaicControls(ttk.Frame):
         self.columns_var = tk.IntVar(master=self, value=1)
         self.order_var = tk.StringVar(master=self, value="")
         # the lines are made before the groups, so the groups lie above them
-        self._lines = [ttk.Frame(self) for _ in range(7)]
+        self._lines = [ttk.Frame(self) for _ in range(8)]
         self._groups: List[ttk.Frame] = []
         self._placed: Optional[list] = None
         self._width = 0
@@ -356,6 +356,7 @@ class MosaicView(tk.Frame):
         self._plane = "xy"
         self._grid = (1, 1)
         self._tile_binder: Optional[Callable[[ViewportCanvas], None]] = None
+        self.tile_tips: List[Tooltip] = []
         self._white = False
         self._crosshair_style: Optional[dict] = None
         self.refit = Refit(self, self._refit)  # the panel puts its own here
@@ -395,6 +396,7 @@ class MosaicView(tk.Frame):
             self.tiles.append(tile)
             if self._tile_binder is not None:
                 self._tile_binder(tile)
+            self.tile_tips.append(Tooltip(tile._canvas, ""))
         return self.tiles[i]
 
     def _common_fit_size(self) -> Optional[Tuple[int, int]]:
@@ -442,6 +444,8 @@ class MosaicView(tk.Frame):
                    zoom_scale: Optional[float] = None, selected_index=_ALL) -> None:
         """Draw ``tiles`` (dicts: index, base, res, crosshair, window, layers) in a grid of ``columns``.
 
+        A tile is titled with its ``label`` (else its slice number); ``note`` is its tooltip.
+
         Only the tile whose slice index equals ``selected_index`` draws the crosshair (none when that
         slice is not shown or ``selected_index`` is None).
         """
@@ -463,7 +467,7 @@ class MosaicView(tk.Frame):
                                                                          and index == int(selected_index)))
             tile.set_view(
                 base=info["base"],
-                title=str(info["index"]),
+                title=str(info.get("label", info["index"])),
                 res=info.get("res", (1.0, 1.0)),
                 crosshair=info.get("crosshair"),
                 focus_rc=info.get("crosshair"),
@@ -473,6 +477,7 @@ class MosaicView(tk.Frame):
                 window=info.get("window"),
                 layers=info.get("layers"),
             )
+            self.tile_tips[i].text = str(info.get("note", ""))
         for tile in self.tiles[len(tiles):]:
             tile.grid_remove()
         self.capture_button.lift()

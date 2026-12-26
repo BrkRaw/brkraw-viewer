@@ -22,9 +22,13 @@ from .helper import (
 )
 
 from .dataset import DatasetController
+from .mosaic_center import MosaicCenterMixin
+from .position import PositionMixin
+from .waiting import WaitingMixin
 from .underlay import UNDERLAY_ROW_ID, UnderlayMixin
 from .style_panel import StylePanelMixin
 from .nifti_mode import NiftiModeMixin
+from .registration import RegistrationMixin
 from .view3d import View3DMixin
 from .movie import MovieMixin
 from .background import BackgroundMixin
@@ -58,8 +62,11 @@ from ..workers.protocol import (
 from brkraw import api as brkapi
 from brkraw.api.types import SubjectType, SubjectPose, AffineSpace
 from brkraw_viewer.utils.orientation import reorient_to_ras, ras_display_affine
-from brkraw_viewer.core.composite import label_rgba, layer_rgba, rgb_rgba, signed_rgba, transparency_mask
-from brkraw_viewer.core.layers import DisplayStyle, Layer, LayerError, LayerStack, STYLE_FIELDS
+from brkraw_viewer.core.composite import (
+    LayerPlane, border_plane, label_rgba, layer_rgba, outline_plane, rgb_rgba, signed_rgba, threshold_alpha,
+    transparency_mask)
+from brkraw_viewer.core.layers import (
+    STYLE_FIELDS, THRESHOLD_FIELDS, DisplayStyle, Layer, LayerError, LayerStack)
 from brkraw_viewer.core.labelio import save_label_nifti
 from brkraw_viewer.core import colormaps as _colormaps
 from .look import LookMixin
@@ -69,6 +76,7 @@ from brkraw_viewer.core import framegroups as _fgroups
 from brkraw_viewer.core.direction_labels import axis_direction_labels, plane_direction_labels
 from brkraw_viewer.core.painter import LabelEditor, local_range
 from brkraw_viewer.core.roi import DRAWN_THICKNESS
+from brkraw_viewer.core.registration import draft_slice
 from brkraw_viewer.core.resample import Grid, grid_matrix, map_indices, sample_slice
 from brkraw_viewer.core.window import (
     WINDOW_PRESETS,
@@ -109,8 +117,19 @@ class _LayerCmaps:
         return _colormaps.all_names()
 
 
+def _voxel_status(res: Any) -> str:
+    """One number when all sides of the voxel are equal, else three (mm)."""
+    if res is None:
+        return "-"
+    sides = [f"{float(v):.3g}" for v in tuple(res)[:3]]
+    if len(set(sides)) == 1:
+        return f"{sides[0]} mm"
+    return " x ".join(sides) + " mm"
+
+
 class ViewerController(
-    UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin, BackgroundMixin, LookMixin, PvSessionMixin
+    UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin, BackgroundMixin, LookMixin, PvSessionMixin,
+    MosaicCenterMixin, PositionMixin, RegistrationMixin, WaitingMixin,
 ):
     # class-level defaults so code paths work on instances built without __init__
     _derived_name: Optional[str] = None
@@ -198,6 +217,10 @@ class ViewerController(
         self._layer_extra_indices: dict[str, set[int]] = {}
         self._layer_active_index: dict[str, int] = {}
         self._layer_dirty: set[str] = set()
+        self._layer_carried: set[str] = set()  # layers moved into another space: their grid may differ
+        self._space_wait: Optional[tuple] = None  # (raw affine, its space) until the new space is loaded
+        # unsaved layers with no transform into the shown space, kept hidden: id -> (own space, was visible)
+        self._layer_held: dict[str, tuple[str, bool]] = {}
         self._selected_layer_id: Optional[str] = None
         self._paint_stroke: Optional[dict] = None
         self._paint_last: Optional[str] = None  # the label layer painted last (the Segment tool box keeps it)
@@ -205,6 +228,8 @@ class ViewerController(
         self._viewer_res: tuple[float, float, float] = (1.0, 1.0, 1.0)
         self._viewer_fov: Optional[tuple[float, float, float]] = None
         self._viewer_job_id: Optional[str] = None
+        self._asked_jobs: set[str] = set()  # picture requests of the present study not answered yet
+        self._stale_jobs: set[str] = set()  # asked before the study changed or was reloaded: never used
         self._viewer_hook_enabled = False
         self._viewer_hook_name: Optional[str] = None
         self._viewer_hook_args: Optional[dict] = None
@@ -221,6 +246,7 @@ class ViewerController(
         # Temporary ROIs: any number, never saved, ids R1, R2, ...; each keeps its own answer
         # (the per-frame mean), pending request and plot window. One of them is the active ROI.
         self._rois: "OrderedDict[str, dict]" = OrderedDict()
+        self._roi_waiting: "OrderedDict[str, dict]" = OrderedDict()  # ROIs of grids not shown (waiting.py)
         self._active_roi_id: Optional[str] = None
         self._roi_replace: Optional[str] = None  # a drag redraws this ROI instead of adding one
         self._three_slices: Optional[bool] = None  # the "±1 slice" checkbox; None until read from viewer.ui.roi
@@ -626,7 +652,32 @@ class ViewerController(
         """Where repetition_time() comes from: "external", "scan time / cycles", "VisuAcqRepetitionTime" or None."""
         return self._repetition_time_info()[1]
 
+    def _abandon_study_jobs(self) -> None:
+        """The study goes or is read again: what is still on the way for it is not taken."""
+        stale = self.__dict__.setdefault("_stale_jobs", set())
+        asked = self.__dict__.setdefault("_asked_jobs", set())
+        stale |= asked
+        asked.clear()
+        for job_id, answer in list(self.__dict__.get("_series_jobs", {}).items()):
+            if answer != "abandoned":  # a get_series still waiting: it gets an error, not the old series
+                stale.add(job_id)
+                self._series_jobs[job_id] = ("err", "series: the dataset changed while loading, ask again")
+
+    def _drop_stale_result(self, result: LoadVolumeResult) -> bool:
+        """True for an answer to the study before; its shared memory is freed."""
+        self.__dict__.get("_asked_jobs", set()).discard(result.job_id)
+        stale = self.__dict__.get("_stale_jobs", set())
+        if result.job_id not in stale:
+            return False
+        stale.discard(result.job_id)
+        if result.shm_name is not None:
+            release_shared_array(result.shm_name)
+            self._send_release([result.shm_name])
+        return True
+
     def _on_volume_result(self, result: LoadVolumeResult) -> None:
+        if self._drop_stale_result(result):
+            return
         if str(result.job_id).startswith("underlay-"):
             self._on_underlay_result(result)
             return
@@ -696,6 +747,7 @@ class ViewerController(
         self._send_release([result.shm_name])
         self._viewer_raw_volume = data
         self._viewer_raw_affine = result.affine
+        self._space_wait = None
         data = self._reorient_viewer_volume()
         prev_shape = self._viewer_shape
         prev_frame = self.state.viewer.frame_index
@@ -786,17 +838,22 @@ class ViewerController(
                 self._frame_cache.popitem(last=False)
         else:
             self._frame_cache.clear()
+        self._center_note = None
+        back_frame = self._restore_position()
         self._render_viewer_views()
         self._flush_nifti_pending(fresh=True)  # NIfTI layers waiting for the scan to be reloaded in subject_ras
         if self._view is not None:
             self._view.set_viewer_controls_enabled(True)
-            self._view.set_status(self._incomplete_text() or "Volume loaded.")
+            notes = [text for text in (self._incomplete_text(), self._center_note) if text]
+            self._view.set_status(" | ".join(notes) or "Volume loaded.")
         if full_load:
             self._label_full_requested = False
             self._refresh_labels_tab()  # the Labels tab was waiting for the full volume
         if prev_empty or (prev_shape != data.shape and not same_grid):
             self._emit_viewer_event("viewer_ready", scan_id=self.state.dataset.selected_scan_id,
                                     reco_id=self.state.dataset.selected_reco_id, shape=tuple(data.shape))
+        if back_frame is not None and back_frame != self.state.viewer.frame_index:
+            self.on_viewer_frame_change(back_frame, immediate=True)
 
     def _incomplete_text(self) -> Optional[str]:
         """``Scan incomplete: N of M frames`` for a truncated 2dseq, else None."""
@@ -1292,14 +1349,22 @@ class ViewerController(
                 affine = ras_display_affine(raw_affine, raw_shape)
             except Exception:
                 affine = raw_affine  # the volume was shown unreoriented in that case too
+        # after a change of Space the old volume stays shown, in its space, until the new one arrives
+        wait = self._space_wait
+        space = wait[1] if wait is not None and wait[0] is self._viewer_raw_affine else self.state.viewer.space
         try:
-            return Grid(shape, affine, str(self.state.viewer.space))
+            return Grid(shape, affine, str(space))
         except ValueError:
             return None
 
     def _sync_base_layer(self, grid: Grid) -> None:
-        """Keep layer 0 equal to the shown scan; layers in another space are dropped."""
+        """Keep layer 0 equal to the shown scan; layers of another space are carried into its space by the
+        known transform (voxels untouched). Without one, a layer with unsaved edits is kept hidden (still listed,
+        still unsaved) until its own space returns or the unsaved-labels question removes it; others are dropped."""
         base = self._layers.base
+        for lid in self._layer_held:
+            if lid in self._layers.ids():
+                self._layers.get(lid).visible = False
         if (
             base is not None
             and base.space == grid.space
@@ -1308,10 +1373,18 @@ class ViewerController(
         ):
             return
         others = [self._layers.get(i) for i in self._layers.ids()[1:]]
+        held = self._layer_held
+        link = None
+        if base is not None and base.space != grid.space:
+            stroke, self._paint_stroke = self._paint_stroke, None
+            if stroke is not None and self._layer_editors[stroke["layer"]].end_stroke():
+                self._layer_dirty.add(stroke["layer"])  # a stroke still open counts as an unsaved edit
+            if any(lay.id not in held for lay in others):
+                link = self._space_link(base.space, grid.space)
         for lay in reversed(others):
-            self._layers.remove(lay.id)
+            self._layers.remove(lay.id, release=False)
         if base is not None:
-            self._layers.remove(base.id)
+            self._layers.remove(base.id, release=False)
         vol = np.asarray(self._viewer_volume)
         frames = max(int(vol.shape[3]) if vol.ndim >= 4 else 1, int(self._viewer_frames or 1))
         self._layers.add(
@@ -1328,15 +1401,203 @@ class ViewerController(
                 nbytes=int(vol.nbytes),
             )
         )
-        dropped = []
+        for lay in self._take_parked_layers():  # silently: they were never reported as removed
+            if lay.space != grid.space:
+                held[lay.id] = (lay.space, bool(lay.visible))
+                lay.space, lay.visible = grid.space, False
+            self._layers.unpark([lay])
+            self._refresh_space_lock()
+        dropped, hidden = [], []
         for lay in others:
+            if lay.id in held:
+                own, visible = held[lay.id]
+                if own == grid.space:
+                    del held[lay.id]
+                    lay.visible = visible
+                lay.space = grid.space
+            elif lay.space != grid.space and link is not None:
+                self._carry_layer(lay, link, grid.space)
+            elif lay.space != grid.space and lay.id in self._layer_dirty:
+                # no transform: the affine stays that of its own space; only the stack's label changes
+                held[lay.id] = (lay.space, bool(lay.visible))
+                lay.space, lay.visible = grid.space, False
+                hidden.append(lay.name)
             if lay.space == grid.space:
-                self._layers.add(lay)
+                self._layers.add(lay, check_source=False)
             else:
                 self._drop_layer_data(lay.id)
                 dropped.append(lay.name)
-        if dropped and self._view is not None:
-            self._view.set_status(f"Removed layer(s) in another space: {', '.join(dropped)}")
+        said = []
+        if hidden:
+            said.append(f"Hidden, not removed (unsaved edits, another space): {', '.join(hidden)}. "
+                        "Set the Space back, or delete the layer to Save or Discard.")
+        if dropped:
+            said.append(f"Removed layer(s) in another space: {', '.join(dropped)}")
+        if said and self._view is not None:
+            self._view.set_status(" ".join(said))
+
+    def _settle_space(self) -> bool:
+        """Before another scan or reco is selected while the new Space is still loading: carry the layers now, with
+        the transform of the scan they are on. False when there was nothing to carry."""
+        base = self._layers.base
+        space = str(self.state.viewer.space)
+        if base is None or base.space == space or len(self._layers) < 2:
+            return False
+        if self._paint_stroke is not None:
+            self.on_viewer_paint_release()
+        link = self._space_link(base.space, space)
+        if link is None:  # the redraw keeps the unsaved ones
+            return False
+        for lid in self._layers.ids()[1:]:
+            layer = self._layers.get(lid)
+            if lid not in self._layer_held:
+                self._carry_layer(layer, link, space)
+                continue
+            own, visible = self._layer_held[lid]
+            if own == space:
+                del self._layer_held[lid]
+                layer.visible = visible
+            layer.space = space
+        base.affine = link @ np.asarray(base.affine, dtype=float)
+        base.space = space
+        return True
+
+    def _space_link(self, old: str, new: str) -> Optional[np.ndarray]:
+        """World of Space ``old`` to world of Space ``new`` for the shown scan (4x4), or None when unknown."""
+        if old == new or self._external_name is not None:  # an external image does not move with the Space
+            return np.eye(4)
+        ds = self.state.dataset
+        sid, rid = ds.selected_scan_id, ds.selected_reco_id
+        if ds.path is None or sid is None or rid is None:
+            return None
+        from ..workers.convert_worker import _resolve_affine_for_space
+
+        st = self.state.viewer
+        try:
+            loader = self.dataset.get_scan(int(sid))
+            if loader is None:
+                return None
+            pack = int(st.slicepack_index or 0)
+
+            def one(space: str) -> np.ndarray:  # as the load worker resolves it
+                affine = _resolve_affine_for_space(
+                    loader, reco_id=int(rid), space=space,
+                    subject_type=st.subject_type if space == "subject_ras" else None,
+                    subject_pose=st.subject_pose if space == "subject_ras" else None,
+                    flip_x=bool(st.flip_x), flip_y=bool(st.flip_y), flip_z=bool(st.flip_z),
+                    hook_args=dict(self._viewer_hook_args or {}) if self._viewer_hook_enabled else {},
+                )
+                if isinstance(affine, tuple):
+                    affine = affine[pack if 0 <= pack < len(affine) else 0]
+                return np.array(affine, dtype=float)
+
+            link = one(new) @ np.linalg.inv(one(old))
+        except Exception:
+            logger.debug("No transform from Space %s to %s", old, new, exc_info=True)
+            return None
+        return link if link.shape == (4, 4) and np.all(np.isfinite(link)) else None
+
+    def _carry_layer(self, layer: Layer, link: np.ndarray, space: str) -> None:
+        """Move a layer into ``space``: affine (and transform) only, the voxels stay."""
+        if layer.transform is not None:
+            layer.transform = link @ layer.transform @ np.linalg.inv(link)
+        layer.affine = link @ np.asarray(layer.affine, dtype=float)
+        layer.space = space
+        self._layer_carried.add(layer.id)
+
+    # ----- unsaved labels: every step that drops a label layer asks here -----
+
+    def _confirm_drop_labels(self, ids: Optional[list] = None, *, waiting: bool = False) -> bool:
+        """Call before a step that drops label layers (``ids``; None: any of them). With unsaved edits it asks
+        Save..., Discard or Cancel. False: the step must not happen. Discard removes those layers.
+        ``waiting``: the step drops the layers that wait behind a shown file too."""
+        if self.__dict__.get("_unsaved_asking"):
+            return False
+        if self._paint_stroke is not None:
+            self.on_viewer_paint_release()
+        lost = [i for i in self._layers.ids() if i in self._layer_dirty and (ids is None or i in ids)]
+        parked = self._parked_dirty() if waiting else []
+        if not lost and not parked:
+            return True
+        self._unsaved_asking = True
+        try:
+            answer = self._ask_unsaved_labels(
+                [self._layers.get(i).name for i in lost] + [name for _i, name in parked])
+            if answer == "save":
+                if not all(self._save_unsaved_label(i) for i in lost):
+                    return False
+                for lid, _name in parked:
+                    with self._parked_in_place(lid):
+                        if not self._save_unsaved_label(lid):
+                            return False
+                return True
+            if answer != "discard":
+                return False
+            for lid in lost:
+                self._layers.remove(lid)
+                self._drop_layer_data(lid)
+            self._discard_parked([i for i, _name in parked])
+            self._refresh_layer_list()
+            return True
+        finally:
+            self._unsaved_asking = False
+
+    def _dialog_parent(self) -> object:
+        top = getattr(self._view, "winfo_toplevel", None)
+        return top() if callable(top) else None
+
+    def _ask_unsaved_labels(self, names: list) -> Optional[str]:
+        from brkraw_viewer.ui.windows import unsaved_labels
+
+        return unsaved_labels.ask_unsaved_labels(self._dialog_parent(), names)
+
+    def _save_unsaved_label(self, layer_id: str) -> bool:
+        """Save... of one layer from the unsaved-labels question; False when canceled or failed."""
+        from tkinter import filedialog
+
+        try:
+            layer = self._layers.get(layer_id)
+            parent = self._dialog_parent()
+            path = filedialog.asksaveasfilename(
+                title=f"Save label layer {layer.name}", defaultextension=".nii.gz",
+                initialfile=f"{layer.name}.nii.gz", filetypes=[("NIfTI", "*.nii.gz")],
+                **({"parent": parent} if parent is not None else {}),
+            )
+            if not path:
+                return False
+            self._write_label_layer(layer, self._layer_data[layer_id], path)
+        except Exception as exc:
+            logger.warning("Label layer not saved", exc_info=True)
+            if self._view is not None:
+                self._view.set_status(f"Label layer not saved: {exc}")
+            return False
+        return True
+
+    def _write_label_layer(self, layer: Layer, data: np.ndarray, path: Union[str, Path]) -> Path:
+        out = save_label_nifti(data, layer.affine, path)
+        self._write_label_sidecar(layer.id, out)
+        self._layer_dirty.discard(layer.id)
+        return out
+
+    def on_confirm_close(self) -> bool:
+        """The window is about to close; False keeps it open."""
+        return self._confirm_drop_labels(waiting=True)
+
+    def _restore_path_entry(self) -> None:
+        """A canceled opening: the path entry shows what is still open."""
+        if self._view is not None:
+            path = self.state.dataset.path or self._nifti_dir
+            self._view.set_dataset_path(Path(path) if path else None)
+
+    def _off_scan_grid(self, layer: Layer, data: np.ndarray) -> bool:
+        """True when a label layer must be resampled onto the scan's grid before it is compared with the scan:
+        it has a transform, or it was carried from another Space and its axes now differ."""
+        if layer.transform is not None:
+            return True
+        grid = self._display_grid()
+        if layer.id not in self._layer_carried or grid is None:
+            return False
+        return tuple(data.shape[:3]) != grid.shape or not np.allclose(layer.affine, grid.affine, rtol=0.0, atol=1e-6)
 
     def _add_array_layer(
         self,
@@ -1361,7 +1622,7 @@ class ViewerController(
         if base is None:
             raise ValueError("load a scan before adding layers")
         lid = layer_id or f"layer-{len(self._layers)}"
-        while lid in self._layers.ids():
+        while lid in self._layers.ids() or lid in self._layers.reserved:
             lid += "+"
         if kind == "rgb":
             # channel rule: the last axis is color, never frames
@@ -1400,18 +1661,20 @@ class ViewerController(
 
     def _remove_layer(self, layer_id: str) -> bool:
         """Remove a layer; a layer with unsaved paint edits asks first. Returns False when kept."""
-        if layer_id in self._layer_dirty:
-            from tkinter import messagebox
-
-            name = self._layers.get(layer_id).name
-            if not messagebox.askyesno("Remove label layer", f"'{name}' has unsaved edits. Remove it anyway?"):
-                return False
-        self._layers.remove(layer_id)
-        self._drop_layer_data(layer_id)
+        if not self._confirm_drop_labels([layer_id]):
+            return False
+        if layer_id in self._layers.ids():  # Discard has removed it already
+            self._layers.remove(layer_id)
+            self._drop_layer_data(layer_id)
         self._render_viewer_views()
         return True
 
     def _drop_layer_data(self, layer_id: str) -> None:
+        if self._reg is not None and self._reg["layer"] == layer_id:  # its layer is gone: the mode ends
+            self._registration_leave(applied=False, render=False)
+        released = self._layers.pop_released(layer_id)
+        if released and self._view is not None:
+            self._view.set_status(f"Threshold of {', '.join(released)} switched off: its threshold layer was removed.")
         self._nifti_ids().discard(layer_id)
         self._layer_data.pop(layer_id, None)
         self._forget_scan_histogram(layer_id)  # a later layer may reuse the id
@@ -1419,6 +1682,8 @@ class ViewerController(
         self.__dict__.get("_layer_partial", set()).discard(layer_id)
         self._layer_editors.pop(layer_id, None)
         self._layer_dirty.discard(layer_id)
+        self._layer_carried.discard(layer_id)
+        self._layer_held.pop(layer_id, None)
         if self._selected_layer_id == layer_id:
             self._selected_layer_id = None
         if self.__dict__.get("_paint_last") == layer_id:
@@ -1458,6 +1723,11 @@ class ViewerController(
         except Exception:
             logger.debug("Layer values failed", exc_info=True)
             values = {}
+        numbers = self.__dict__.get("_label_numbers", {})  # filled by the calculation of ``values``
+        tab_id: Optional[str] = None
+        if any(lay.kind == "label" for lay in layers[1:]):
+            target = self._labels_layer()
+            tab_id = None if target is None else target[0].id
         for pos in range(len(layers) - 1, -1, -1):
             lay = layers[pos]
             is_base = pos == 0
@@ -1478,8 +1748,17 @@ class ViewerController(
                 "can_opacity": lay.kind != "rgb" or not is_base,
                 "alpha": float(bstyle["alpha"] if is_base else lay.alpha),
                 "value": values.get(lay.id, ""),
+                "moved": lay.transform is not None,
                 **self._row_3d(lay.id),
             })
+            if lay.kind == "label" and not is_base:  # for the Crosshair card
+                number = numbers.get(lay.id) or None
+                rows[-1].update(
+                    number=number,
+                    color=None if number is None else self._index_color(lay.id, number),
+                    label_name="" if number is None else self._layer_label_names.get(lay.id, {}).get(number, ""),
+                    labels_tab=lay.id == tab_id,
+                )
         if self._underlay_usable():
             state = self.viewer_underlay_state()
             if state["selected"] == "none" and self._ul_choice is not None and self._ul_file is None:
@@ -1507,6 +1786,8 @@ class ViewerController(
         """Value text of every layer (and the underlay) at the crosshair, from each layer's own grid."""
         from brkraw_viewer.core.resample import map_indices
 
+        numbers: dict[str, int] = {}
+        self._label_numbers = numbers  # the label under the crosshair, per label layer
         grid = self._display_grid()
         vol = self._viewer_volume
         if grid is None or vol is None:
@@ -1563,12 +1844,12 @@ class ViewerController(
                     if data is None or layer.kind == "rgb":
                         continue
                     vol3 = first3d(data, self._layers.frame_for(layer.id, base_frame))
-                    g = Grid(tuple(vol3.shape[:3]), layer.affine, layer.space)
+                    g = Grid(tuple(vol3.shape[:3]), layer.placed_affine, layer.space)
                 v = lookup(vol3, g)
                 if layer.kind == "label":
                     if v is None or not np.isfinite(float(v)):
                         continue
-                    num = int(round(float(v)))
+                    num = numbers[layer.id] = int(round(float(v)))
                     name = self._layer_label_names.get(layer.id, {}).get(num, "")
                     out[layer.id] = f"{num} {name}".rstrip()
                 else:
@@ -1607,6 +1888,12 @@ class ViewerController(
             return
         if layer_id not in self._layers.ids():
             raise ValueError(f"layer_id: got {layer_id!r}, expected one of {self._layers.ids()}")
+        if visible and layer_id in self._layer_held:
+            if self._view is not None:
+                self._view.set_status(f"'{self._layers.get(layer_id).name}' stays hidden: it belongs to Space "
+                                      f"{self._layer_held[layer_id][0]}.")
+            self._refresh_layer_list()
+            return
         self._layers.update(layer_id, visible=bool(visible))
         self._render_viewer_views()
 
@@ -1650,12 +1937,16 @@ class ViewerController(
 
         ``target`` is ``"base"`` (the shown scan: cmap, window, alpha, interpolation), ``"underlay"``
         (the scan drawn over the underlay: cmap, alpha, interpolation; ``window`` is the underlay's own) or
-        an image/label/rgb layer id. Every field is checked by the shared ``check_*`` rules (core.layers)
+        an image/label/rgb layer id; an image layer also takes the threshold fields and ``border_color``
+        (``THRESHOLD_FIELDS``). Every field is checked by the shared ``check_*`` rules (core.layers)
         before any changes; ValueError (LayerError for a layer) names the field.
         """
-        unknown = [k for k in fields if k not in STYLE_FIELDS]
+        allowed = STYLE_FIELDS
+        if target not in ("base", "underlay"):
+            allowed = STYLE_FIELDS + THRESHOLD_FIELDS + ("border_color",)
+        unknown = [k for k in fields if k not in allowed]
         if unknown:
-            raise ValueError(f"style: got {sorted(unknown)}, expected fields within {sorted(STYLE_FIELDS)}")
+            raise ValueError(f"style: got {sorted(unknown)}, expected fields within {sorted(allowed)}")
         if target == "base":
             DisplayStyle().update(**fields)  # every field is checked before any applies
             rest = {k: v for k, v in fields.items() if k != "window"}
@@ -1685,7 +1976,7 @@ class ViewerController(
         return self._paint_target() or self._editable_label(self.__dict__.get("_paint_last"))
 
     def _editable_label(self, lid: Optional[str]) -> Optional[tuple[Layer, np.ndarray]]:
-        if lid is None or lid not in self._layers.ids():
+        if lid is None or lid not in self._layers.ids() or lid in self._layer_held:
             return None
         layer = self._layers.get(lid)
         data = self._layer_data.get(lid)
@@ -1809,6 +2100,8 @@ class ViewerController(
 
     def set_viewport_layout(self, layout: Optional[str] = None, single_view: Optional[str] = None) -> None:
         """Switch the viewport layout and/or the single view like the layout icons and the view picker."""
+        if self._reg is not None:
+            raise ValueError("layout: got a change in registration mode, expected Apply or Cancel first")
         panel = self._right_panel()
         if panel is None:
             cur = self.viewport_layout_state()
@@ -2044,6 +2337,7 @@ class ViewerController(
             names[index] = clean
         else:
             names.pop(index, None)
+        self._refresh_layer_list()
         self._schedule_label_plot()
 
     def set_label_color(self, layer_id: str, index: int, rgb) -> None:
@@ -2220,7 +2514,7 @@ class ViewerController(
             if arr is None or lay.kind != "image":
                 return None
             arr = np.asarray(arr)
-            grid = Grid(tuple(int(n) for n in arr.shape[:3]), lay.affine, lay.space)
+            grid = Grid(tuple(int(n) for n in arr.shape[:3]), lay.placed_affine, lay.space)
             frame = int(self.state.viewer.frame_index) if lay.frame_policy == "linked" else int(lay.fixed_frame)
         if arr.ndim == 4:
             arr = arr[..., min(max(frame, 0), arr.shape[3] - 1)]
@@ -2234,7 +2528,7 @@ class ViewerController(
         if got is None:
             raise ValueError(f"threshold source: got {source!r}, expected 'base' or an image layer id")
         arr, grid = got
-        lgrid = Grid(tuple(data.shape[:3]), layer.affine, layer.space)
+        lgrid = Grid(tuple(data.shape[:3]), layer.placed_affine, layer.space)
         matrix = grid_matrix(lgrid, grid)
         if tuple(arr.shape) == tuple(data.shape) and np.allclose(matrix, np.eye(4), atol=1e-9):
             return arr
@@ -2304,6 +2598,10 @@ class ViewerController(
         target = self._paint_target()
         if target is None:
             return False
+        refusal = self._paint_refusal(target[0])
+        if refusal is not None:
+            self.on_viewer_paint_message(refusal)
+            return False
         modes = ("paint", "erase", "fill", "fill_erase")
         if mode not in modes:
             raise ValueError(f"mode: got {mode!r}, expected one of {list(modes)}")
@@ -2365,6 +2663,10 @@ class ViewerController(
         if target is None:
             return 0
         layer, data = target
+        refusal = self._paint_refusal(layer)
+        if refusal is not None:
+            self.on_viewer_paint_message(refusal)
+            return 0
         if self._paint_stroke is not None:
             self.on_viewer_paint_release()
         mapped = [self._paint_point(layer, data, plane, r, c) for r, c in points]
@@ -2477,6 +2779,10 @@ class ViewerController(
             return False
         editor = self._layer_editors[layer_id]
         voxels = editor.next_undo_is_voxels()
+        refusal = self._paint_refusal(self._layers.get(layer_id)) if voxels else None
+        if refusal is not None:
+            self.on_viewer_paint_message(refusal)
+            return False
         if not editor.undo():
             return False
         if voxels:
@@ -2537,10 +2843,7 @@ class ViewerController(
             raise ValueError("layer: got no editable label layer selected, expected one")
         layer, data = target
         self._refuse_external("save")
-        out = save_label_nifti(data, layer.affine, path)
-        self._write_label_sidecar(layer.id, out)
-        self._layer_dirty.discard(layer.id)
-        return out
+        return self._write_label_layer(layer, data, path)
 
     def _layer_window(self, layer: Layer, frame: int, vol3d: np.ndarray) -> tuple[float, float]:
         if layer.window is not None:
@@ -2563,23 +2866,32 @@ class ViewerController(
         return colors
 
     def _layer_planes(
-        self, grid: Grid, indices: tuple[int, int, int], base_frame: int, *, force_nearest: bool = False
+        self, grid: Grid, indices: tuple[int, int, int], base_frame: int, *, force_nearest: bool = False,
+        only: Optional[str] = None, step: int = 0,
     ) -> dict[str, list]:
         """Color and alpha of every visible non-base layer on the three shown slices.
 
         Only the shown slices are sampled; the result lines up with the base views
-        (``xy`` = (y, x), ``xz`` = (z, x), ``zy`` = (y, z)).
+        (``xy`` = (y, x), ``xz`` = (z, x), ``zy`` = (y, z)). ``only``: that layer alone. ``step`` of 1 or
+        more gives a draft of image and label layers (used while a layer is dragged): nearest sampling of every
+        ``step``-th voxel, the planes that many times smaller.
         """
         out: dict[str, list] = {"xy": [], "xz": [], "zy": []}
         xi, yi, zi = indices
         for layer in list(self._layers)[1:]:
-            if not layer.visible or layer.alpha <= 0.0:
+            borders = layer.kind == "label" and layer.borders
+            filled = layer.alpha > 0.0 and (layer.kind != "label" or layer.fill)
+            thresholded = layer.kind == "image" and layer.threshold is not None
+            outlined = thresholded and layer.outline  # an outline is opaque, as border lines are
+            if not layer.visible or not (filled or borders or outlined) or (only is not None and layer.id != only):
+                continue  # border lines are opaque
+            if layer.id in self._layer_held:  # its affine is of another space
                 continue
             data = self._layer_data.get(layer.id)
             if data is None:
                 continue
             if layer.kind == "rgb":
-                matrix = grid_matrix(grid, Grid(tuple(data.shape[:3]), layer.affine, layer.space))
+                matrix = grid_matrix(grid, Grid(tuple(data.shape[:3]), layer.placed_affine, layer.space))
                 for plane, axis, index, transpose in (("xy", 2, zi, True), ("xz", 1, yi, True), ("zy", 0, xi, False)):
                     chans = []
                     for c in range(data.shape[3]):
@@ -2594,14 +2906,20 @@ class ViewerController(
             vol3d = data[:, :, :, frame] if data.ndim >= 4 else data
             while vol3d.ndim > 3:
                 vol3d = vol3d[..., 0]
-            matrix = grid_matrix(grid, Grid(tuple(vol3d.shape[:3]), layer.affine, layer.space))
+            matrix = grid_matrix(grid, Grid(tuple(vol3d.shape[:3]), layer.placed_affine, layer.space))
+            # a cut layer is colored as if opaque first: which pixels it draws at all does not hang on its opacity
+            opacity = 1.0 if thresholded else layer.alpha
+            source = self._threshold_volume(layer, grid, base_frame) if thresholded else None
             for plane, axis, index, transpose in (("xy", 2, zi, True), ("xz", 1, yi, True), ("zy", 0, xi, False)):
-                values = sample_slice(
-                    vol3d, matrix, grid.shape, axis, index,
-                    interpolation="nearest" if (
-                        force_nearest or layer.kind == "label" or _colormaps.is_labels(layer.cmap))
-                    else layer.interpolation,
-                )
+                labels = layer.kind == "label" or _colormaps.is_labels(layer.cmap)
+                if step:
+                    values = draft_slice(vol3d, matrix, grid.shape, axis, index, step,
+                                         fill=np.nan if not labels and layer.interpolation == "linear" else 0)
+                else:
+                    values = sample_slice(
+                        vol3d, matrix, grid.shape, axis, index,
+                        interpolation="nearest" if force_nearest or labels else layer.interpolation,
+                    )
                 if transpose:
                     values = values.T
                 if layer.kind == "label":
@@ -2615,11 +2933,18 @@ class ViewerController(
                     )
                     if rules:  # other transparency rules (zero, below, ...) on label values too
                         a = np.where(transparency_mask(values, rules), np.float32(0.0), a).astype(np.float32)
+                    if borders:
+                        if not layer.fill:
+                            a = np.zeros_like(a)
+                        out[plane].append(LayerPlane(rgb, a, border_plane(
+                            values, colors=self._label_colors(layer, data), hidden_labels=hidden or None,
+                            hidden=transparency_mask(values, rules) if rules else None, color=layer.border_color)))
+                        continue
                 elif _colormaps.is_labels(layer.cmap):
                     rgb, a = self._saved_labels_rgba(
-                        layer.cmap, layer.id, data, values, alpha=layer.alpha, rules=layer.transparency)
+                        layer.cmap, layer.id, data, values, alpha=opacity, rules=layer.transparency)
                 elif layer.cmap == _colormaps.LABELS_CMAP:  # integer map with the automatic table
-                    rgb, a = _colormaps.labels_rgba(values, alpha=layer.alpha, rules=layer.transparency)
+                    rgb, a = _colormaps.labels_rgba(values, alpha=opacity, rules=layer.transparency)
                 else:
                     vmin, vmax = self._layer_window(layer, frame, vol3d)
                     rgb, a = signed_rgba(
@@ -2630,11 +2955,42 @@ class ViewerController(
                         negative=layer.negative,
                         neg_lut=_lut(layer.neg_cmap),
                         neg_window=layer.neg_window,
-                        alpha=layer.alpha,
+                        alpha=opacity,
                         rules=layer.transparency,
                     )
-                out[plane].append((rgb, a))
+                if not thresholded:
+                    out[plane].append((rgb, a))
+                    continue
+                compared = values
+                if source is not None:
+                    volume, m = source
+                    if step:
+                        compared = draft_slice(volume, m, grid.shape, axis, index, step, fill=np.nan)
+                    else:
+                        nearest = force_nearest or labels or layer.interpolation == "nearest"
+                        compared = sample_slice(volume, m, grid.shape, axis, index,
+                                                interpolation="nearest" if nearest else "linear", fill=np.nan)
+                    if transpose:
+                        compared = compared.T
+                cut = threshold_alpha(a * np.float32(layer.alpha), compared, layer.threshold, layer.below)
+                if outlined:
+                    reached = np.abs(np.asarray(compared, dtype=np.float64)) >= layer.threshold
+                    out[plane].append(LayerPlane(rgb, cut, outline_plane((a > 0) & reached, layer.border_color)))
+                else:
+                    out[plane].append((rgb, cut))
         return out
+
+    def _threshold_volume(self, layer: Layer, grid: Grid, base_frame: int) -> Optional[tuple]:
+        """``(3D values, matrix)`` of the ``threshold_layer`` of ``layer``; None when it compares its own."""
+        if layer.threshold_layer is None:
+            return None
+        other = self._layers.get(layer.threshold_layer)
+        data = self._layer_data[other.id]
+        frame = self._layers.frame_for(other.id, base_frame)
+        volume = data[:, :, :, frame] if data.ndim >= 4 else data
+        while volume.ndim > 3:
+            volume = volume[..., 0]
+        return volume, grid_matrix(grid, Grid(tuple(volume.shape[:3]), other.placed_affine, other.space))
 
     def _styled_base_views(self, views: dict, window: Optional[tuple[float, float]], rgb_on: bool) -> dict:
         """The base planes drawn with the base style: gray and opaque stays the raw values (the viewport maps
@@ -2687,9 +3043,13 @@ class ViewerController(
         self._sync_labels_tab()
         vol = self._viewer_volume
         if vol is None:
+            self._registration_check()
             self._view.set_viewer_views({})
             self._view.set_viewer_value_display("[ - ]", plot_enabled=False)
+            self._position_push()
             return
+        self._center_sync()
+        self._registration_check()
         if self._is_lost_frame():
             self._show_lost_frame()
             return
@@ -2843,19 +3203,18 @@ class ViewerController(
         # Layers over the scan: layer 0 follows the shown scan; others are sampled
         # on the shown slices only. A failure here must not hide the scan itself.
         layer_views: Optional[dict] = None
+        planes_of: Optional[tuple] = None  # what the layers were sampled with (a drag samples again)
+        above: dict = {}
         if not rgb_on:
             try:
                 grid = self._display_grid()
                 if grid is not None:
                     self._sync_base_layer(grid)
                     if len(self._layers) > 1:
-                        if ulc is not None:
-                            layer_views = self._layer_planes(
-                                ulc["grid"], ulc["cursor"], int(self.state.viewer.frame_index),
-                                force_nearest=not self._ul_smooth,
-                            )
-                        else:
-                            layer_views = self._layer_planes(grid, (xi, yi, zi), int(self.state.viewer.frame_index))
+                        base_frame = int(self.state.viewer.frame_index)
+                        planes_of = ((ulc["grid"], ulc["cursor"], base_frame, not self._ul_smooth)
+                                     if ulc is not None else (grid, (xi, yi, zi), base_frame, False))
+                        layer_views = self._layer_planes(*planes_of[:3], force_nearest=planes_of[3])
             except Exception as exc:
                 logger.warning("Layer drawing failed: %s", exc, exc_info=True)
                 layer_views = None
@@ -2864,11 +3223,16 @@ class ViewerController(
         # Extension overlays go above the layers; a failure here never hides the scan.
         try:
             ov_api = self.overlays_api
-            ov_grid = self._display_grid() if ulc is None else None  # extension overlays follow the scan's grid
+            ov_grid = self._display_grid()  # extension overlays follow the scan's grid
             if ov_grid is not None:
                 ov_api.check_grid(ov_grid, (self.state.dataset.selected_scan_id, self.state.dataset.selected_reco_id))
-                ov_planes = ov_api.planes(ov_grid.shape)
+                onto = None if ulc is None else (
+                    ulc["grid"], ov_grid, ulc["cursor"], (xi, yi, zi), self._ul_smooth)
+                # a mosaic tile without an underlay shows the arrays of its own slice only
+                tile = (xi, yi, zi) if ulc is None and self.__dict__.get("_tile_pass") else None
+                ov_planes = ov_api.planes(ov_grid.shape, onto=onto, tile=tile)
                 if any(ov_planes.values()):
+                    above = ov_planes
                     layer_views = {p: list((layer_views or {}).get(p, [])) + ov_planes[p] for p in ov_planes}
         except Exception as exc:
             logger.warning("Overlay drawing failed: %s", exc, exc_info=True)
@@ -2880,9 +3244,9 @@ class ViewerController(
             capture.update(views=views, res=view_res, crosshair=crosshair, layers=layer_views,
                            window=ulc["window"] if ulc is not None else window)
             return
+        self._position_push()  # before the views: their titles
         self._push_3d()
-        self._view.set_viewer_views(
-            views,
+        view_args: dict = dict(
             indices=view_idx,
             res=view_res,
             crosshair=crosshair,
@@ -2892,9 +3256,14 @@ class ViewerController(
             overflow_blend=overflow_blend if overflow_blend > 0.0 else None,
             zoom_scale=zoom,
             window=ulc["window"] if ulc is not None else window,
-            layers=layer_views,
             direction_labels=self._direction_labels_for(ulc),
         )
+        if self._reg is not None and planes_of is not None:
+            self._reg["frame"] = {
+                "planes": planes_of, "views": views, "args": view_args, "above": above,
+                "below": {p: [ulc["overlay"][p]] for p in ulc["overlay"]} if ulc is not None else {},
+            }
+        self._view.set_viewer_views(views, layers=layer_views, **view_args)
         if fg_shown:
             value_text, _plot = _resolve_value_display(
                 vol=data, indices=(xi, yi, zi), frame=0, extra_indices=None, rgb_mode=False
@@ -2928,6 +3297,8 @@ class ViewerController(
                 f" | Slicepack {self.state.viewer.slicepack_index + 1}/{slicepacks}"
                 + (f" | {incomplete}" if incomplete else "")
             )
+            wait = self._waiting_scan_text()
+            line += f" | {wait}" if wait else ""
             self._view.set_viewer_status(line)  # kept for views without a Status panel
             self._push_status_rows(space_str=space_str, zoom=zoom, slicepacks=slicepacks, rgb_eligible=rgb_eligible)
 
@@ -2948,7 +3319,8 @@ class ViewerController(
         self, *, space_str: str, zoom: float, slicepacks: int, rgb_eligible: bool
     ) -> list[tuple]:
         nifti_cur = getattr(self, "_nifti_current", None)
-        if nifti_cur is not None and getattr(self, "_external_name", None) is not None:
+        if (nifti_cur is not None and getattr(self, "_external_name", None) is not None
+                and getattr(self, "_derived_name", None) is None):
             return self._nifti_status_rows(nifti_cur, zoom)
         shape = self._viewer_shape
         matrix = " x ".join(str(int(n)) for n in tuple(shape)[:3]) if shape else "-"
@@ -2957,21 +3329,36 @@ class ViewerController(
         if self._frames_available is not None:
             frames_text = f"{self._frames_available} of {self._viewer_frames} (lost {self._viewer_frames - self._frames_available})"
             warn = True
-        rows: list[tuple] = [  # (name, value, warning[, tooltip of the value])
+        tr, tr_source = self._tr_status()
+        rows: list[tuple] = [  # (name, value, warning[, tooltip of the value]); "Image" is the head line
+            ("Image", self._image_title(), False),
+            ("Matrix", matrix, False),
+            ("Frames", frames_text, warn),
+            ("Voxel", _voxel_status(self._viewer_res if shape else None), False),
+            ("TR", tr, False, tr_source),
             ("Space", space_str, False),
-            ("Hook", "Applied" if self._viewer_hook_enabled else "None", False),
             ("Zoom", f"{zoom:.2f}x", False),
-            ("Crosshair", "On" if self.state.viewer.show_crosshair else "Off", False),
-            ("Slicepack", f"{self.state.viewer.slicepack_index + 1}/{slicepacks}", False),
         ]
-        if rgb_eligible:
-            rows.append(("RGB", "On" if self.state.viewer.rgb_mode else "Off", False))
-        rows += [("Matrix", matrix, False), ("Frames", frames_text, warn)]
+        # only what differs from the normal state
+        if self._viewer_hook_enabled:
+            rows.append(("Hook", "Applied", False))
+        if slicepacks > 1:
+            rows.append(("Slicepack", f"{self.state.viewer.slicepack_index + 1}/{slicepacks}", False))
+        if rgb_eligible and self.state.viewer.rgb_mode:
+            rows.append(("RGB", "On", False))
         if getattr(self, "_fg", None) is not None:
             rows.append(("Frame groups", self._fg_axes_text(), False))
-        tr, tr_source = self._tr_status()
-        rows.append(("TR", tr, False, tr_source))
         return rows
+
+    def _image_title(self) -> str:
+        """What image is shown: the derived or external image's name, else scan number and protocol."""
+        name = getattr(self, "_derived_name", None) or getattr(self, "_external_name", None)
+        if name:
+            return str(name)
+        sid = self.state.dataset.selected_scan_id
+        if sid is None:
+            return "-"
+        return f"{sid}  {self._scan_protocol(sid)}".rstrip()
 
     def _push_status_rows(self, **kw) -> None:
         setter = getattr(self._view, "set_viewer_status_rows", None)
@@ -2984,6 +3371,7 @@ class ViewerController(
     def _clear_viewer_volume(self, *, status: Optional[str] = None) -> None:
         if self._viewer_volume is not None:
             self._emit_viewer_event("viewer_invalidated")  # first, while the old grid is still known
+        self._park_rois()
         try:
             self.overlays_api.reset_grid()
         except Exception:
@@ -3008,9 +3396,9 @@ class ViewerController(
             return
         setter = getattr(self._view, "set_viewer_status_rows", None)
         if callable(setter):
-            setter([("Space", "-", False), ("Hook", "-", False), ("Zoom", "-", False), ("Crosshair", "-", False),
-                    ("Slicepack", "-", False), ("Matrix", "-", False), ("Frames", "-", False), ("TR", "-", False)])
+            setter([(name, "-", False) for name in ("Image", "Matrix", "Frames", "Voxel", "TR", "Space", "Zoom")])
         self._view.set_viewer_views({})
+        self._position_push()
         self._view.set_viewer_value_display("[ - ]", plot_enabled=False)
         self._view.set_viewer_controls_enabled(False)
         if status:
@@ -3033,6 +3421,7 @@ class ViewerController(
         self._viewer_job_seq = int(getattr(self, "_viewer_job_seq", 0)) + 1
         job_id = f"viewer-load-{dt.datetime.now().timestamp()}-{self._viewer_job_seq}"
         self._viewer_job_id = job_id
+        self.__dict__.setdefault("_asked_jobs", set()).add(job_id)
         logger.debug(
             "Request viewer volume: scan=%s reco=%s frame=%s slicepack=%s space=%s hook=%s",
             sid,
@@ -3237,9 +3626,7 @@ class ViewerController(
         redraw = self._rois.get(self._roi_replace) if self._roi_replace is not None else None
         if redraw is not None:
             return self._redraw_roi(redraw, shape, geometry, axis, idx, mask, view, thickness)
-        number = 1  # the lowest free number: deleted ids are reused, an empty list restarts at R1
-        while f"R{number}" in self._rois:
-            number += 1
+        number = self._roi_number()  # the lowest free number: deleted ids are reused
         roi_id = f"R{number}"
         roi = {
             "id": roi_id,
@@ -3258,6 +3645,7 @@ class ViewerController(
             "view": view,  # (shape, geometry, axis, index, render shape, render affine) when drawn on an underlay
         }
         roi["n"] = self._roi_voxels(roi)  # every voxel of every slice of the ROI
+        self._roi_new(roi)
         self._rois[roi_id] = roi
         self._active_roi_id = roi_id
         self._ensure_roi_window(roi)  # its tab in the Timecourse panel (None without a view)
@@ -3299,6 +3687,7 @@ class ViewerController(
             view=view,
         )
         roi["n"] = self._roi_voxels(roi)
+        self._roi_stamp(roi, self._roi_grid())
         self._active_roi_id = roi["id"]
         win = self._ensure_roi_window(roi)
         title = getattr(win, "set_title", None)
@@ -3409,6 +3798,12 @@ class ViewerController(
         data = self._layer_data.get(layer)
         if data is None:
             raise ValueError(f"layer: got {layer!r}, expected a layer with data in memory")
+        found = self._layers.get(layer)
+        if layer in self._layer_held:
+            raise ValueError(f"layer: got {layer!r}, kept hidden from Space {self._layer_held[layer][0]!r}, "
+                             "expected a layer of the shown space")
+        if self._off_scan_grid(found, np.asarray(data)):
+            data = self._labels_on_scan(found, np.asarray(data))
         out = label_timecourse(np.asarray(self._viewer_volume), np.asarray(data))
         if label is not None:
             out = {int(label): out[int(label)]} if int(label) in out else {}
@@ -3525,6 +3920,7 @@ class ViewerController(
             ("set_viewer_roi_slices", (slices,)),
             ("set_viewer_rois", (outlines,)),
             ("set_viewer_roi_list", (entries, self._active_roi_id)),
+            ("set_viewer_roi_waiting", (self._roi_waiting_text(),)),
         ):
             fn = getattr(view, name, None)
             if not callable(fn):
@@ -3711,20 +4107,13 @@ class ViewerController(
         self._emit_viewer_event("roi_changed", id=roi["id"])
 
     def _sync_roi(self) -> None:
-        """After a render: keep the ROIs while they match the grid, request stale answers, redraw."""
+        """After a render: show the ROIs of the drawn grid, request stale answers, redraw."""
+        if self._viewer_volume is None or np.ndim(self._viewer_volume) < 3:
+            self._park_rois()
+            return
+        self._place_rois()
         if not self._rois:
             return
-        vol = self._viewer_volume
-        if vol is None or np.ndim(vol) < 3:
-            self._drop_roi("no image")
-            return
-        for roi in self._rois.values():
-            axis = roi["axis"]
-            plane = tuple(int(n) for a, n in enumerate(np.shape(vol)[:3]) if a != axis)
-            if roi["mask"] is not None and plane != tuple(roi["mask"].shape):
-                logger.info("ROIs cleared: the grid changed.")
-                self._drop_roi("grid changed")
-                return
         for roi in self._rois.values():
             if roi["mask"] is None:
                 continue
@@ -4100,7 +4489,8 @@ class ViewerController(
         found: dict[str, tuple[Layer, np.ndarray]] = {}
         for layer in list(self._layers)[1:]:
             data = self._layer_data.get(layer.id)
-            if layer.kind == "label" and data is not None and data.ndim == 3 and data.dtype.kind in "iu":
+            if (layer.kind == "label" and layer.id not in self._layer_held and data is not None and data.ndim == 3
+                    and data.dtype.kind in "iu"):
                 found[layer.id] = (layer, data)
         if not found:
             return None
@@ -4134,7 +4524,8 @@ class ViewerController(
             self._schedule_label_plot()
 
     def _labels_state_key(self, target: tuple) -> tuple:
-        return (target[0].id, id(target[1]), id(self._viewer_volume))
+        moved = None if target[0].transform is None else target[0].transform.tobytes()
+        return (target[0].id, id(target[1]), id(self._viewer_volume), moved)
 
     def _refresh_labels_tab(self) -> None:
         """Redraw the Labels tab now when it is the one on screen (otherwise it is drawn when selected)."""
@@ -4202,6 +4593,8 @@ class ViewerController(
         target = self._labels_layer()
         if target is None:
             return None, None, "No label layer."
+        if self._off_scan_grid(*target):  # a moved layer: its labels where it is drawn
+            target = (target[0], self._labels_on_scan(target[0], target[1]))
         full_view = self._full_scaled_series()
         if full_view is not None and int(full_view.shape[3]) > 1:
             # fully loaded: the series is the memmap itself (read in chunks by the plot), not a copy in main
@@ -4460,7 +4853,12 @@ class ViewerController(
         nifti = getattr(self, "_nifti_current", None)
         if self._fg is None:
             if self._external_name is not None and nifti is not None and len(nifti.shape) > 4:
-                self._guard("NIfTI file", lambda: self.nifti_show(nifti.path))  # the file's frame axes follow the toggle
+                # the file's frame axes follow the toggle; canceled at the unsaved-labels question: toggle back
+                if not self._confirm_drop_labels():
+                    st.flatten_frame_groups = was
+                    self._push_convert_flatten()
+                    return
+                self._guard("NIfTI file", lambda: self.nifti_show(nifti.path))
             return
         now = self._flatten_on()
         if now != was:
@@ -4746,6 +5144,9 @@ class ViewerController(
         self._full_after_open = (sid, rid)
         if self.state.dataset.selected_scan_id != sid:
             self.action_select_scan(sid)
+        if self.state.dataset.selected_scan_id != sid:  # canceled at the unsaved-labels question
+            self._full_after_open = None
+            return
         if self.state.dataset.selected_reco_id != rid:
             self.action_select_reco(rid)
 
@@ -4905,6 +5306,7 @@ class ViewerController(
             return
         job_id = f"viewer-full-{dt.datetime.now().timestamp()}"
         self._viewer_job_id = job_id
+        self.__dict__.setdefault("_asked_jobs", set()).add(job_id)
         req = LoadVolumeRequest(
             job_id=job_id,
             path=str(self.state.dataset.path),
@@ -4970,9 +5372,9 @@ class ViewerController(
             )
 
     def _clear_timecourse(self) -> None:
-        """Forget the last timecourse answer and any pending request (nothing on disk); drop the ROIs."""
+        """Forget the last timecourse answer and any pending request (nothing on disk); the ROIs wait."""
         self._reset_voxel_timecourse()
-        self._drop_roi()
+        self._park_rois()
         self._remove_labels_tab()
 
     def _reset_voxel_timecourse(self) -> None:
@@ -5258,13 +5660,27 @@ class ViewerController(
                 "not saved); close it first (viewer_api.close_external())"
             )
 
+    def _refresh_layer_list(self) -> None:
+        """The Layers list (and the Crosshair card fed by it) after a change that draws nothing."""
+        refresh = getattr(self._view, "refresh_viewer_layers", None)
+        if callable(refresh):
+            refresh()
+
     def _clear_all_layers(self) -> None:
         for lid in reversed(self._layers.ids()):
             try:
-                self._layers.remove(lid)
+                self._layers.remove(lid, release=False)  # all of them go
             except Exception:
                 logger.debug("Layer removal failed", exc_info=True)
             self._drop_layer_data(lid)
+        self._refresh_layer_list()
+
+    def _drop_study_layers(self) -> None:
+        """The study goes: every listed layer with its memory (one ``layer_removed`` each), and those on the way."""
+        self._sl_jobs = None  # a late answer is released, not added over the next study
+        self._nifti_pending().clear()
+        self._clear_all_layers()
+        self._refresh_labels_tab()
 
     def _check_array_input(self, data: Any, affine: Any, name: Any, tr: Any) -> tuple:
         """Validate an extension image (3D or 4D numeric array, 4x4 affine, name, tr) -> (name, arr, aff, tr)."""
@@ -5294,17 +5710,28 @@ class ViewerController(
             tr = float(tr)
         return name, arr, aff, tr
 
-    def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None) -> None:
-        """Show ``data`` (3D or 4D) like a scan, read-only; see ``viewer_api.open_external``."""
+    def open_external(self, data: Any, affine: Any, *, name: str, tr: Optional[float] = None,
+                      keep_dataset: bool = False) -> None:
+        """Show ``data`` (3D or 4D) like a scan, read-only; see ``viewer_api.open_external``.
+
+        ``keep_dataset`` (a NIfTI file of the tab): an open dataset stays open behind the image."""
         name, arr, aff, tr = self._check_array_input(data, affine, name, tr)
+        # keep_dataset: nothing to ask here (the scan's layers wait; a file that is left asks in close_external)
+        if not keep_dataset and not self._confirm_drop_labels(waiting=self._dataset_open()):
+            return
         began = time.perf_counter()
         debug_log.event("load", "external image start shape=%s", arr.shape)
         self._end_derived(restore=False)
+        if not keep_dataset:
+            self._scan_behind = None
         if self._external_name is not None:
-            self.close_external()
-        elif self.state.dataset.is_open or self.state.dataset.path is not None:
-            self.action_close_dataset()
-        self._drop_roi("an external image was opened")
+            self.close_external(replaced=True)
+        if self.state.dataset.is_open or self.state.dataset.path is not None:
+            if keep_dataset:
+                self._park_study_view()
+                self._step_off_scan()
+            else:
+                self.action_close_dataset()
         self._clear_timecourse()
         self._clear_frame_cache()
         self._clear_viewer_volume()
@@ -5323,11 +5750,15 @@ class ViewerController(
         self.state.viewer.slicepack_index = 0
         self.state.viewer.frame_index = 0
         self._reset_viewer_indices_from_shape(center=True)
+        self._center_note = None
         self._render_viewer_views()
         self._apply_tabs_state()
         if self._view is not None:
             self._view.set_viewer_controls_enabled(True)
-            self._view.set_status(f"External image: {self._external_name} (read-only, not saved)")
+            note = f" | {self._center_note}" if self._center_note else ""
+            wait = self._waiting_scan_text()
+            note += f" | {wait}" if wait else ""
+            self._view.set_status(f"External image: {self._external_name} (read-only, not saved){note}")
             try:
                 self._view.select_tab("Viewer")
             except Exception:
@@ -5336,24 +5767,38 @@ class ViewerController(
         debug_log.event("load", "external image end ms=%.1f", (time.perf_counter() - began) * 1000.0)
         self._emit_viewer_event("external_opened", name=self._external_name)
 
-    def close_external(self) -> None:
-        """Leave external mode: clear the image and re-enable the tabs (no-op outside the mode)."""
-        if self._external_name is None:
+    def close_external(self, *, replaced: bool = False) -> None:
+        """Leave external mode: clear the image and re-enable the tabs (no-op outside the mode).
+
+        ``replaced``: another file or a scan takes its place, so its ROIs wait. Without that and with no
+        dataset open, the ROIs of shown files are deleted."""
+        if self._external_name is None or not self._confirm_drop_labels():
             return
         name = self._external_name
+        behind, self._scan_behind = self._scan_behind, None
+        dataset_open = self._dataset_open()
         self._end_derived(restore=False)
-        self._drop_roi("the external image was closed")
         self._clear_timecourse()
-        self._clear_viewer_volume(status="No dataset open.")
+        self._clear_viewer_volume(status=None if dataset_open else "No dataset open.")
         self._clear_all_layers()
         self._external_name = None
         self._external_tr = None
         self._nifti_current = None
         self.state.viewer.frame_index = 0
         self._viewer_frames = 1
-        self._sync_view()
+        if dataset_open:  # the scan list is as it was: only the tabs follow
+            self._apply_tabs_state()
+        else:
+            self._sync_view()
         self._refresh_space_lock()
+        if not replaced and not dataset_open:  # nothing left that could show them again
+            self._drop_waiting_rois()
+            self._publish_rois()
         self._emit_viewer_event("external_closed", name=name)
+        if behind is not None:
+            self._back_from_nifti(behind)
+            if behind["scan"] is not None:
+                self.action_select_scan(behind["scan"])
 
     # ----- derived image (shown instead of the scan image; the dataset stays) -----
 
@@ -5459,35 +5904,62 @@ class ViewerController(
         """Back to the scan image (no-op when no derived image is shown)."""
         self._end_derived(restore=True)
 
-    def action_open_dataset(self, path: Path) -> None:
+    def action_open_dataset(self, path: Path) -> bool:
+        """Open a study; False when unsaved labels kept the present one."""
+        if not self._confirm_drop_labels(waiting=True):
+            self._restore_path_entry()
+            return False
         began = time.perf_counter()
         try:
             self._action_open_dataset_now(path)
+            return True
         finally:
             debug_log.event("dataset", "open end ms=%.1f", (time.perf_counter() - began) * 1000.0)
 
     def _action_open_dataset_now(self, path: Path) -> None:
         debug_log.event("dataset", "open start")
-        self._leave_nifti_mode()
         old_path = self.state.dataset.path
+        was_open = self._dataset_open()
+        # the same folder or archive again is not another study: the listed layers stay
+        another = was_open and (old_path is None or Path(old_path).resolve() != Path(path).resolve())
+        # first of all: when it cannot be opened, the present study stays as it is, with its layers, ROIs and underlay
+        summary = self.dataset.open_dataset(path)
+        behind, self._scan_behind = self._scan_behind, None  # the scan behind a shown NIfTI goes with its dataset
+        # before anything tells a listener: the state names the new study and no scan of the one before
+        self.state.dataset.path = summary.path
+        self.state.dataset.is_open = True
+        self.state.dataset.selected_scan_id = None
+        self.state.dataset.selected_reco_id = None
+        self._reco_back = None
+        self.__dict__["_volume_tr_cache"] = {}
+        self._abandon_study_jobs()
+        if another:
+            self._sl_jobs = None  # image layers on the way are of the study before
+            self._center_tag_of = None  # read again: the scan numbers in it are of the study before
         if old_path and str(old_path) != str(path):
             self._send_reload(old_path)
         self._send_reload(path)
+        self._reset_underlay()  # first: its scan number is of the study before
         self._end_derived(restore=False)
         if self._external_name is not None:
-            self.close_external()
-        self._reset_underlay()
-        summary = self.dataset.open_dataset(path)
-        self.__dict__["_volume_tr_cache"] = {}
+            self.close_external(replaced=True)
+        if behind is not None:
+            self._back_from_nifti(behind, unpark=False)  # what waits with that scan is discarded below
+            self._reco_back = None
+        show_scans = getattr(self._view, "show_scan_tab", None)
+        if callable(show_scans):
+            show_scans()
+        if was_open:  # a dataset was open: what waited goes (without one, a file's ROIs wait for the next file)
+            self._discard_waiting()
+        if another:
+            self._clear_timecourse()
+            self._clear_viewer_volume(status=None)  # first: nothing is drawn while the layers go
+            self._drop_study_layers()
         self._forget_memory_choices()
         self._reset_viewer_hook_state()
         self._clear_timecourse()
         self._clear_frame_cache()
         self._convert_layout_cache_key = None
-        self.state.dataset.path = summary.path
-        self.state.dataset.is_open = True
-        self.state.dataset.selected_scan_id = None
-        self.state.dataset.selected_reco_id = None
 
         if self._view is not None:
             self._view.set_status(f"Opened: {summary.path}")
@@ -5513,9 +5985,17 @@ class ViewerController(
             self._clear_viewer_volume(status="No image loaded.")
 
     def action_close_dataset(self) -> None:
+        if self._scan_behind is not None:
+            if self._confirm_drop_labels([], waiting=True):  # the shown file and its layers stay
+                self._close_dataset_behind_nifti()
+            return
+        if not self._confirm_drop_labels(waiting=True):
+            return
         self._end_derived(restore=False)
         self._reset_underlay()
         self.dataset.close_dataset()
+        self._abandon_study_jobs()
+        self._discard_waiting()
         self.__dict__["_volume_tr_cache"] = {}
         self._convert_layout_cache_key = None
         self.state.dataset.path = None
@@ -5529,6 +6009,8 @@ class ViewerController(
         self.state.viewer.hook_locked = False
         self._clear_timecourse()
         self._clear_viewer_volume(status="No dataset open.")
+        if self._external_name is None:  # a shown file keeps its own layers
+            self._drop_study_layers()
         self._sync_view()
         self._update_params_summary()
         self._update_subject_summary()
@@ -5536,10 +6018,35 @@ class ViewerController(
             self._view.set_viewer_hook_state("None", False, None, allow_toggle=True)
             self._view.set_convert_hook_state("None", False, None)
 
+    def _close_dataset_behind_nifti(self) -> None:
+        """Close the dataset while a NIfTI is shown over it: the image and its layers stay."""
+        self._scan_behind = None
+        if self._ul_file is None:
+            self._reset_underlay(render=True)  # a scan of this dataset
+        self.dataset.close_dataset()
+        self._abandon_study_jobs()
+        self._sl_jobs = None  # an image layer still loading from a scan of this study is not added
+        self._discard_waiting(keep_shown=True)
+        self.__dict__["_volume_tr_cache"] = {}
+        self._convert_layout_cache_key = None
+        self.state.dataset.path = None
+        self.state.dataset.is_open = False
+        if self._view is not None:
+            self._view.set_dataset_path(Path(self._nifti_root) if self._nifti_root else None)
+            self._view.set_scan_list([])
+            self._view.set_reco_list([])
+        self._apply_tabs_state()
+        self._update_params_summary()
+        self._update_subject_summary()
+
     def action_select_scan(self, scan_id: int) -> None:
         logger.debug("Select scan: %s", scan_id)
+        if self._scan_behind is not None and not self._leave_shown_nifti():
+            return
+        back, self._reco_back = self._reco_back, None
         self._stop_playback()
         self._end_derived(restore=False)
+        self._settle_space()
         self.state.dataset.selected_scan_id = int(scan_id)
         self.state.dataset.selected_reco_id = None
         self._memory_declined.clear()
@@ -5560,14 +6067,26 @@ class ViewerController(
         self._refresh_convert_layout()
         reco_entries = self.dataset.reco_entries(int(scan_id))
         if reco_entries:
-            self.action_select_reco(reco_entries[0][0])
+            reco_id = reco_entries[0][0]
+            if back is not None and back[0] == int(scan_id) and back[1] in [r for r, _ in reco_entries]:
+                reco_id = back[1]  # back from a shown NIfTI: the reco that was open
+            self.action_select_reco(reco_id)
         else:
             self._emit_viewer_event("scan_changed", scan_id=int(scan_id), reco_id=None)
 
     def action_select_reco(self, reco_id: int) -> None:
         logger.debug("Select reco: %s", reco_id)
+        if self._scan_behind is not None:  # a NIfTI is shown over the dataset: its scan comes back first
+            sid = self._scan_behind["scan"]
+            if sid is None:
+                return
+            self.action_select_scan(sid)
+            if self.state.dataset.selected_scan_id != sid:  # canceled at the unsaved-labels question
+                return
         self._stop_playback()
         self._end_derived(restore=False)
+        if self._settle_space():  # the volume still shown is of the old space
+            self._clear_viewer_volume(status="No image loaded.")
         self.state.dataset.selected_reco_id = int(reco_id)
         self._memory_declined.clear()
         self._reset_viewer_hook_state()
@@ -5575,6 +6094,11 @@ class ViewerController(
         self._clear_frame_cache()
         self._reset_load_state()
         self.state.viewer.frame_index = 0  # opening a scan shows frame 0 (the preview)
+        back = self._returning_view()
+        if back is None:
+            self._return_view = None
+        else:  # the scan that waited behind a shown file: where it was
+            self.state.viewer.slicepack_index = back["slicepack"]
         if self._view is not None:
             sid = self.state.dataset.selected_scan_id
             self._view.set_status(f"Selected scan {sid} reco {reco_id}")
@@ -5609,6 +6133,20 @@ class ViewerController(
         if path:
             self.action_open_dataset(path)
 
+    def _forget_read_values(self) -> None:
+        """Reload: what was read or answered for a scan number is read again (a scan may have grown)."""
+        self.__dict__["_volume_tr_cache"] = {}
+        self.__dict__.pop("_roi_link_cache", None)
+        for name in ("_memory_confirmed", "_memory_declined"):
+            self.__dict__.get(name, set()).clear()
+        self._abandon_study_jobs()
+        # the underlay of a scan (also one that waits behind a file) is requested again with the next picture
+        if getattr(self, "_ul_file", None) is None and getattr(self, "_ul_choice", None) is not None:
+            self._underlay = self._ul_job = self._ul_job_key = self._ul_grid = self._ul_cursor = None
+        parked = None if self._park is None else self._park.get("underlay")
+        if parked is not None and parked["_ul_file"] is None:
+            parked["_underlay"] = None
+
     def on_refresh(self) -> None:
         self._end_derived(restore=False)
         current_tab = None
@@ -5629,7 +6167,7 @@ class ViewerController(
             self._send_reload(current_path)
             try:
                 summary = self.dataset.open_dataset(current_path)
-                self.__dict__["_volume_tr_cache"] = {}
+                self._forget_read_values()
                 self.state.dataset.path = summary.path
                 self.state.dataset.is_open = True
             except Exception as exc:
@@ -5891,7 +6429,7 @@ class ViewerController(
                 allow_toggle=not self._viewer_hook_locked,
             )
         self._clear_frame_cache()
-        self._drop_roi()
+        self._park_rois()
         self._ask_again_for_current_request()
         self._request_viewer_volume()
 
@@ -5906,13 +6444,15 @@ class ViewerController(
             st.flip_y = bool(enabled)
         elif axis_norm == "z":
             st.flip_z = bool(enabled)
-        self._drop_roi()
+        self._park_rois()
         self._clear_frame_cache()
         if self._viewer_raw_volume is not None:
             affine = None
             sid = self.state.dataset.selected_scan_id
             rid = self.state.dataset.selected_reco_id
             if sid is not None and rid is not None:
+                from ..workers.convert_worker import _resolve_affine_for_space
+
                 scan = self.dataset.get_scan(int(sid))
                 if scan is not None:
                     selected_space = (self.state.viewer.space or "scanner").strip()
@@ -5921,14 +6461,16 @@ class ViewerController(
                     subject_type = self.state.viewer.subject_type if selected_space == "subject_ras" else None
                     subject_pose = self.state.viewer.subject_pose if selected_space == "subject_ras" else None
                     try:
-                        affine = scan.get_affine(
-                            int(rid),
-                            space=cast(AffineSpace, selected_space),
-                            override_subject_type=cast(SubjectType, subject_type),
-                            override_subject_pose=cast(SubjectPose, subject_pose),
+                        affine = _resolve_affine_for_space(  # as the load worker resolves it
+                            scan,
+                            reco_id=int(rid),
+                            space=selected_space,
+                            subject_type=subject_type,
+                            subject_pose=subject_pose,
                             flip_x=bool(self.state.viewer.flip_x),
                             flip_y=bool(self.state.viewer.flip_y),
                             flip_z=bool(self.state.viewer.flip_z),
+                            hook_args=dict(self._viewer_hook_args or {}) if self._viewer_hook_enabled else {},
                         )
                     except Exception:
                         affine = None
@@ -5942,8 +6484,13 @@ class ViewerController(
             data = self._reorient_viewer_volume(affine=affine)
             data = cast(np.ndarray, data)
             if data is not None:
+                # The affine after a flip equals the one after a reload with the same flip flags, so the
+                # grid (positions in mm, layers) is that of the data now shown.
+                self._viewer_raw_affine = affine
+                self._ul_cursor = None
                 self._viewer_volume = data
                 self._viewer_shape = data.shape if hasattr(data, "shape") else None
+                self._roi_after = None  # the flipped data is what is drawn now
                 self._update_viewer_indices_from_shape()
                 self._render_viewer_views()
                 if self._convert_use_viewer_orientation:
@@ -5954,7 +6501,7 @@ class ViewerController(
     def on_viewer_slicepack_change(self, value: int) -> None:
         self.close_derived()
         self.state.viewer.slicepack_index = int(value)
-        self._drop_roi()
+        self._park_rois()
         self._clear_frame_cache()
         self._request_viewer_volume()
 
@@ -5992,7 +6539,8 @@ class ViewerController(
         Runs the normal slice rendering once per tile slice (so layers, colormaps and opacity match the
         slice views) with the cursor moved to that slice, captures the plane, and restores the cursor.
         Returns dicts ``index, base, res, crosshair, window, layers`` (the plane of that axis) and ``voxel``,
-        the (x, y, z) of the shown scan at that slice.
+        the (x, y, z) of the shown scan at that slice. With a center point also ``label`` (the distance text)
+        and, when the point lies outside the volume, ``note``.
         """
         plane = {"z": "xy", "y": "xz", "x": "zy"}.get(orientation_axis)
         if plane is None or self._viewer_volume is None:
@@ -6009,11 +6557,13 @@ class ViewerController(
                 else:
                     setattr(st, f"{orientation_axis}_index", int(index))
                 self._mosaic_capture = {}
+                self.__dict__["_tile_pass"] = True
                 try:
                     self._render_viewer_views()
                     got = dict(self._mosaic_capture)
                 finally:
                     self._mosaic_capture = None
+                    self.__dict__["_tile_pass"] = False
                 if "views" not in got or plane not in got["views"]:
                     continue
                 out.append({
@@ -6027,6 +6577,7 @@ class ViewerController(
                 })
         finally:
             st.x_index, st.y_index, st.z_index, self._ul_cursor, self._ul_cursor_key = saved
+        self._center_label_tiles("xyz".index(orientation_axis), out)
         return out
 
     def on_viewer_jump(self, x: int, y: int, z: int) -> None:
@@ -6099,6 +6650,8 @@ class ViewerController(
         The drag redraws the selected ROI. With none selected it draws the lowest-numbered ROI that "+" made
         and is still empty; with no empty ROI either it adds the next ROI (lowest free number), so a drag never
         overwrites a ROI that is not selected."""
+        if self._reg is not None:
+            return
         target: Optional[str] = None
         if self._active_roi_id in self._rois:
             target = self._active_roi_id
@@ -6128,9 +6681,9 @@ class ViewerController(
         """"+" (Timecourse panel or ROI tool box): add the next, still empty ROI with its tab and select it.
 
         The next drag on a slice view draws it."""
-        number = 1
-        while f"R{number}" in self._rois:
-            number += 1
+        if self._reg is not None:  # ROI is off in registration mode
+            return
+        number = self._roi_number()
         roi_id = f"R{number}"
         roi = {
             "id": roi_id,
@@ -6148,6 +6701,7 @@ class ViewerController(
             "win": None,
             "view": None,
         }
+        self._roi_new(roi)
         self._rois[roi_id] = roi
         self._active_roi_id = roi_id
         self._ensure_roi_window(roi)
@@ -6268,10 +6822,29 @@ class ViewerController(
             return
         self._update_timecourse_plot()
 
-    def on_viewer_space_change(self, value: str) -> None:
+    def on_viewer_space_change(self, value: str) -> bool:
+        """Show the scan in another Space; False when unsaved labels kept the present one."""
+        new = str(value)
+        base = self._layers.base
+        moves = base is not None and base.space != new
+        # a layer without a known transform into the new space is dropped there
+        if moves and len(self._layers) > 1 and self._space_link(base.space, new) is None:
+            if not self._confirm_drop_labels([i for i in self._layers.ids() if i not in self._layer_held]):
+                if self._view is not None:
+                    self._view.set_viewer_space(self.state.viewer.space)
+                return False
+        if self._paint_stroke is not None:
+            self.on_viewer_paint_release()
+        if moves and self._reg is not None:
+            self.cancel_registration()  # its "before" transform is of the old space
         self.close_derived()
         logger.debug("Viewer space change: %s", value)
-        self.state.viewer.space = str(value)
+        wait = self._space_wait
+        if (self._viewer_volume is not None and self.state.dataset.path is not None and self._external_name is None
+                and (wait is None or wait[0] is not self._viewer_raw_affine)):
+            self._space_wait = (self._viewer_raw_affine, str(self.state.viewer.space))
+        self.state.viewer.space = new
+        self._roi_carry = self._viewer_volume
         self._clear_frame_cache()
         if self._view is not None:
             setter = getattr(self._view, "set_viewer_space", None)
@@ -6286,6 +6859,7 @@ class ViewerController(
             except Exception:
                 pass
         self._request_viewer_volume()
+        return True
 
     def register_viewer_space_listener(self, cb: Callable[[str], None]) -> None:
         if not callable(cb):
@@ -6483,12 +7057,14 @@ class ViewerController(
         if self._convert_use_viewer_orientation:
             self._sync_convert_orientation_from_viewer()
         if self.state.viewer.space == "subject_ras":
+            self._roi_carry = self._viewer_volume
             self._request_viewer_volume()
 
     def on_viewer_hook_args_change(self, hook_args: Optional[dict]) -> None:
         self.close_derived()
         logger.debug("Viewer hook args change: %s", bool(hook_args))
-        self._drop_roi()
+        if self._viewer_hook_enabled:
+            self._park_rois()  # the result is read again
         self._viewer_hook_args = hook_args
         if self._viewer_hook_name:
             if hook_args is None:
