@@ -4,11 +4,14 @@ A real window (Xvfb, ``BRKRAW_VIEWER_SMOKE=1``) on an int16 cube scan with a uin
 the same cube. A move handle is dragged through the real canvas bindings; a move is timed from the event to
 the finished picture of the three slice views. The 512 cube needs about 2 GB (scan 0.27 GB, labels 0.13 GB
 and the copies made while loading).
+When the ``slowtk`` plugin is loaded (every Tk callback late on purpose), the move times are reported but
+the limit on their median is not applied.
 """
 from __future__ import annotations
 
 import resource
 import statistics
+import sys
 import time
 from types import SimpleNamespace
 
@@ -155,5 +158,9 @@ def test_picture_rate_while_a_layer_is_dragged(cube, monkeypatch):
                f"({1 / median:.1f} pictures/s, target {1 / TARGETS[n]:.0f}), worst {max(times) * 1000:.1f} ms, "
                f"release {released * 1000:.0f} ms, peak memory {peak:.2f} GB, canvas "
                f"{canvas.winfo_width()}x{canvas.winfo_height()}")
+    slow = "slowtk" in sys.modules  # loaded with -p slowtk; SLOWTK_MS alone delays nothing
+    if slow:
+        numbers += "; limit not applied: the slowtk plugin makes every Tk callback late on purpose"
     REPORT_LINES.append(numbers)
-    assert median <= TARGETS[n], numbers
+    if not slow:
+        assert median <= TARGETS[n], numbers
