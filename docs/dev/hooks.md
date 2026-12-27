@@ -75,9 +75,14 @@ by extensions; they are not a versioned API:
   the ROIs. The overlay follows the controller, so a ROI set from Python is drawn on the view of
   its axis too.
 
-  ROIs are never saved. All of them are cleared when the dataset, scan, reco,
-  converter hook or its options, slicepack or flip changes, or when the image grid
-  changes; an answer for an earlier ROI or state is dropped.
+  ROIs are never saved. A ROI belongs to the grid it was drawn on (matrix size and position in
+  the scanner; ROIs of scans and of external images or NIfTI files are kept apart). On another scan
+  or reco with that grid it is shown and computed again from the new data. While another grid is
+  shown (also after a change of flip, slicepack, converter hook or Space) it waits: `app.rois()`
+  does not list it. All ROIs are deleted when the dataset is closed or a dataset is opened in its place, also the same one (on close,
+  the ROIs shown on a NIfTI file that stays on screen are kept; see
+  [the user guide](../user/viewer.md#looking-at-something-else-and-coming-back)); an answer for an
+  earlier ROI or state is dropped.
 - Layers (**provisional**; may change until its tests have run in real use):
   - `app.layers_api.list_layers()`: list of read-only `LayerInfo` (`id`, `name`, `kind`,
     `source`, `space`, `shape`, `affine`, `dtype`, `frames`, `visible`, `alpha`, `cmap`),
@@ -110,8 +115,14 @@ by extensions; they are not a versioned API:
     with no fields to refresh. Views are read-only.
   - An overlay must match the shown scan's space, shape and affine; otherwise `ValueError`.
     Nothing is resampled.
-  - Lifecycle: overlays in the same space are kept when the scan or display grid changes;
-    overlays in another space are dropped and their ids are then unknown.
+  - Lifecycle: overlays in the same space are kept when the scan or display grid changes. A change
+    of Space carries an overlay into the new space when the viewer knows the transform; without
+    one, an overlay with unsaved edits is kept hidden and any other is dropped, and its id is then
+    unknown. While a NIfTI file of the tab **NIfTI** is shown in place of a scan, the scan's
+    overlays wait: they are not listed, `get_overlay_array` raises for their ids, a new overlay
+    does not take such an id, and they return with the scan. Closing the dataset or opening another one removes all
+    listed and waiting overlays (a NIfTI file that stays on screen at close keeps its own); opening the same
+    dataset again keeps the listed ones.
   - Out of scope: registration or resampling, and voxel editing through the handle.
   - Errors read `<field>: got ..., expected ...` (for example `shape: got ..., expected ...`).
 

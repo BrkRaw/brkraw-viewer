@@ -19,8 +19,29 @@ UNREACHABLE_TEXT = (
     "Is it running, and was it started by this account ({user})? "
     "Only the ParaVision of the same account can be found."
 )
+NOT_ANSWERING_TEXT = (
+    "ParaVision was found but cannot be reached.\n\n"
+    "A ParaVision of this account ({user}) is running, but it does not answer."
+)
+NOT_RUNNING_TEXT = "No ParaVision is running under this account ({user})."
+OTHER_ACCOUNT_TEXT = "A ParaVision of another account is running: {accounts}."
+DETAILS_TEXT = "What was tried:\n{details}"
 NO_DATASET_TEXT = "ParaVision is running, but no dataset is open in it."
 POLL_MS = 100
+
+
+def _unreachable_text(session: Any) -> str:
+    if session.running:
+        parts = [NOT_ANSWERING_TEXT.format(user=session.user)]
+    else:
+        parts = [UNREACHABLE_TEXT.format(user=session.user)]
+        if session.running is False:  # None: the processes were not looked at
+            parts.append(NOT_RUNNING_TEXT.format(user=session.user))
+    if session.others:
+        parts.append(OTHER_ACCOUNT_TEXT.format(accounts=", ".join(session.others)))
+    if session.details:
+        parts.append(DETAILS_TEXT.format(details=session.details))
+    return "\n\n".join(parts)
 
 
 class PvSessionMixin:
@@ -67,7 +88,7 @@ class PvSessionMixin:
         elif session.status == pvsession.NO_PARAVISION:
             self._pv_message(NO_PARAVISION_TEXT, NO_PARAVISION_TEXT)
         elif session.status == pvsession.UNREACHABLE:
-            self._pv_message("ParaVision cannot be reached.", UNREACHABLE_TEXT.format(user=session.user))
+            self._pv_message("ParaVision cannot be reached.", _unreachable_text(session))
         elif session.status == pvsession.NO_DATASET:
             self._pv_message(NO_DATASET_TEXT, NO_DATASET_TEXT)
         elif len(session.datasets) == 1:
@@ -82,7 +103,8 @@ class PvSessionMixin:
         try:
             if not (path.is_dir() and os.access(path, os.R_OK | os.X_OK)):
                 raise OSError("the folder is missing or this account may not read it")
-            self.action_open_dataset(path)
+            if self.action_open_dataset(path) is False:
+                return
             sid, rid = int(dataset.scan_id), int(dataset.reco_id)
             if sid not in self.dataset.list_scans():
                 self._view.set_status(f"Opened: {path} (scan {sid} of ParaVision is not in it)")

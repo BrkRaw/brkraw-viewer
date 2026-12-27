@@ -21,7 +21,7 @@ R1 "Controller (Tk-free, unit-testable): set/clear one temporary ROI {shape rect
    - stale answers dropped: test_stale_answer_is_dropped, test_answer_after_clear_is_dropped.
    - clear on scan / reco / hook options (also slicepack, flip) / slice change:
      test_scan_change_clears_the_roi, test_reco_selection_clears_the_roi,
-     test_hook_options_slicepack_and_flip_clear_the_roi, test_slice_change_clears_the_roi.
+     test_hook_options_slicepack_and_flip_keep_the_roi_of_the_same_grid, test_slice_change_keeps_the_roi.
    - voxel flow unchanged: test_voxel_timecourse_still_works_without_a_roi.
 R3 "Python API (public, documented, small): e.g. set_roi(shape, ...), clear_roi(), roi_timecourse()
    on the controller handle given to viewer hooks; mark it provisional in docs/dev/hooks.md. No other
@@ -286,16 +286,12 @@ def test_reco_selection_clears_the_roi(env, monkeypatch):
     assert env.roi_timecourse() is None
 
 
-def test_hook_options_slicepack_and_flip_clear_the_roi(env):
+def test_hook_options_slicepack_and_flip_keep_the_roi_of_the_same_grid(env):
     env.set_roi("rect", (0, 1, 0, 1))
     env.on_viewer_hook_args_change({"a": 1})
-    assert env._roi is None
-    env.set_roi("rect", (0, 1, 0, 1))
     env.on_viewer_slicepack_change(0)
-    assert env._roi is None
-    env.set_roi("rect", (0, 1, 0, 1))
-    env.on_viewer_flip_change("x", True)
-    assert env._roi is None
+    env.on_viewer_flip_change("x", True)  # this phantom's affine does not change with a flip
+    assert env._roi is not None and env.roi_timecourse() is not None
 
 
 def test_slice_change_keeps_the_roi(env):

@@ -91,14 +91,24 @@ class LayersAPI:
 
     def get_style(self, layer_id: str) -> dict:
         """The style of a layer (the base layer too): cmap, window (None = Auto), alpha, interpolation,
-        negative (the negative map is on), neg_cmap and neg_window (magnitudes, None = mirrors window)."""
+        negative (the negative map is on), neg_cmap and neg_window (magnitudes, None = mirrors window).
+
+        An image layer above the base also has threshold (None = off, else a number >= 0 compared with the
+        absolute value), below ("fade": opacity times (|value| / threshold) squared, or "hide"),
+        threshold_layer (None, or the image layer whose absolute values are compared instead), outline (a
+        one-pixel line around what reaches the threshold) and border_color (of that line, None = black)."""
         _main_thread()
         self._sync()
         s = self._ctl._style_state(layer_id)
-        return {k: s[k] for k in ("cmap", "window", "alpha", "interpolation", "negative", "neg_cmap", "neg_window")}
+        out = {k: s[k] for k in ("cmap", "window", "alpha", "interpolation", "negative", "neg_cmap", "neg_window")}
+        out.update(self._ctl._threshold_fields(s))
+        return out
 
     def set_style(self, layer_id: str, **fields: Any) -> None:
-        """Change style fields of a layer (the base layer too); a bad field changes nothing."""
+        """Change style fields of a layer (the base layer too); a bad field changes nothing.
+
+        The fields are those of :meth:`get_style`; the threshold fields and border_color are for image
+        layers above the base only. They change the picture only, never a value, a file or a statistic."""
         _main_thread()
         self._sync()
         self._ctl.on_viewer_style_change(layer_id, **fields)

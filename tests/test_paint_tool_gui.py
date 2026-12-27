@@ -9,7 +9,7 @@ Runs only with a display and ``BRKRAW_VIEWER_SMOKE=1`` (use Xvfb, docs/dev/gui.m
 - Esc cancels a stroke in progress; the right button erases (writes 0);
 - Selection and Drawing are mutually exclusive, and the release of a stroke moves the crosshair;
 - New label layer (in the Layers box) adds and selects a layer;
-- Save writes a .nii.gz (file dialog patched); removing a dirty layer asks (dialog patched);
+- Save writes a .nii.gz (file dialog patched); removing a dirty layer asks (question patched);
 - the Tk root is destroyed in teardown.
 """
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 from types import SimpleNamespace
 
 import numpy as np
@@ -30,6 +30,7 @@ from brkraw_viewer.app.services import memory_limit, viewer_config
 from brkraw_viewer.app.workers import convert_worker
 from brkraw_viewer.app.workers.protocol import LoadVolumeRequest, TimecourseRequest
 from brkraw_viewer.ui.main import MainWindow
+from brkraw_viewer.ui.windows import unsaved_labels
 from tk_close import close_root as _destroy_root
 
 GB = 1024 * 1024 * 1024
@@ -362,13 +363,13 @@ def test_removing_a_dirty_layer_asks(gui, monkeypatch):
     ctrl = gui.ctrl
     lid, data = _new_layer(gui)
     asked = []
-    answers = [False, True]
+    answers = ["cancel", "discard"]
 
-    def fake_ask(title, message, **kw):
-        asked.append((title, message))
+    def fake_ask(parent, names):
+        asked.append(list(names))
         return answers.pop(0)
 
-    monkeypatch.setattr(messagebox, "askyesno", fake_ask)
+    monkeypatch.setattr(unsaved_labels, "ask_unsaved_labels", fake_ask)
     clean = ctrl._add_array_layer(np.zeros(data.shape, np.uint8), ctrl._display_grid().affine, name="clean", kind="label")
     assert ctrl._remove_layer(clean) is True and not asked  # a clean layer goes without asking
 
@@ -376,10 +377,10 @@ def test_removing_a_dirty_layer_asks(gui, monkeypatch):
     gui.mode("paint")
     gui.stroke((5, 4), (12, 14))
     assert lid in ctrl._layer_dirty
-    assert ctrl._remove_layer(lid) is False  # answer: no
-    assert len(asked) == 1 and "unsaved" in asked[0][1]
+    assert ctrl._remove_layer(lid) is False  # answer: Cancel
+    assert asked == [[ctrl._layers.get(lid).name]]
     assert lid in ctrl._layers.ids() and lid in ctrl._layer_data and data.any()
-    assert ctrl._remove_layer(lid) is True  # answer: yes
+    assert ctrl._remove_layer(lid) is True  # answer: Discard
     assert len(asked) == 2
     assert lid not in ctrl._layers.ids() and lid not in ctrl._layer_data
     assert lid not in ctrl._layer_dirty and lid not in ctrl._layer_editors

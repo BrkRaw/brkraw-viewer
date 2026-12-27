@@ -12,6 +12,7 @@ from brkraw_viewer.utils import debug_log
 from brkraw_viewer.core.roi import RoiDrag, plane_axis, roi_extent
 from brkraw_viewer.ui.components.refit import Refit
 from brkraw_viewer.ui.components.tooltip import Tooltip
+from brkraw_viewer.ui.tabs.viewer.position_box import PositionBox
 from brkraw_viewer.ui.components.viewport import ViewportCanvas
 from brkraw_viewer.ui.tabs.viewer.layout import compact
 from brkraw_viewer.core.background import normalize_background
@@ -23,6 +24,7 @@ from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 from brkraw_viewer.ui.tabs.viewer.timecourse_panel import TimecoursePanel
 from brkraw_viewer.ui.tabs.viewer.view3d import View3DPane
 from brkraw_viewer.ui.tabs.viewer.viewport_layout import ViewportLayout, cell_map, visible_axes
+from brkraw_viewer.ui.tabs.viewer.registration_box import RegistrationBar, RegistrationHandles
 
 
 FRAME_SLIDER_FULL = 160
@@ -31,6 +33,7 @@ AXIS_SLIDER_MIN = 70  # narrower than this side by side: the Y, Z and X boxes ta
 LOAD_BOX_PAD = 8
 LOAD_LINE_GAP = 10
 NEEDS_FULL_LOAD = "needs Full load"  # tooltip of a control that is off in preview
+POSITION_CHARS = 7  # width of a slice field that shows mm ("-123.45"): fixed, so nothing jumps
 
 
 class ViewerRightPanel(ttk.Frame):
@@ -62,14 +65,20 @@ class ViewerRightPanel(ttk.Frame):
         axis_bar.columnconfigure(1, weight=1, uniform="axes")
         axis_bar.columnconfigure(2, weight=1, uniform="axes")
         axis_bar.columnconfigure(3, weight=0)  # the "3D" pick (single layout only)
-        axis_bar.columnconfigure(4, weight=0)  # layout toggles
+        axis_bar.columnconfigure(4, weight=0)  # the position choice and its zero button
+        axis_bar.columnconfigure(5, weight=0)  # layout toggles
         self._axis_boxes: dict = {}
         self._axis_labels: dict = {}
+        self._axis_entries: dict = {}
+        self._axis_texts: dict = {}  # axis -> the field's variable while it shows mm
+        self._axis_shown: dict = {}  # axis -> the mm text last written into it
+        self._position: dict = {}  # what the controller last said about the position
+        self._entry_chars = entry_chars
         # second line of a narrow bar: Z and X side by side (made before the boxes, so they are drawn above it)
         self._axis_pair = ttk.Frame(axis_bar)
         self._axis_pair.columnconfigure(0, weight=1, uniform="pair")
         self._axis_pair.columnconfigure(1, weight=1, uniform="pair")
-        self._axis_place: Optional[tuple] = None  # (shown axes, single, narrow) of the present grid
+        self._axis_place: Optional[tuple] = None  # (shown axes, single, narrow, wrap) of the present grid
 
         def _axis_box(parent: tk.Misc, axis: str, var: tk.IntVar, on_change, column: int):
             pad_x = (0, 4 if self._dense else 6) if column < 2 else (0, 0)
@@ -87,7 +96,12 @@ class ViewerRightPanel(ttk.Frame):
             self._axis_boxes[axis.lower()] = box
             self._axis_labels[axis.lower()] = lbl
 
+            self._axis_texts[axis.lower()] = tk.StringVar(master=self, value="")
+
             def _on_entry(_event):
+                if self._position_fields():
+                    self._on_position_entry(callbacks, axis.lower())
+                    return
                 try:
                     val = var.get()
                     on_change(val)
@@ -98,6 +112,7 @@ class ViewerRightPanel(ttk.Frame):
             entry.grid(row=0, column=1, padx=(0, tight))
             entry.bind("<Return>", _on_entry)
             entry.bind("<FocusOut>", _on_entry)
+            self._axis_entries[axis.lower()] = entry
 
             left = self._arrow_button(row, "<")
             left.grid(row=0, column=2)
@@ -131,7 +146,7 @@ class ViewerRightPanel(ttk.Frame):
         self._picker_buttons: dict = {}
         tips = {"y": "Show the X-Z view", "z": "Show the X-Y view", "x": "Show the Z-Y view", "3d": "Show the 3D view"}
         for key, text in (("y", "Y"), ("z", "Z"), ("x", "X"), ("3d", "3D")):
-            btn = tk.Label(self._picker, text=text, width=3, relief=tk.RAISED, borderwidth=1, cursor="hand2")
+            btn = tk.Label(self._picker, text=text, width=2, relief=tk.RAISED, borderwidth=1, cursor="hand2")
             btn.pack(side=tk.LEFT, padx=1)
             btn.bind("<Button-1>", lambda _e, a=key: self._pick_axis(a))
             Tooltip(btn, tips[key])
@@ -151,6 +166,7 @@ class ViewerRightPanel(ttk.Frame):
         self._tool_box = tool_box if tool_box is not None else RoiToolBox(self, callbacks=callbacks)
         self._paint = self._tool_box.paint
         self._paint.set_outline_sink(self._draw_outline)
+        self._registration = RegistrationHandles(self, callbacks)  # the frame and handles of the mode
         self._tool_box.set_listener(self._on_tool_mode)
 
         # viewports on top, the collapsible Timecourse panel under them, in a resizable vertical split
@@ -160,13 +176,17 @@ class ViewerRightPanel(ttk.Frame):
         # and the handle and the Timecourse panel take the full width under it.
         view_pane = ttk.Frame(self._split)
         view_pane.columnconfigure(0, weight=1)
-        view_pane.rowconfigure(0, weight=1)
+        view_pane.rowconfigure(0, weight=0)  # the registration bar, shown in the mode only
+        view_pane.rowconfigure(1, weight=1)
+        self.registration_bar = RegistrationBar(view_pane, callbacks=callbacks)
+        self.registration_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.registration_bar.grid_remove()
         self._split.add(view_pane, weight=1)
         viewer_host = ttk.Frame(view_pane)
-        viewer_host.grid(row=0, column=0, sticky="nsew")
+        viewer_host.grid(row=1, column=0, sticky="nsew")
         self.view_host = viewer_host
         self.color_bar = ColorBar(view_pane)  # of the selected layer; hidden until switched on
-        self.color_bar.grid(row=0, column=1, sticky="ns", padx=(4, 0))
+        self.color_bar.grid(row=1, column=1, sticky="ns", padx=(4, 0))
         self.color_bar.grid_remove()
         viewer_host.bind("<Configure>", self._on_resize)
         self.timecourse = TimecoursePanel(
@@ -192,7 +212,12 @@ class ViewerRightPanel(ttk.Frame):
             pane3d=lambda host: View3DPane(host, callbacks=callbacks),
         )
         self.pane3d: View3DPane = self._layout.pane3d  # type: ignore[assignment]
-        self._layout.make_toggles(axis_bar).grid(row=0, column=4, sticky="e", padx=(6, 6))
+        self._position_box = PositionBox(
+            axis_bar, on_mode=lambda mode: self._position_call("on_viewer_position_mode", mode),
+            on_zero=lambda: self._position_call("on_viewer_position_zero"),
+        )
+        self._position_box.grid(row=0, column=4, sticky="ne", padx=(6, 0), pady=4)
+        self._layout.make_toggles(axis_bar).grid(row=0, column=5, sticky="e", padx=(6, 6))
         axis_bar.bind("<Configure>", lambda _e: self._refit.mark(), add="+")
         self._mosaic = MosaicView(viewer_host, on_click=self._on_mosaic_click, on_capture=self._on_mosaic_capture)
         self._mosaic.refit = self._refit
@@ -250,6 +275,7 @@ class ViewerRightPanel(ttk.Frame):
             vp.bind_canvas("<bracketleft>", lambda _e: self._on_brush_key(-1))  # [ shrinks the brush
             vp.bind_canvas("<bracketright>", lambda _e: self._on_brush_key(1))  # ] grows it
             vp.bind_canvas("<Motion>", lambda e, p=plane: self._on_brush_cursor(p, e))
+            vp.bind_canvas("<Motion>", lambda e, p=plane: self._registration.hover(p, e))
             vp.bind_canvas("<Leave>", lambda _e, p=plane: self._views[p].clear_brush_preview())
             vp.bind_canvas("<Enter>", lambda _e, p=plane: self._focus_canvas(p))
 
@@ -339,6 +365,8 @@ class ViewerRightPanel(ttk.Frame):
         # Esc and Ctrl+Z act from anywhere in the main window (the views are part of it)
         self.winfo_toplevel().bind("<Escape>", self._on_window_escape, add="+")
         self.winfo_toplevel().bind("<Control-z>", self._on_window_undo, add="+")
+        for sequence in ("<Control-y>", "<Control-Z>"):
+            self.winfo_toplevel().bind(sequence, self._on_window_redo, add="+")
 
         # last: the gate it runs reads the counts and rows set above
         self.set_load_state({"mode": "none"})
@@ -884,8 +912,11 @@ class ViewerRightPanel(ttk.Frame):
             return None
         show = bool((self._last_set_views or {}).get("show_crosshair", False))
         sel = self._mosaic_selected()  # the crosshair is on the selected slice's tile only
-        return mv.mosaic_rgb([tile_h(t, crosshair=show and sel is not None and int(t["index"]) == sel)
-                              for t in tiles], columns, fill=255 if self._background == "white" else 0)
+        parts = [tile_h(t, crosshair=show and sel is not None and int(t["index"]) == sel) for t in tiles]
+        fill = 255 if self._background == "white" else 0
+        if any(isinstance(p, mv.ScaledFrame) for p in parts):  # border lines: drawn at the export scale
+            return mv.mosaic_frame(parts, columns, fill=fill)
+        return mv.mosaic_rgb(parts, columns, fill=fill)
 
     def _movie_3d(self):
         pane = self.pane3d
@@ -1034,12 +1065,36 @@ class ViewerRightPanel(ttk.Frame):
             handler(mode)
 
     def _sync_click_enabled(self) -> None:
-        free = self._tool_box.mode == "crosshair"
+        free = self._tool_box.mode == "crosshair" and not self._registration.on
         for vp in list(self._views.values()) + list(self._mosaic.tiles):
             vp.set_click_enabled(free)  # voxel click only while no tool owns the button
 
+    def set_registration(self, state: Optional[dict]) -> None:
+        """The registration mode (None: off): the bar, the handles, and no other drawing tool."""
+        was = self._registration.on
+        if state is not None and not was:
+            self._follow = None
+            if self._tool_box.mode != "crosshair":
+                self._on_tool_escape()
+                self._tool_box.set_tool("crosshair")
+        self._registration.set_state(state)
+        if state is None:
+            self.registration_bar.grid_remove()
+        else:
+            self.registration_bar.set_state(state)
+            self.registration_bar.grid()
+        if was != self._registration.on:
+            self._sync_click_enabled()
+
+    def _on_window_redo(self, event) -> None:
+        if self._registration.on and not self._edits_text(event.widget) and self.winfo_viewable():
+            self._registration.redo()
+
     def _on_tool_press(self, plane: str, event, button: int = 1) -> None:
         mode = self._tool_box.mode
+        if self._registration.on and button == 1:
+            self._registration.press(plane, event)
+            return
         if self._window_button(button):
             self._window_press(event)
             return
@@ -1061,6 +1116,9 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_tool_double(self, plane: str, event) -> None:
         """Second press of a double-click: closes an open lasso polygon, else acts as a plain press."""
+        if self._registration.on:
+            self._registration.press(plane, event)
+            return
         if self._tool_box.mode == "drawing" and self._paint.tool == "lasso" and self._paint.polygon_open:
             self._follow_press(self._views[plane], plane, None, event, 1)
             self._paint.close_lasso()
@@ -1085,6 +1143,9 @@ class ViewerRightPanel(ttk.Frame):
         if self._window_button(button):
             self._window_move(event)
             return
+        if self._registration.on:
+            self._registration.motion(plane, event)
+            return
         self._follow_move(self._views[plane], event, button)
         if mode == "selection":
             if button == 1:
@@ -1100,6 +1161,9 @@ class ViewerRightPanel(ttk.Frame):
         mode = self._tool_box.mode
         if self._window_button(button):
             self._win_drag = None
+            return
+        if self._registration.on:
+            self._registration.release(plane, event)
             return
         follow = self._follow_take(self._views[plane], event, button)
         if mode == "selection":
@@ -1164,6 +1228,10 @@ class ViewerRightPanel(ttk.Frame):
         widget = event.widget
         if self._edits_text(widget):
             return
+        if self._registration.on:
+            if self.winfo_viewable():
+                self._registration.escape()
+            return
         views = [vp._canvas for vp in list(self._views.values()) + list(self._mosaic.tiles)]
         if widget in views or self._tool_box.mode != "crosshair":
             self._on_tool_escape()
@@ -1172,6 +1240,9 @@ class ViewerRightPanel(ttk.Frame):
         if self._edits_text(event.widget) or not self.winfo_viewable():
             return
         self._follow = None  # Undo does not move the crosshair
+        if self._registration.on:
+            self._registration.undo()
+            return
         self._paint.undo()
 
     @staticmethod
@@ -1501,9 +1572,32 @@ class ViewerRightPanel(ttk.Frame):
             over = int(self._axis_boxes[axis].winfo_reqwidth()) - int(scale.winfo_reqwidth())
             pad = (4 if self._dense else 6) if column < 2 else 0
             need = max(need, over + AXIS_SLIDER_MIN + pad)
+        return 3 * need > width - self._bar_taken() - 4  # 4: the frame's border
+
+    def _single_wrap(self, axis: str) -> int:
+        """What leaves the first line so the one slider of the single view keeps ``AXIS_SLIDER_MIN`` pixels.
+
+        0: nothing; 1: the position box; 2: the position box and the view picker. Only requested widths and the
+        width of the bar count, so moving the crosshair never changes the answer.
+        """
+        box = self._axis_boxes[axis]
+        width = int(box.master.winfo_width())
+        if width <= 1:  # not mapped yet
+            return 0
+        scale = {"x": self._x_scale, "y": self._y_scale, "z": self._z_scale}[axis]
+        need = int(box.winfo_reqwidth()) - int(scale.winfo_reqwidth()) + AXIS_SLIDER_MIN
+        position = int(self._position_box.winfo_reqwidth()) + 6  # its padx
+        picker = int(self._picker.winfo_reqwidth()) + 6
+        room = width - (self._bar_taken() - position) - 4  # 4: the frame's border
+        if need <= room - position - picker:
+            return 0
+        return 1 if need <= room - picker else 2
+
+    def _bar_taken(self) -> int:
+        """Width of the slider row the position box and the layout icons take."""
         toggles = self._layout.toggles
         taken = 0 if toggles is None else int(toggles.winfo_reqwidth()) + 12  # its padx
-        return 3 * need > width - taken - 4  # 4: the frame's border
+        return taken + int(self._position_box.winfo_reqwidth()) + 6
 
     def _place_mosaic_controls(self) -> None:
         """The mosaic row takes as many lines as the bar beside the layout icons needs."""
@@ -1511,25 +1605,33 @@ class ViewerRightPanel(ttk.Frame):
             return
         width = int(self._axis_boxes["x"].master.winfo_width())
         if width > 1:
-            toggles = self._layout.toggles
-            taken = 0 if toggles is None else int(toggles.winfo_reqwidth()) + 12  # its padx
-            width = max(width - taken - 8, 2)  # 8: own padx and the frame's border
+            width = max(width - self._bar_taken() - 8, 2)  # 8: own padx and the frame's border
         self._mosaic_controls.arrange(width)
 
     def _place_axis_boxes(self) -> None:
         """Grid the slice sliders the layout shows.
 
-        Single: the one box takes the row. Else side by side, or (a narrow bar) Y on the first line and Z and X
-        on a second one, so every slider stays usable.
+        Single: the one box takes the row; in a narrow bar the position box, and if needed the view picker too,
+        go to a second line. Else side by side, or (a narrow bar) Y on the first line and Z and X on a second one.
+        So every slider stays usable.
         """
         layout = self._layout.layout
         shown = () if layout == "mosaic" else tuple(visible_axes(layout, self._layout.single))
         single = layout == "single"
         narrow = bool(shown) and not single and self._axis_bar_narrow()
-        state = (shown, single, narrow)
+        wrap = self._single_wrap(shown[0]) if single and shown else 0
+        state = (shown, single, narrow, wrap)
         if state == self._axis_place:
             return
         self._axis_place = state
+        if wrap:  # both span the bar, so neither takes width from the columns of the first line
+            self._position_box.grid(row=1, column=0, columnspan=6, sticky="e", padx=(6, 6), pady=(0, 4))
+        else:
+            self._position_box.grid(row=0, column=4, columnspan=1, sticky="ne", padx=(6, 0), pady=4)
+        if single and wrap == 2:
+            self._picker.grid(row=1, column=0, columnspan=6, sticky="w", padx=(4, 0), pady=(0, 4))
+        elif single:
+            self._picker.grid(row=0, column=3, columnspan=1, sticky="e", padx=(6, 0), pady=0)
         for box in self._axis_boxes.values():
             box.grid_forget()
         self._axis_pair.grid_forget()
@@ -1548,7 +1650,7 @@ class ViewerRightPanel(ttk.Frame):
                 options.update(in_=self._axis_pair, column=column - 1, padx=(0, gap) if axis == "z" else (0, 0))
             self._axis_boxes[axis].grid(**options)
         if narrow:
-            self._axis_pair.grid(row=1, column=0, columnspan=5, sticky="ew")
+            self._axis_pair.grid(row=1, column=0, columnspan=6, sticky="ew")
 
     def _fit_to_pane(self) -> None:
         """A switched layout or picked view starts at 1x: the image fits the width or the height of its pane."""
@@ -1603,6 +1705,54 @@ class ViewerRightPanel(ttk.Frame):
         )
         self._tile_voxels = [t.get("voxel") for t in tiles]
         self._draw_tile_rois()
+
+    # ----- position: voxel number, scanner mm or mm from the zero point -----
+
+    def _position_call(self, name: str, *args) -> None:
+        handler = getattr(self._callbacks, name, None)
+        if callable(handler):
+            handler(*args)
+
+    def _position_fields(self) -> bool:
+        """True while the slice fields show mm."""
+        return self._position.get("values") is not None
+
+    def _on_position_entry(self, callbacks, axis: str) -> None:
+        text = self._axis_texts[axis].get()
+        if text == self._axis_shown.get(axis):
+            return  # nothing typed: rounding must not move the crosshair
+        try:
+            value = float(text.strip())
+        except ValueError:
+            self._axis_texts[axis].set(self._axis_shown.get(axis, ""))
+            return
+        self._axis_shown[axis] = text
+        handler = getattr(callbacks, "on_viewer_position_entry", None)
+        if callable(handler):
+            handler(axis, value)
+
+    def set_position(self, state: dict) -> None:
+        """The position choice, the slice fields and (for the next views) the slice titles."""
+        was = self._position_fields()
+        self._position = dict(state)
+        self._position_box.show(state)
+        values, names = state.get("values"), state.get("axes")
+        for k, axis in enumerate("xyz"):
+            entry, var = self._axis_entries[axis], self._axis_texts[axis]
+            self._axis_labels[axis].configure(text=axis.upper() if values is None else names[k])
+            if values is None:
+                if was:
+                    entry.configure(textvariable={"x": self._x_var, "y": self._y_var, "z": self._z_var}[axis],
+                                    width=self._entry_chars)
+                continue
+            typing = was and var.get() != self._axis_shown.get(axis) and entry.focus_displayof() is entry
+            if not was:
+                entry.configure(textvariable=var, width=POSITION_CHARS)
+            self._axis_shown[axis] = values[k]
+            if not typing:
+                var.set(values[k])
+        if was != (values is not None):
+            self._refit.mark()  # the fields have another width
 
     def _mosaic_selected(self) -> Optional[int]:
         """Crosshair slice index on the mosaic axis (None when unknown)."""
@@ -1930,6 +2080,11 @@ class ViewerRightPanel(ttk.Frame):
             vp.set_smooth(smooth)
         self._mosaic.set_smooth(smooth)
 
+    def draw_draft(self, planes: dict, step: int) -> None:
+        """The picture of a drag: ``planes`` maps a view to ``(layers below, moved layer, layers above)``."""
+        for name, view in self._views.items():
+            view.draft_draw(*planes[name], step)
+
     def set_views(
         self,
         views: dict,
@@ -1959,8 +2114,10 @@ class ViewerRightPanel(ttk.Frame):
         crosshair = crosshair or {}
         res = res or {}
         direction_labels = direction_labels or {}
+        titles = self._position.get("titles") or {}
         for plane, vp in (("xz", self._xz), ("xy", self._xy), ("zy", self._zy)):
             vp.set_direction_labels(direction_labels.get(plane))
+            vp.capture_title = titles.get(plane, "")  # a saved slice in mm carries its position
         # Shared scale ensures planes stay consistent; blend fit/fill and apply zoom.
         lock_mm_per_px = (
             self._compute_shared_mm_per_px(
@@ -1977,7 +2134,7 @@ class ViewerRightPanel(ttk.Frame):
         if "xz" in views:
             self._xz.set_view(
                 base=views["xz"],
-                title=f"X-Z (y={indices[1] if indices else 0})",
+                title=titles.get("xz") or f"X-Z (y={indices[1] if indices else 0})",
                 res=res.get("xz", (1.0, 1.0)),
                 crosshair=crosshair.get("xz"),
                 focus_rc=crosshair.get("xz"),
@@ -1992,7 +2149,7 @@ class ViewerRightPanel(ttk.Frame):
         if "xy" in views:
             self._xy.set_view(
                 base=views["xy"],
-                title=f"X-Y (z={indices[2] if indices else 0})",
+                title=titles.get("xy") or f"X-Y (z={indices[2] if indices else 0})",
                 res=res.get("xy", (1.0, 1.0)),
                 crosshair=crosshair.get("xy"),
                 focus_rc=crosshair.get("xy"),
@@ -2007,7 +2164,7 @@ class ViewerRightPanel(ttk.Frame):
         if "zy" in views:
             self._zy.set_view(
                 base=views["zy"],
-                title=f"Z-Y (x={indices[0] if indices else 0})",
+                title=titles.get("zy") or f"Z-Y (x={indices[0] if indices else 0})",
                 res=res.get("zy", (1.0, 1.0)),
                 crosshair=crosshair.get("zy"),
                 focus_rc=crosshair.get("zy"),

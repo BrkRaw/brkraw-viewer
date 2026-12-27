@@ -57,7 +57,7 @@ def test_entry_point_and_version(env):
     api = env.viewer_api
     assert isinstance(api, ViewerAPI)
     assert env.viewer_api is api
-    assert api.api_version == "1.3" and isinstance(api.api_version, str)
+    assert api.api_version == "1.4" and isinstance(api.api_version, str)
     assert getattr(env, "viewer_api", None) is api
 
 
@@ -210,7 +210,12 @@ def test_scan_and_reco_read_and_show(env, api, monkeypatch):
     monkeypatch.setattr(env.dataset, "scan_entries", lambda: [(1, "a"), (2, "b")])
     monkeypatch.setattr(env.dataset, "reco_entries", lambda sid: [(1, "r1"), (3, "r3")])
     shown = []
-    monkeypatch.setattr(env, "action_select_scan", lambda sid: shown.append(("scan", sid)))
+
+    def select_scan(sid):
+        shown.append(("scan", sid))
+        env.state.dataset.selected_scan_id = sid
+
+    monkeypatch.setattr(env, "action_select_scan", select_scan)
     monkeypatch.setattr(env, "action_select_reco", lambda rid: shown.append(("reco", rid)))
     api.view.show(2, 3)
     assert shown == [("scan", 2), ("reco", 3)]
@@ -218,6 +223,10 @@ def test_scan_and_reco_read_and_show(env, api, monkeypatch):
         with pytest.raises(ValueError):
             api.view.show(scan, reco)
     assert shown == [("scan", 2), ("reco", 3)]  # nothing changed on a bad call
+    shown.clear()
+    monkeypatch.setattr(env, "action_select_scan", lambda sid: shown.append(("scan", sid)))  # canceled
+    api.view.show(1, 3)
+    assert shown == [("scan", 1)]  # no reco is selected then
 
 
 def test_view_setters_without_a_scan_raise(env, api):
@@ -239,6 +248,7 @@ def test_event_names_are_the_specified_set():
         "crosshair_changed", "frame_changed", "scan_changed", "roi_added", "roi_removed",
         "roi_changed", "viewer_ready", "viewer_invalidated", "external_opened", "external_closed", "derived_shown", "derived_closed",
         "window_changed", "underlay_changed", "roi_selected", "load_changed", "layout_changed",
+        "registration_action", "registration_finished",
     }
 
 

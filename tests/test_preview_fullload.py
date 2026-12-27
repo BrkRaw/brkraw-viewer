@@ -28,6 +28,7 @@ from brkraw_viewer.app.workers.protocol import (
     TimecourseRequest,
 )
 from brkraw_viewer.app.workers.shm import map_shared_array
+from brkraw_viewer.core.layers import Layer
 from brkraw_viewer.core.roi import roi_mask
 from brkraw_viewer.utils.orientation import reorient_to_ras
 
@@ -419,7 +420,9 @@ def test_label_plot_after_full_load_reads_the_memmap_in_chunks(penv, monkeypatch
     got = {}
     win.set_data = lambda entries, x, single_frame=False: got.update(entries=entries, x=x)
     penv.label_window = lambda: win
-    penv._paint_target = lambda: (SimpleNamespace(id=1, name="l"), labels)
+    layer = Layer(id="l", name="l", kind="label", source="array", space="scanner", shape=labels.shape,
+                  affine=np.eye(4), dtype=str(labels.dtype), editable=True)
+    penv._paint_target = lambda: (layer, labels)
     penv._label_colors = lambda layer, lab: {}
     penv._update_label_plot()
     assert seen and all(n <= 2 and dt == np.float32 for n, dt in seen)  # scaled chunks of the memmap

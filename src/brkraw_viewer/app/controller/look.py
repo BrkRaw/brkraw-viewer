@@ -55,9 +55,13 @@ class LookMixin:
         for lay in list(self._layers)[1:]:  # the topmost layer of a kind wins
             if lay.kind == "image":
                 kinds["image"] = {"cmap": lay.cmap, "window": None if lay.window is None else list(lay.window),
-                                  "alpha": float(lay.alpha), "interpolation": lay.interpolation, **signed(lay)}
+                                  "alpha": float(lay.alpha), "interpolation": lay.interpolation, **signed(lay),
+                                  "below": lay.below, "outline": lay.outline, "border_color": lay.border_color}
+                if lay.threshold_layer is None:  # else the number refers to another layer's values
+                    kinds["image"]["threshold"] = lay.threshold
             elif lay.kind == "label":
-                kinds["label"] = {"alpha": float(lay.alpha)}
+                kinds["label"] = {"alpha": float(lay.alpha), "fill": lay.fill,
+                                  "borders": lay.borders, "border_color": lay.border_color}
         chosen = self.__dict__.get("_cmap_chosen", ())
 
         def saved_cmap(key: str, cmap: str) -> str:
@@ -70,6 +74,7 @@ class LookMixin:
         view = self.viewport_layout_state()
         look: dict = {
             "crosshair": {"show": bool(st.show_crosshair), "style": cross},
+            "position": self.position_mode(),
             "layout": {"layout": view["layout"], "single": view["single_view"],
                        "labels": self.direction_labels_enabled()},
             "display": {
@@ -159,6 +164,8 @@ class LookMixin:
                 data = self._layer_data.get(lay.id)
                 if use.get("window") is not None and (data is None or not window_fits(use["window"], data)):
                     use.pop("window")
+                if lay.threshold_layer is not None:
+                    use.pop("threshold", None)
                 if use:
                     self._layers.update(lay.id, **use)
 
@@ -176,6 +183,8 @@ class LookMixin:
             if key in out or value is None:
                 continue
             if key == "window" and not window_fits(value, data):
+                continue
+            if key == "threshold" and out.get("threshold_layer") is not None:
                 continue
             out[key] = value
         return out
@@ -209,6 +218,8 @@ class LookMixin:
             self.state.viewer.show_crosshair = cross["show"]
         if "style" in cross:
             self.on_viewer_crosshair_style_change(cross["style"])
+        if "position" in look:  # the next draw sets a zero point that "zero" lacks
+            self.__dict__["_position_mode"] = look["position"]
         layout = look.get("layout", {})
         if "labels" in layout:
             self.on_viewer_direction_labels_change(layout["labels"])
@@ -296,6 +307,10 @@ class LookMixin:
         for lay in list(self._layers)[1:]:  # the default look names no layer: switch their negative rows off here
             if lay.kind == "image" and lay.negative:
                 self._layers.update(lay.id, negative=False, neg_cmap=DEFAULT_NEG_CMAP, neg_window=None)
+            if lay.kind == "image":
+                self._layers.update(lay.id, threshold=None, below="fade", outline=False, border_color=None)
+            elif lay.kind == "label" and (not lay.fill or lay.borders or lay.border_color is not None):
+                self._layers.update(lay.id, fill=True, borders=False, border_color=None)
         self.apply_look(look_store.default_look())
         self._look_status("View settings reset to defaults.")
 

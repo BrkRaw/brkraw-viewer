@@ -28,8 +28,11 @@ NIFTI_SPACE = "subject_ras"
 
 
 class NiftiModeMixin:
-    _nifti_dir: Optional[str] = None  # folder shown in the navigator (NIfTI mode), else None
+    _nifti_dir: Optional[str] = None  # folder listed in the tab NIfTI, else None
     _nifti_current: Optional[niftiinfo.NiftiInfo] = None  # the NIfTI shown as the image, else None
+    _nifti_root: Optional[str] = None  # the folder the shown file was opened from
+    _scan_behind: Optional[dict] = None  # the scan view a shown NIfTI replaced while its dataset stays open
+    _reco_back: Optional[tuple] = None  # (scan id, reco id) to show again when that scan is selected
 
     # ----- state -----
 
@@ -68,10 +71,10 @@ class NiftiModeMixin:
 
     # ----- alignment -----
 
-    def _force_nifti_space(self) -> None:
-        """Switch the Space to subject_ras (the base scan reloads when it was another space)."""
-        if self.state.viewer.space != NIFTI_SPACE:
-            self.on_viewer_space_change(NIFTI_SPACE)
+    def _force_nifti_space(self) -> bool:
+        """Switch the Space to subject_ras (the base scan reloads when it was another space); False when
+        unsaved labels kept the Space."""
+        return self.state.viewer.space == NIFTI_SPACE or self.on_viewer_space_change(NIFTI_SPACE) is not False
 
     def _space_ready(self) -> bool:
         base = self._layers.base
@@ -82,7 +85,9 @@ class NiftiModeMixin:
         if self._space_ready():
             return fn()
         self._nifti_pending().append(fn)
-        self._force_nifti_space()
+        if not self._force_nifti_space():
+            self._nifti_pending().remove(fn)
+            return ""
         self._flush_nifti_pending()
         return ""
 
@@ -168,72 +173,195 @@ class NiftiModeMixin:
 
     # ----- opening -----
 
+    def _dataset_open(self) -> bool:
+        ds = self.state.dataset
+        return bool(ds.is_open or ds.path is not None)
+
     def open_nifti_folder(self, path: Union[str, Path], select: Optional[Union[str, Path]] = None) -> None:
-        """NIfTI mode: the navigator shows the tree of ``path``; ``select`` (a file inside) is shown."""
+        """List the tree of ``path`` in the tab NIfTI; nothing that is shown or loaded is dropped.
+
+        ``select`` (a file inside) is selected, and shown when no dataset is open.
+        """
         tree = niftiinfo.scan_folder(path)  # ValueError for a missing folder: nothing changes
-        self._end_derived(restore=False)
-        if self._external_name is not None:
-            self.close_external()
-        elif self.state.dataset.is_open or self.state.dataset.path is not None:
-            self.action_close_dataset()
-        self._reset_underlay()
-        self._clear_all_layers()
         self._nifti_dir = str(path)
-        self._nifti_current = None
         if self._view is not None:
             self._view.show_nifti_navigator(tree, str(select) if select else None)
+            self._push_nifti_back()
+        if self._dataset_open():
+            self._say(f"NIfTI folder: {path} (the dataset stays open; double-click a file or use Show as image)")
+            return
+        if self._view is not None:
             self._view.set_dataset_path(Path(path))
         self._say(f"NIfTI folder: {path}")
-        self._refresh_space_lock()
         if select:
             self.nifti_show(select)
 
     def open_nifti_file(self, path: Union[str, Path]) -> None:
-        """Open the file's folder in the navigator with the file selected and shown."""
+        """List the file's folder with the file selected; it is shown at once when no dataset is open."""
         src = self._check_nifti_path(path)
         self.open_nifti_folder(src.parent, select=src)
 
+    def close_nifti_folder(self) -> bool:
+        """Empty the tab NIfTI. A shown file of the folder is closed (the open scan returns). False: kept."""
+        root = self._nifti_dir
+        if root is None:
+            return True
+        current = self._nifti_current
+        if (current is not None and self._external_name is not None
+                and Path(root) in Path(current.path).parents):
+            self.close_external()
+            if self._external_name is not None:  # canceled at the unsaved-labels question
+                return False
+        self._nifti_dir = None
+        hide = getattr(self._view, "hide_nifti_navigator", None)
+        if callable(hide):
+            hide()
+        if self._view is not None:
+            path = self.state.dataset.path
+            if path or self._external_name is None:
+                self._view.set_dataset_path(Path(path) if path else None)
+        return True
+
     def nifti_show(self, path: Union[str, Path]) -> None:
-        """Show a NIfTI file like an external image (read-only) in the world space of its own affine."""
+        """Show a NIfTI file like an external image (read-only) in the world space of its own affine.
+
+        An open dataset stays open: selecting a scan brings the scan back.
+        """
         src = self._check_nifti_path(path)
         info = niftiinfo.read_info(src)
         # a file with several frame axes (more than 4 dimensions) is shown flattened or at the first group of the others
         data, affine = niftiinfo.load_volume(src, flatten=bool(self.state.viewer.flatten_frame_groups))
+        # labels painted on a shown file go with it; those of a scan wait with the scan, without a question
+        if self._external_name is not None and not self._confirm_drop_labels():
+            select = getattr(self._view, "select_nifti_path", None)
+            if callable(select):  # the list shows the file that stays
+                select(None if self._nifti_current is None else str(self._nifti_current.path))
+            return
+        behind = self._scan_behind
+        if behind is None and self._external_name is None and self._dataset_open():
+            ds = self.state.dataset
+            behind = {"scan": ds.selected_scan_id, "reco": ds.selected_reco_id, "space": self.state.viewer.space}
+        self._scan_behind = None  # closing the image shown now must not reload the scan
         if self._external_name is not None:
-            self.close_external()
-        self._nifti_current = info
+            self.close_external(replaced=True)
+        self._nifti_pending().clear()
         self.state.viewer.space = NIFTI_SPACE
-        self.open_external(data, affine, name=info.name, tr=info.tr)
-        self._nifti_current = info
+        root = self._nifti_dir
+        self._nifti_root = root if root is not None and Path(root) in src.parents else str(src.parent)
+        self._nifti_current = info  # before the first drawing: the cards and the mosaic center read it
+        self.open_external(data, affine, name=info.name, tr=info.tr, keep_dataset=True)
+        self._scan_behind = behind
         self._refresh_space_lock()
+        self._push_nifti_back()
+        select = getattr(self._view, "select_nifti_path", None)
+        if callable(select):
+            select(str(src))
         if niftiinfo.is_dseg_name(info.name) and dseg_beside(src) is not None:
             try:
                 self.add_nifti_label_layer(src)
             except Exception as exc:
                 self._say(f"Label layer: {exc}")
 
-    def _leave_nifti_mode(self) -> None:
-        if self._nifti_dir is None and self._nifti_current is None:
-            return
-        self._nifti_dir = None
-        self._nifti_current = None
-        view = getattr(self, "_view", None)
-        hide = getattr(view, "hide_nifti_navigator", None)
-        if callable(hide):
-            hide()
-        self._refresh_space_lock()
+    # ----- the open dataset behind a shown NIfTI -----
+
+    def _step_off_scan(self) -> None:
+        """An image takes the scan's place and the dataset stays open: no scan is selected any more."""
+        self._stop_playback()
+        self._reset_underlay()
+        ds = self.state.dataset
+        ds.selected_scan_id = None
+        ds.selected_reco_id = None
+        self._memory_declined.clear()
+        self._viewer_hook_enabled = False
+        self._viewer_hook_name = None
+        self._viewer_hook_args = None
+        self._space_wait = None
+        self._viewer_job_id = "external-image"  # a late answer for the scan is dropped
+        clear = getattr(self._view, "clear_scan_selection", None)
+        if callable(clear):
+            clear()
+        if self._view is not None:
+            self._view.set_viewer_hook_state("None", False, None, allow_toggle=True)
+            self._view.set_convert_hook_state("None", False, None)
+        self._update_params_summary()
+        self._update_subject_summary()
+        self._refresh_convert_layout()
+
+    def _back_from_nifti(self, behind: dict, *, unpark: bool = True) -> None:
+        """Put back what showing the file changed: underlay off, the Space, and the reco to show again."""
+        self._reset_underlay()
+        self._nifti_pending().clear()
+        space = behind["space"]
+        if space != self.state.viewer.space:
+            self.state.viewer.space = space
+            for name, value in (("set_viewer_space", space), ("set_viewer_subject_enabled", space == NIFTI_SPACE)):
+                setter = getattr(self._view, name, None)
+                if callable(setter):
+                    setter(value)
+            if self._convert_use_viewer_orientation:
+                self._sync_convert_orientation_from_viewer()
+            for cb in list(self._viewer_space_listeners):
+                try:
+                    cb(space)
+                except Exception:
+                    logger.debug("Space listener failed", exc_info=True)
+        self._reco_back = None if behind["scan"] is None else (behind["scan"], behind["reco"])
+        if unpark:  # not when another dataset is being opened: the scan number is of the one before
+            self._unpark_study_view()
+        self._push_nifti_back()
+
+    def _leave_shown_nifti(self) -> bool:
+        """Before a scan is selected while a NIfTI is shown over the dataset. False: the NIfTI stays."""
+        if not self._confirm_drop_labels():
+            clear = getattr(self._view, "clear_scan_selection", None)
+            if callable(clear):
+                clear()
+            return False
+        behind, self._scan_behind = self._scan_behind, None
+        assert behind is not None
+        self.close_external()
+        self._back_from_nifti(behind)
+        return True
+
+    # ----- the list's questions -----
+
+    def nifti_click_opens(self) -> bool:
+        """A single click shows the file, except while a scan is shown (then it only selects)."""
+        return not (self._external_name is None and self._dataset_open()
+                    and self.state.dataset.selected_scan_id is not None)
+
+    def nifti_shown_path(self) -> Optional[str]:
+        current = self._nifti_current
+        return None if current is None or self._external_name is None else str(current.path)
+
+    def nifti_menu_reasons(self, path: str) -> list:
+        """Why each menu entry (show, image layer, label layer, underlay) cannot work now; None: it can."""
+        try:
+            info = niftiinfo.read_info(path)
+        except Exception:
+            return ["cannot be read"] * 4
+        shown = "already shown" if self.nifti_shown_path() == str(path) else None
+        base = None if self._display_grid() is not None else "no image shown"
+        label = base or ("more than 4 dimensions" if len(info.shape) > 4 else None)
+        return [shown, base, label, base]
 
     def _nifti_status_rows(self, info: niftiinfo.NiftiInfo, zoom: float) -> list:
+        from brkraw_viewer.app.controller.viewer import _voxel_status
+
         tr, tr_source = ("-", "") if info.tr is None else (f"{info.tr:g} s", info.tr_source or "")
-        return [
-            ("Space", NIFTI_SPACE, False),
-            ("Dims", " x ".join(str(int(n)) for n in info.shape), False),
-            ("Voxel size", info.voxel_text, False),
+        extra = tuple(info.shape)[3:]
+        rows: list = [  # "Image" is the head line of the card
+            ("Image", info.name, False),
+            ("Matrix", info.dims_text, False),
+            ("Frames", " x ".join(str(int(n)) for n in extra) if len(extra) > 1 else str(info.frames), False),
+            ("Voxel", _voxel_status(info.voxel), False),
             ("TR", tr, False, tr_source),
-            ("Affine", info.affine_source, False),
+            ("Space", "Subject RAS", False, f"Affine: {info.affine_source}"),  # NIFTI_SPACE
             ("Zoom", f"{zoom:.2f}x", False),
-            ("Crosshair", "On" if self.state.viewer.show_crosshair else "Off", False),
         ]
+        if getattr(self, "_fg", None) is not None:
+            rows.append(("Frame groups", self._fg_axes_text(), False))  # type: ignore[attr-defined]
+        return rows
 
     # ----- GUI callbacks -----
 
@@ -257,6 +385,9 @@ class NiftiModeMixin:
         except Exception as exc:
             self._say(f"{what}: {exc}")
 
+    def on_nifti_close_folder(self) -> None:
+        self._guard("NIfTI folder", self.close_nifti_folder)
+
     def on_nifti_select(self, path: str) -> None:
         self._guard("NIfTI file", lambda: self.nifti_show(path))
 
@@ -265,6 +396,10 @@ class NiftiModeMixin:
 
     def on_nifti_add_label(self, path: str) -> None:
         self._guard("Label layer", lambda: self.add_nifti_label_layer(path))
+
+    def on_viewer_layer_add_label_nifti(self, path: Any) -> None:
+        """The Layers "+" menu: Label layer > NIfTI file..."""
+        self.on_nifti_add_label(str(path))
 
     def on_nifti_use_underlay(self, path: str) -> None:
         self._guard("Underlay", lambda: self.set_underlay_file(path))

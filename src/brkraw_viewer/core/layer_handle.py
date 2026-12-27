@@ -81,6 +81,10 @@ class LayerHandle:
         Mutation: a copy=False array is mutated only on the Tk main thread, followed by
         set_overlay(layer_id) with no fields to refresh; cached windows and label colors are
         recomputed only then. space None means the base layer's space; another value is refused.
+
+        Display fields of an image layer (kind "image" only): threshold (None = off; else a number >= 0
+        compared with the absolute value), below ("fade", the default, or "hide"), threshold_layer (the id
+        of another image layer whose absolute values are compared), outline (bool) and border_color.
         """
         _check_copy(copy)
         if kind not in HANDLE_KINDS:
@@ -112,7 +116,7 @@ class LayerHandle:
         if aff.shape != (4, 4) or not np.allclose(aff, base.affine):
             raise ValueError(f"affine: got {aff.tolist()}, expected {base.affine.tolist()} (the base layer's affine)")
         lid = layer_id or f"layer-{len(self._stack)}"
-        while lid in self._stack.ids():
+        while lid in self._stack.ids() or lid in self._stack.reserved:
             lid += "+"
         layer = Layer(
             id=lid, name=name, kind=kind, source="array", space=base.space,

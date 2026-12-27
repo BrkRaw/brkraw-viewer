@@ -320,23 +320,29 @@ def test_plot_shades_lost_frames_gray_with_a_label(gui_gate):
 
 
 def test_status_rows_report_lost_frames_in_warning(monkeypatch):
-    """Status panel rows: Frames shows the lost frames flagged as a warning; RGB only for RGB data."""
+    """Image card rows: Frames shows the lost frames flagged as a warning; RGB only for RGB data."""
     import types
 
     from brkraw_viewer.app.controller.viewer import ViewerController
 
     ctl = types.SimpleNamespace(
         _viewer_shape=(64, 64, 10, 8), _viewer_frames=8, _frames_available=5, _viewer_hook_enabled=False,
-        _tr_status=lambda: ("2500 ms", "method"),
+        _tr_status=lambda: ("2500 ms", "method"), _image_title=lambda: "3  EPI", _viewer_res=(0.4, 0.4, 0.4),
         state=types.SimpleNamespace(viewer=types.SimpleNamespace(show_crosshair=True, slicepack_index=0, rgb_mode=False)),
     )
     rows = ViewerController._status_rows(ctl, space_str="Subject RAS", zoom=1.0, slicepacks=1, rgb_eligible=False)
     names = [r[0] for r in rows]
-    assert names == ["Space", "Hook", "Zoom", "Crosshair", "Slicepack", "Matrix", "Frames", "TR"]
+    assert names == ["Image", "Matrix", "Frames", "Voxel", "TR", "Space", "Zoom"]
+    # RGB has a pair only while it is on
+    for on, value in ((False, None), (True, "On")):
+        ctl.state.viewer.rgb_mode = on
+        rgb = ViewerController._status_rows(ctl, space_str="Subject RAS", zoom=1.0, slicepacks=1, rgb_eligible=True)
+        assert {r[0]: r[1] for r in rgb}.get("RGB") == value
     d = {r[0]: r for r in rows}
     assert d["Matrix"][1] == "64 x 64 x 10" and d["Frames"][2] is True and "lost 3" in d["Frames"][1]
     assert d["TR"][1] == "2500 ms" and d["TR"][3] == "method"
     ctl._frames_available = None
+    ctl.state.viewer.rgb_mode = False
     rows = ViewerController._status_rows(ctl, space_str="Scanner", zoom=2.0, slicepacks=2, rgb_eligible=True)
     d = {r[0]: r for r in rows}
-    assert d["RGB"][1] == "Off" and d["Frames"] == ("Frames", "8", False)
+    assert "RGB" not in d and d["Frames"] == ("Frames", "8", False)

@@ -94,6 +94,22 @@ def test_each_case_has_its_own_message(app, monkeypatch, status, words):
     assert _loaded(app) == before and app.win._pv_window is None
 
 
+@pytest.mark.parametrize("running, words, absent", [
+    (True, "A ParaVision of this account (the-account) is running, but it does not answer.", "Is it running"),
+    (False, "No ParaVision is running under this account (the-account).", "does not answer"),
+])
+def test_the_unreachable_message_says_whether_paravision_runs(app, monkeypatch, running, words, absent):
+    _fake(monkeypatch, pvsession.PvSession(
+        pvsession.UNREACHABLE, user="the-account", details="/opt/PV-1 (installed), probe: exit code 1",
+        running=running, others=("operator",),
+    ))
+    _answered(app)
+    [(_, message)] = app.messages
+    assert words in message and absent not in message
+    assert "another account is running: operator." in message
+    assert message.endswith("What was tried:\n/opt/PV-1 (installed), probe: exit code 1")
+
+
 def test_a_query_that_fails_gives_a_message(app, monkeypatch):
     def broken():
         raise ValueError("odd listing")

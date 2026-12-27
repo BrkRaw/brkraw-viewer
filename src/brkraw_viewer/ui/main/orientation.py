@@ -53,6 +53,8 @@ class OrientationSection(ttk.Frame):
                 radio.grid(row=1, column=0, columnspan=2, sticky="w")
             self._space_radios[value] = radio
         self.space_lock_tip = ""
+        self._space_locked = False
+        self._controls_enabled = True
 
         ttk.Label(self.frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         self._subject_type_var = tk.StringVar(master=self, value=brkapi.DEFAULT_SUBJECT_TYPE)
@@ -241,14 +243,20 @@ class OrientationSection(ttk.Frame):
 
     def set_space_locked(self, locked: bool, tooltip: str = "") -> None:
         """Fix the Space choice to subject_ras (raw and scanner disabled) while a NIfTI is part of the view."""
-        for value in ("raw", "scanner"):
-            radio = self._space_radios.get(value)
-            if radio is not None:
-                radio.configure(state="disabled" if locked else "normal")
+        self._space_locked = bool(locked)
+        self._apply_space_radios()
         self.space_lock_tip = tooltip if locked else ""
         if locked:
             self._space_var.set("subject_ras")
         self._bind_space_tip(locked, tooltip)
+
+    def _apply_space_radios(self) -> None:
+        """raw and scanner can be chosen only while the controls are on and the Space is not locked."""
+        state = "normal" if self._controls_enabled and not self._space_locked else "disabled"
+        for value in ("raw", "scanner"):
+            radio = self._space_radios.get(value)
+            if radio is not None:
+                radio.configure(state=state)
 
     def _bind_space_tip(self, locked: bool, text: str) -> None:
         tip = getattr(self, "_space_tip", None)
@@ -312,3 +320,5 @@ class OrientationSection(ttk.Frame):
                 _recursive_set(child)
 
         _recursive_set(self.frame)
+        self._controls_enabled = bool(enabled)
+        self._apply_space_radios()  # switching the controls on does not undo the Space lock

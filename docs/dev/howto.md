@@ -6,7 +6,7 @@ visualization controls such as overlays and colormaps to a viewport.
 Given the current structure, the two most important points are:
 
 1. To read and drive the core Viewer tab (crosshair, ROIs, layers, plane overlays, events), use the supported
-   `app.viewer_api` (version 1.3): see section 6 and [viewer-api.md](viewer-api.md).
+   `app.viewer_api` (version 1.4): see section 6 and [viewer-api.md](viewer-api.md).
 2. To draw a view of your own, create a `ViewportCanvas` inside your extension window.
 
 ## 1) What a hook can do
@@ -203,18 +203,20 @@ my-extension = "my_pkg.viewer_hook:MyViewerHook"
 
 ## 6) The official API: `viewer_api`
 
-`app.viewer_api` (version 1.3) lets an extension read and drive the core Viewer tab without private fields.
+`app.viewer_api` (version 1.4) lets an extension read and drive the core Viewer tab without private fields.
 [viewer-api.md](viewer-api.md) is the full reference; this section shows the plane overlays and the lifecycle.
 The viewer calls no `on_viewer_ready` or `on_viewer_invalidated` method on a hook: subscribe to the
 `viewer_ready` and `viewer_invalidated` events instead.
 
-- `api.api_version` is a string. Version 1.0 has no `api.timecourse`, `api.loading` or `api.movie`.
+- `api.api_version` is a string. Version 1.0 has no `api.timecourse`, `api.loading` or `api.movie`; versions before 1.4
+  (brkraw-viewer before 0.6.1) have no `api.registration`, position calls, thresholds or borders.
 - Calls must run on the Tk main thread (`api.log` is safe from any thread).
 - `api.overlays.set_param(owner, plane, array2d, cmap="viridis", alpha=1.0, vmin=None, vmax=None, zindex=0)`,
   `api.overlays.set_rgba(owner, plane, rgba2d, zindex=0)` and `api.overlays.clear(owner, plane=None)`.
 - `plane` is `"xy"`, `"xz"` or `"zy"`. For a shown grid of shape `(x, y, z)` the arrays are `(y, x)`, `(z, x)`
   and `(y, z)`; another shape raises `ValueError`.
-- Overlays are dropped when the scan or grid changes, and they are not shown while an underlay is set.
+- Overlays are dropped when the scan or grid changes. Over an underlay (shown since 0.6.1) and on mosaic tiles, an
+  overlay is drawn only on the slice it was set for.
 
 The panel below marks the crosshair voxel on the `xy` view. A hook gets no call when its window closes, so the
 panel unsubscribes and clears its overlay when it is destroyed. Return it from `build_tab` as in section 4.
@@ -253,3 +255,42 @@ class CrosshairMarkPanel(ttk.Frame):
             self._api.events.unsubscribe(self._token)
             self._api.overlays.clear(self.OWNER)
 ```
+
+### A map with a threshold and region borders above it (0.6.1)
+
+Layers that an extension adds with `api.layers.add_overlay` must have the grid of the shown scan. The function below
+shows a signed map, faded under a threshold and outlined, and the borders of its regions above it. The data are made up
+from the shown image. Call it on the Tk main thread while a scan is shown, for example from a button of your panel.
+
+```python
+import numpy as np
+
+
+def show_map(app):
+    api = app.viewer_api
+    # threshold and borders need brkraw-viewer 0.6.1
+    if tuple(int(x) for x in api.api_version.split(".")) < (1, 4):
+        return None
+    image, affine = api.layers.get_image(copy=False)
+    nx, ny, nz = image.shape[:3]
+    x = np.linspace(-6.0, 6.0, nx, dtype=np.float32)
+    stat = np.broadcast_to(x[:, None, None], (nx, ny, nz)).copy()  # a stand-in for a t map
+    regions = np.zeros((nx, ny, nz), dtype=np.uint8)
+    regions[nx // 4 : nx // 2, ny // 4 : 3 * ny // 4] = 1
+    regions[nx // 2 : 3 * nx // 4, ny // 4 : 3 * ny // 4] = 2
+
+    map_id = api.layers.add_overlay(
+        stat, affine, name="t map", kind="image",
+        cmap="reds-w", window=(0.0, 6.0), negative=True, neg_cmap="blues-w",
+        threshold=3.0, below="fade", outline=True,
+    )
+    border_id = api.layers.add_overlay(
+        regions, affine, name="regions", kind="label",
+        fill=False, borders=True, border_color="#00ff00",
+    )
+    return map_id, border_id
+```
+
+Change the threshold later with `api.layers.set_style(map_id, threshold=2.0)`, and remove the layers with
+`api.layers.remove_overlay(map_id)` and `api.layers.remove_overlay(border_id)`. Region borders lie above all layers,
+whatever their order. The [Viewer API](viewer-api.md#apilayers) lists all fields.

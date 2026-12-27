@@ -32,6 +32,14 @@ def _blocker(name: str):
     return _fail
 
 
+@pytest.fixture(autouse=True)
+def _no_unsaved_labels_dialog(monkeypatch):
+    """The viewer's own modal question (Save..., Discard, Cancel) fails fast like the Tk dialogs."""
+    from brkraw_viewer.ui.windows import unsaved_labels
+
+    monkeypatch.setattr(unsaved_labels, "ask_unsaved_labels", _blocker("ask_unsaved_labels"))
+
+
 def pytest_configure(config):
     """Register the ``gui`` marker, and give captured log lines a millisecond time.
 
@@ -206,3 +214,13 @@ def tk_roots(gui_gate):
     roots = TkRoots()
     yield roots
     roots.close_all()
+
+
+#: Lines a test wants at the end of the log (measured numbers of a passed test).
+REPORT_LINES: list = []
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_terminal_summary(terminalreporter):
+    for line in REPORT_LINES:
+        terminalreporter.write_line(line)

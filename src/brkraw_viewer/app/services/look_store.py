@@ -22,6 +22,7 @@ from brkraw.core.config import resolve_root
 from brkraw_viewer.core import render3d as r3d
 from brkraw_viewer.core.colormaps import all_names
 from brkraw_viewer.core.crosshair import normalize_crosshair_style
+from brkraw_viewer.core.position import MODES as POSITION_MODES
 from brkraw_viewer.core.layers import DEFAULT_NEG_CMAP, STYLE_CHECKS
 from brkraw_viewer.core.movie import DEFAULT_FPS, clamp_fps
 
@@ -46,6 +47,7 @@ def default_look() -> Dict[str, Any]:
         "timecourse": {"folded": True, "height": None},
         "orientation": {"space": "scanner", "flip": [False, False, False]},
         "crosshair": {"show": True, "style": _crosshair(None)},
+        "position": "number",
         "display": {
             "base": {"cmap": "gray", "chosen": False, "window": None, "alpha": 1.0, "interpolation": "nearest",
                      "negative": False, "neg_cmap": DEFAULT_NEG_CMAP, "neg_window": None},
@@ -193,6 +195,12 @@ def _style_checks(*names: str) -> Dict[str, Callable[[Any], Any]]:
         "negative": _bool,
         "neg_cmap": _cmap,
         "neg_window": _neg_window,
+        "fill": STYLE_CHECKS["fill"],
+        "borders": STYLE_CHECKS["borders"],
+        "border_color": STYLE_CHECKS["border_color"],
+        "threshold": STYLE_CHECKS["threshold"],
+        "below": STYLE_CHECKS["below"],
+        "outline": STYLE_CHECKS["outline"],
     }
     return {n: checks[n] for n in names}
 
@@ -202,8 +210,9 @@ _SIGNED = ("negative", "neg_cmap", "neg_window")
 _DISPLAY = {
     "base": _sub(_style_checks("cmap", "chosen", "window", "alpha", "interpolation", *_SIGNED), "display.base"),
     "underlay": _sub(_style_checks("cmap", "chosen", "window", "alpha", "interpolation", *_SIGNED), "display.underlay"),
-    "image": _optional(_sub(_style_checks("cmap", "window", "alpha", "interpolation", *_SIGNED), "display.image")),
-    "label": _optional(_sub(_style_checks("alpha"), "display.label")),
+    "image": _optional(_sub(_style_checks("cmap", "window", "alpha", "interpolation", *_SIGNED, "threshold",
+                                          "below", "outline", "border_color"), "display.image")),
+    "label": _optional(_sub(_style_checks("alpha", "fill", "borders", "border_color"), "display.label")),
 }
 
 _LOOK: Dict[str, Callable[[Any], Any]] = {
@@ -215,6 +224,7 @@ _LOOK: Dict[str, Callable[[Any], Any]] = {
     "timecourse": _sub({"folded": _bool, "height": _size}, "timecourse"),
     "orientation": _sub({"space": _one_of(SPACES), "flip": _flip}, "orientation"),
     "crosshair": _sub({"show": _bool, "style": _crosshair}, "crosshair"),
+    "position": _one_of(POSITION_MODES),
     "display": _sub(_DISPLAY, "display"),
     "view3d": _sub({"mode": _one_of((r3d.OFF, *r3d.CHOICE_MODES)), "tf": _optional(_tf), "glass": _bool,
                     "quality": _one_of(tuple(r3d.QUALITIES)), "axis_guide": _bool}, "view3d"),

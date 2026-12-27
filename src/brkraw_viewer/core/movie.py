@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, List, Optional, Tuple
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
-from .composite import composite_over, window_to_index
+from .composite import composite_over, draw_borders, has_borders, window_to_index
 from .window import default_window, normalize_window
 
 FORMATS: Tuple[str, ...] = ("apng", "gif")
@@ -99,6 +99,24 @@ def upscale(rgb: np.ndarray, scale: int) -> np.ndarray:
     if s == 1:
         return arr
     return np.repeat(np.repeat(arr, s, axis=0), s, axis=1)
+
+
+class ScaledFrame:
+    """A frame that is drawn at the export scale, so its border lines stay one output pixel wide.
+
+    ``draw(scale)`` returns ``(h * scale, w * scale, 3)`` uint8; ``size`` is the native ``(w, h)``.
+    Calling the frame gives it at native size.
+    """
+
+    def __init__(self, draw: Callable[[int], np.ndarray], size: Tuple[int, int]) -> None:
+        self._draw = draw
+        self.size = (int(size[0]), int(size[1]))
+
+    def at_scale(self, scale: int) -> np.ndarray:
+        return self._draw(clamp_scale(scale))
+
+    def __call__(self) -> np.ndarray:
+        return self.at_scale(1)
 
 
 def frame_duration_ms(fps: float) -> int:
@@ -188,15 +206,17 @@ def write_movie(
         for item in frames:
             if cancel is not None and cancel.is_set():
                 raise MovieCancelled()
-            rgb = item() if callable(item) else item
+            done = isinstance(item, ScaledFrame)  # it is drawn at the export scale
+            rgb = item.at_scale(scale) if done else item() if callable(item) else item
             arr = np.asarray(rgb, dtype=np.uint8)
             if arr.ndim != 3 or arr.shape[2] != 3:
                 raise ValueError(f"movie frame: got shape {arr.shape}, expected (height, width, 3)")
+            size = (item.size[1], item.size[0]) if done else arr.shape[:2]
             if native is None:
-                native = arr.shape[:2]
-            elif arr.shape[:2] != native:
+                native = size
+            elif size != native:
                 raise ValueError("movie frame: every frame must have the same size")
-            scaled.append(upscale(arr, scale))
+            scaled.append(arr if done else upscale(arr, scale))
             if progress is not None:
                 progress(len(scaled))
         if cancel is not None and cancel.is_set():
@@ -300,6 +320,12 @@ class MovieJob:
 
 
 def _hex_rgb(color: Any) -> Tuple[int, int, int]:
+    """``(r, g, b)`` of a ``"#rrggbb"`` / ``"#rgb"`` text or an RGB triple 0..255; else yellow."""
+    if isinstance(color, (tuple, list)):
+        if len(color) == 3:
+            r, g, b = (min(max(int(c), 0), 255) for c in color)
+            return r, g, b
+        return 255, 255, 0
     text = str(color or "#ffff00").lstrip("#")
     if len(text) == 3:
         text = "".join(c * 2 for c in text)
@@ -315,12 +341,14 @@ def plane_rgb(
     layers: Optional[Iterable[Tuple[np.ndarray, np.ndarray]]] = None,
     crosshair: Optional[Tuple[int, int]] = None,
     color: Any = None,
+    scale: int = 1,
 ) -> np.ndarray:
-    """One plane as the viewport draws it at its native grid: ``(h, w, 3)`` uint8, rows top-down.
+    """One plane as the viewport draws it at its native grid (enlarged ``scale`` times): ``(h, w, 3)`` uint8, rows top-down.
 
     ``base`` is the plane as the controller hands it to a viewport (raw values mapped through
     ``window``, or already color), ``layers`` the ``(rgb, alpha)`` pairs over it. ``crosshair`` is the
     ``(row, col)`` of the viewport (row 0 at the bottom); it is burned in one data pixel wide.
+    Border lines of label layers are one output pixel wide at every ``scale``.
     """
     arr = np.asarray(base)
     if np.iscomplexobj(arr):
@@ -343,13 +371,53 @@ def plane_rgb(
     if usable:
         rgb = composite_over(rgb, usable)
     out = np.flipud(np.ascontiguousarray(rgb)).copy()
+    s = clamp_scale(scale)
+    out = upscale(out, s)
+    if has_borders(layers):
+        out = draw_borders(np.array(out), layers, (h, w))
     if crosshair is not None:
         r, c = int(crosshair[0]), int(crosshair[1])
         if 0 <= r < h and 0 <= c < w:
             line = _hex_rgb(color)
-            out[h - 1 - r, :, :] = line
-            out[:, c, :] = line
+            out[(h - 1 - r) * s:(h - r) * s, :, :] = line
+            out[:, c * s:(c + 1) * s, :] = line
     return out
+
+
+def mosaic_frame(parts: List[Any], columns: int, *, fill: int = 0) -> ScaledFrame:
+    """:func:`mosaic_rgb` of tiles of which some are drawn at the export scale (:class:`ScaledFrame`)."""
+    first = parts[0]
+    tw, th = first.size if isinstance(first, ScaledFrame) else (np.shape(first)[1], np.shape(first)[0])
+    cols = max(min(int(columns), len(parts)), 1)
+    rows = -(-len(parts) // cols)
+
+    def draw(scale: int) -> np.ndarray:
+        return mosaic_rgb([p.at_scale(scale) if isinstance(p, ScaledFrame) else upscale(p, scale) for p in parts],
+                          columns, fill=fill)
+
+    return ScaledFrame(draw, (cols * tw, rows * th))
+
+
+def draw_title(rgb: np.ndarray, text: str, color: str, *, scale: int = 1) -> np.ndarray:
+    """A copy of ``rgb`` with ``text`` at its top left, in a smaller font when the picture is narrow.
+
+    ``scale``: ``rgb`` is a frame already enlarged that many times; the text is laid out on the native
+    grid and enlarged with it.
+    """
+    pic = Image.fromarray(np.ascontiguousarray(rgb), mode="RGB")
+    s = clamp_scale(scale)
+    mask = Image.new("L", (pic.width // s, pic.height // s))
+    draw = ImageDraw.Draw(mask)
+    for size in range(10, 4, -1):
+        try:
+            font = ImageFont.load_default(size=size)
+        except TypeError:  # an older Pillow: one size only
+            font = ImageFont.load_default()
+        if draw.textlength(text, font=font) <= mask.width - 2:
+            break
+    draw.text((1, 1), text, fill=255, font=font)
+    pic.paste(color, (0, 0), mask.resize(pic.size, Image.Resampling.NEAREST))
+    return np.array(pic)
 
 
 def mosaic_rgb(tiles: Iterable[np.ndarray], columns: int, *, fill: int = 0) -> np.ndarray:

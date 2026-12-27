@@ -218,7 +218,7 @@ archives using `Load` (folder or archive file).
   and timecourses are fast, and frees it when another scan is selected. It keeps the
   loader of every dataset opened earlier until the viewer is closed.
 - Extensions open from the Extensions menu, each in its own window, and use
-  `viewer_api` to work with the Viewer tab; `viewer_api` is version 1.3 and may still change (see
+  `viewer_api` to work with the Viewer tab; `viewer_api` is version 1.4 (0.6.1) and may still change (see
   `docs/dev/viewer-api.md`).
 
 ---

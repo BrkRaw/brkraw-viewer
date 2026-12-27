@@ -502,31 +502,33 @@ def test_mosaic_png_is_one_picture_without_borders_and_unused_cells_black(gui, t
 
 
 def test_mosaic_movie_frame_has_the_crosshair_on_the_selected_tile_only(gui):
-    from brkraw_viewer.core.movie import _hex_rgb
+    from brkraw_viewer.core import movie as mv
 
     right = _setup(gui)
-    right._last_set_views = dict(right._last_set_views or {}, show_crosshair=True)
     controls = right._mosaic_controls
-    start, step, columns = controls.settings()
-    indices = mo.tile_indices(controls.n, start, step)
+    columns = controls.settings()[2]
+    indices = controls.indices()
     sel = int(right._z_var.get())
     assert sel in indices
+    # the chosen color (white by default) is also a gray value of the images, so the frames are compared
+    # with and without the crosshair instead of searching the picture for the color
+    right._last_set_views = dict(right._last_set_views or {}, show_crosshair=False)
+    plain = right._movie_mosaic()
+    tiles = gui.ctrl.viewer_mosaic_tiles(right._mosaic_axis(), indices)
+    fill = 255 if right._background == "white" else 0
+    assert np.array_equal(plain, mv.mosaic_rgb(  # the crosshair setting off: none draws
+        [gui.ctrl.viewer_movie_tile(t, crosshair=False) for t in tiles], columns, fill=fill))
+    right._last_set_views = dict(right._last_set_views, show_crosshair=True)
     frame = right._movie_mosaic()
     rows, cols = mo.grid_shape(len(indices), columns)
     th, tw = frame.shape[0] // rows, frame.shape[1] // cols
-    assert frame.shape == (rows * th, cols * tw, 3)
-    color = np.array(_hex_rgb(gui.ctrl.viewer_crosshair_style().get("color")), dtype=np.uint8)
-    hits = {}
+    assert frame.shape == plain.shape == (rows * th, cols * tw, 3)
+    changed = (frame != plain).any(axis=2)
+    color = mv._hex_rgb(gui.ctrl.drawn_crosshair_style().get("color"))
+    assert (frame[changed] == color).all()
     for k, index in enumerate(indices):
         r, c = divmod(k, cols)
-        tile = frame[r * th:(r + 1) * th, c * tw:(c + 1) * tw]
-        hits[index] = int((tile == color).all(axis=2).sum())
-    assert hits[sel] > 0
-    assert all(n == 0 for index, n in hits.items() if index != sel)
-    # the crosshair setting off: none draws
-    right._last_set_views = dict(right._last_set_views, show_crosshair=False)
-    frame = right._movie_mosaic()
-    assert not (frame == color).all(axis=2).any()
+        assert changed[r * th:(r + 1) * th, c * tw:(c + 1) * tw].any() == (index == sel), index
 
 
 def test_mosaic_png_has_no_black_line_when_cells_are_unequal(gui, tmp_path, monkeypatch):

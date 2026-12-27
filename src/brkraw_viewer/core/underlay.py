@@ -15,7 +15,7 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-from .resample import Grid, display_to_layer_matrix
+from .resample import SNAP_TOL, Grid, display_to_layer_matrix
 from .roi import roi_mask
 
 #: Longest side of a render grid in pixels (the subdivision is lowered to stay within it).
@@ -61,6 +61,85 @@ def underlay_plane(data: np.ndarray, n: Sequence[int], axis: int, index: int) ->
     others = [d for d in range(3) if d != axis]
     plane = np.repeat(plane, int(n[others[0]]), axis=0)
     return np.repeat(plane, int(n[others[1]]), axis=1)
+
+
+#: per plane: the slice axis, the (row, column) axes of a 2D array of that plane of the shown grid, and
+#: whether the sampled render slice is transposed for display
+OVERLAY_PLANES = {"xy": (2, (1, 0), True), "xz": (1, (2, 0), True), "zy": (0, (1, 2), False)}
+
+
+def overlay_coords(render: Grid, shown: Grid, plane: str, index: int) -> list:
+    """Shown-grid index of every pixel of render slice ``index`` of ``plane``: one array per shown axis,
+    laid out as the view draws it.
+
+    The arrays broadcast to the plane's shape: where a shown axis does not change along a render axis
+    (aligned grids) that dimension has length 1, so the work is done once per row or column."""
+    axis, _, transpose = OVERLAY_PLANES[plane]
+    m = _index_map(render.affine, shown.affine)
+    a, b = _others(axis)
+    u = np.arange(render.shape[a], dtype=np.float64)[:, None]
+    v = np.arange(render.shape[b], dtype=np.float64)[None, :]
+    out = []
+    for c in range(3):
+        coord = np.full((1, 1), m[c, axis] * float(index) + m[c, 3])
+        for k, steps in ((a, u), (b, v)):
+            if abs(m[c, k]) * render.shape[k] >= SNAP_TOL:  # else rounding noise of an aligned grid
+                coord = coord + m[c, k] * steps
+        half = np.round(coord * 2.0) / 2.0
+        coord = np.where(np.abs(coord - half) < SNAP_TOL, half, coord)  # as resample.map_indices
+        out.append(coord.T if transpose else coord)
+    return out
+
+
+def sample_overlay(
+    array: np.ndarray, coords: list, plane: str, slice_index: int, shown_shape: Sequence[int], linear: bool
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``(values, inside)``: ``array`` (a 2D plane of the shown grid, optionally with channels) read at
+    ``coords`` (:func:`overlay_coords`). ``inside`` is True where the pixel lies in a voxel of slice
+    ``slice_index`` of the shown scan; elsewhere the values are meaningless and must stay transparent.
+    ``linear`` (finite arrays only) is bilinear within the slice, else nearest."""
+    axis, (ra, ca), _ = OVERLAY_PLANES[plane]
+    arr = np.asarray(array)
+    rows, cols = arr.shape[:2]
+    r, c = coords[ra], coords[ca]
+    ri = np.floor(r + 0.5).astype(np.intp)
+    ci = np.floor(c + 0.5).astype(np.intp)
+    inside = (ri >= 0) & (ri < rows) & (ci >= 0) & (ci < cols)
+    inside = inside & (np.floor(coords[axis] + 0.5) == int(slice_index))
+    inside &= 0 <= int(slice_index) < int(shown_shape[axis])
+    shape = inside.shape
+    # one contiguous (rows * cols) array per channel, read by flat index: several times faster than
+    # indexing the (rows, cols, channels) array with two index planes
+    channels = np.moveaxis(arr.reshape(rows, cols, -1), 2, 0).reshape(-1, rows * cols)
+    if not linear:
+        flat = np.clip(ri, 0, rows - 1) * cols + np.clip(ci, 0, cols - 1)
+        flat = np.broadcast_to(flat, shape).ravel()
+        out = np.empty((flat.size, channels.shape[0]), dtype=arr.dtype)
+        for k, channel in enumerate(channels):
+            out[:, k] = channel.take(flat)
+        return out.reshape(shape + arr.shape[2:]), inside
+    r = np.clip(r, 0, rows - 1)
+    c = np.clip(c, 0, cols - 1)
+    r0 = np.minimum(r.astype(np.intp), max(rows - 2, 0))  # not negative: the cast rounds down
+    c0 = np.minimum(c.astype(np.intp), max(cols - 2, 0))
+    tr = np.broadcast_to((r - r0).astype(np.float32), shape).ravel()
+    tc = np.broadcast_to((c - c0).astype(np.float32), shape).ravel()
+    i00 = np.broadcast_to(r0 * cols + c0, shape).ravel()
+    i01 = i00 + (1 if cols > 1 else 0)
+    i10 = i00 + (cols if rows > 1 else 0)
+    i11 = i10 + (1 if cols > 1 else 0)
+    sr, sc = 1 - tr, 1 - tc
+    out = np.empty((i00.size, channels.shape[0]), dtype=np.float32)
+    for k, channel in enumerate(channels):
+        top = channel.take(i00) * sc
+        top += channel.take(i01) * tc
+        top *= sr
+        bottom = channel.take(i10) * sc
+        bottom += channel.take(i11) * tc
+        bottom *= tr
+        top += bottom
+        out[:, k] = top
+    return out.reshape(shape + arr.shape[2:]), inside
 
 
 def _index_map(src_affine: np.ndarray, dst_affine: np.ndarray) -> np.ndarray:

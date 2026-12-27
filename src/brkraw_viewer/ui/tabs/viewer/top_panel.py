@@ -8,6 +8,7 @@ from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.roi_tool_box import RoiToolBox
 from brkraw_viewer.ui.tabs.viewer.segment_tool_box import SegmentToolBox
 from brkraw_viewer.ui.tabs.viewer.layers_box import LayersBox
+from brkraw_viewer.ui.tabs.viewer.registration_box import RegistrationPanel
 from brkraw_viewer.ui.tabs.viewer.layout import (
     COL_GAP,
     FRAME_PAD,
@@ -142,6 +143,8 @@ class ViewerTopPanel(ttk.Frame):
         self.tool_box = RoiToolBox(sec_tool.body, callbacks=callbacks, segment=self.segment_box)
         self.tool_box.grid(row=0, column=0, sticky="nsew")
         self.segment_box.set_scan_selector(lambda: self.layers_box.select_base())
+        self._tool_sections = (sec_tool, sec_segment)  # off in registration mode: its panel stands there
+        self.registration_panel = RegistrationPanel(self._inner, callbacks=callbacks)
 
         self.control_frame = ttk.Frame(sec_control.body, padding=frame_pad)
         self.control_frame.grid(row=0, column=0, sticky="nsew")
@@ -297,6 +300,23 @@ class ViewerTopPanel(ttk.Frame):
         self._apply_width()
         self._apply_layers_height()
         self.master.bind("<Configure>", self._on_master_configure, add="+")
+
+    def set_registration(self, state: dict | None) -> None:
+        """The mode's numbers and buttons in place of the ROI and Segment tools."""
+        panel = self.registration_panel
+        shown = bool(panel.winfo_manager())
+        if state is None:
+            if shown:
+                panel.grid_remove()
+                panel.clear()
+                for sec in self._tool_sections:
+                    sec.grid()
+            return
+        panel.set_state(state)
+        if not shown:
+            for sec in self._tool_sections:
+                sec.grid_remove()
+            panel.grid(row=2, column=0, sticky="ew", pady=(0, SECTION_GAP))
 
     # ---- side panel: size (sashes) and settings ----
 

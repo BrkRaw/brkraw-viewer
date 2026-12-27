@@ -3,7 +3,7 @@
 Same phantom and faked worker as tests/test_roi_timecourse.py (fixture ``env``).
 
 - D5 ids R1, R2, ... and distinct colors; ROIs stay while the slice changes (only hidden); scan or grid
-  changes clear all with a status message
+  changes set them aside (test_keep_work.py)
 - D6/D10 ``rois()`` lists them; ``set_roi`` / ``clear_roi`` / ``roi_timecourse`` act on the active ROI
 - D7 one plot window per ROI, title, line color, a second Plot raises the same window
 - D8 a user close of a window deletes its ROI; deleting a ROI closes its window
@@ -118,22 +118,22 @@ def test_leaving_the_slice_hides_the_outline_and_returning_shows_it(env):
     assert env.roi_timecourse() is not None  # the answer survived
 
 
-def test_scan_change_clears_all_rois_with_a_status_message(env):
+def test_scan_change_sets_all_rois_aside(env):
     view = env._view = _Rec()
     env.set_roi("rect", (0, 1, 0, 1))
     env.set_roi("rect", (0, 2, 0, 2))
     env._clear_timecourse()  # scan or reco selected, dataset opened or closed
     assert env.rois() == [] and view.outlines[-1] == [] and view.lists[-1] == ([], None)
-    assert view.status and "ROIs cleared" in view.status[-1]
-    assert env.set_roi("rect", (0, 1, 0, 1)) == "R1"  # numbering starts again
+    assert list(env._roi_waiting) == ["R1", "R2"]
+    assert env.set_roi("rect", (0, 1, 0, 1)) == "R3"  # ids stay unique over shown and waiting ROIs
 
 
-def test_grid_change_clears_all_rois(env):
+def test_a_roi_that_does_not_fit_the_grid_waits(env):
     view = env._view = _Rec()
     env.set_roi("rect", (0, 1, 0, 1))
     env._roi["mask"] = np.zeros((3, 3), dtype=bool)  # as if the plane no longer matches the image
     env._render_viewer_views()
-    assert env.rois() == [] and "grid changed" in view.status[-1]
+    assert env.rois() == [] and list(env._roi_waiting) == ["R1"] and view.lists[-1] == ([], None)
 
 
 def test_plot_opens_one_window_per_roi_with_title_and_color(env, monkeypatch):

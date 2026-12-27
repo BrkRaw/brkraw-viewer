@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from pathlib import Path
 from tkinter import filedialog, messagebox
 import tkinter as tk
@@ -113,19 +115,38 @@ class MainWindow(ttk.Frame):
         self._left = ttk.Frame(paned)
         self._left.columnconfigure(0, weight=1)
         self._left.columnconfigure(1, weight=0)
-        self._left.rowconfigure(1, weight=1)  # the list takes, and gives, the height
+        self._left.rowconfigure(2, weight=1)  # the list takes, and gives, the height
+        self._left_tab = "scans"
+        self._status_rows: list = []
         self._left_open = True
         self._left_width: Optional[int] = None  # remembered open width
         self._left_applied = False
         self._auto_width: int | None = None
         self._last_sash: int | None = None
         self._left_handle = ttk.Button(self._left, text="\u25c2", width=2, command=self.toggle_left_panel)
-        self._left_handle.grid(row=0, column=1, rowspan=2, sticky="ns", padx=(2, 0))
+        self._left_handle.grid(row=0, column=1, rowspan=3, sticky="ns", padx=(2, 0))
         self._left_tip = Tooltip(self._left_handle, "Show or hide the file panel")
 
         # Above the list (created first: the Tab order follows the screen).
         self.orientation = OrientationSection(self._left, callbacks=self._cb)
         self.orientation.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        # The tabs of the list: an empty notebook draws them, the panels below are swapped by hand.
+        self._tab_strip = ttk.Frame(self._left)
+        self._tab_strip.grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(4, 2))
+        self._tab_strip.columnconfigure(0, weight=1)
+        self.list_tabs = ttk.Notebook(self._tab_strip, height=0)
+        self._tab_pages = {name: ttk.Frame(self.list_tabs, height=0) for name in ("scans", "nifti")}
+        self.list_tabs.add(self._tab_pages["scans"], text="Scans")
+        self.list_tabs.add(self._tab_pages["nifti"], text="NIfTI")
+        self.list_tabs.grid(row=0, column=0, sticky="w")
+        self.list_tabs.bind("<<NotebookTabChanged>>", self._on_list_tab)
+        self.close_folder_button = ttk.Button(
+            self._tab_strip, text="\u00d7", width=2, command=getattr(self._cb, "on_nifti_close_folder", None) or "")
+        self.close_folder_button.grid(row=0, column=1, sticky="e")
+        self._close_folder_tip = Tooltip(self.close_folder_button, "Close the NIfTI folder")
+        self._tab_strip.rowconfigure(0, minsize=self.close_folder_button.winfo_reqheight())  # no jump of the list
+        self.close_folder_button.grid_remove()
 
         self.sidebar = Sidebar(
             self._left,
@@ -135,8 +156,11 @@ class MainWindow(ttk.Frame):
             on_prefs_change=getattr(self._cb, "on_scan_list_prefs_change", None),
             on_use_underlay=getattr(self._cb, "on_use_as_underlay", None),
             on_full_load=getattr(self._cb, "on_full_load_scan", None),
+            on_select_layer=self._select_layer_row,
         )
+        self._layer_rows: list = []  # the last rows of the Layers list, for a navigator made later
         self.nifti_nav: Optional[NiftiNavigator] = None
+        self._nifti_back: tuple = (None, "")
         self.tabs = TabsArea(paned, callbacks=self._cb)
 
         from brkraw_viewer.ui.tabs.registry import iter_tabs
@@ -144,8 +168,11 @@ class MainWindow(ttk.Frame):
         for title, builder in iter_tabs():
             self.tabs.register_tab(title, lambda parent, b=builder: b(parent, self._cb))
         self.tabs.build_tabs()
+        viewer_tab = self._viewer_tab()
+        if viewer_tab is not None:
+            viewer_tab.top.layers_box.rows_sink = self._set_card_layer_rows
 
-        self.sidebar.grid(row=1, column=0, sticky="nsew", in_=self._left)
+        self.sidebar.grid(row=2, column=0, sticky="nsew", in_=self._left)
         paned.add(self._left, weight=0)
         paned.add(self.tabs, weight=1)
         self._paned = paned
@@ -216,16 +243,20 @@ class MainWindow(ttk.Frame):
             pass
 
     def _left_panel(self) -> tk.Misc:
-        return self.nifti_nav if self.nifti_nav is not None else self.sidebar
+        if self._left_tab == "nifti" and self.nifti_nav is not None:
+            return self.nifti_nav
+        return self.sidebar
 
     def _apply_left_state(self) -> None:
         panel = self._left_panel()
         if self._left_open:
             self.orientation.grid()
+            self._tab_strip.grid()
             panel.grid()
             self._left_handle.configure(text="\u25c2")
         else:
             self.orientation.grid_remove()
+            self._tab_strip.grid_remove()
             panel.grid_remove()
             self._left_handle.configure(text="\u25b8")
 
@@ -301,6 +332,15 @@ class MainWindow(ttk.Frame):
             pass
 
     def _on_close(self) -> None:
+        confirm = getattr(self._cb, "on_confirm_close", None)
+        if callable(confirm):
+            try:
+                if confirm() is False:
+                    return  # Cancel at the unsaved-labels question
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "The unsaved-labels question failed; the window stays open", exc_info=True)
+                return
         try:
             save = getattr(self._cb, "on_save_session", None)
             if callable(save):
@@ -580,12 +620,33 @@ class MainWindow(ttk.Frame):
         self._subject_id_var.set(subject_id)
         self._study_date_var.set(study_date)
 
+    # -- the Crosshair card (the scan list and the NIfTI list hold one each)
+    def _crosshair_cards(self) -> list:
+        nav = self.nifti_nav
+        return [self.sidebar.crosshair_card] + ([] if nav is None else [nav.crosshair_card])
+
+    def _set_card_layer_rows(self, rows: list) -> None:
+        self._layer_rows = rows
+        for card in self._crosshair_cards():
+            card.set_layer_rows(rows)
+
+    def _select_layer_row(self, layer_id: str) -> None:
+        tab = self._viewer_tab()
+        if tab is not None:
+            tab.top.layers_box.select_row(layer_id)
+
+    def refresh_viewer_layers(self) -> None:
+        tab = self._viewer_tab()
+        if tab is not None:
+            tab.top.layers_box.refresh()
+
     def set_viewer_status_rows(self, rows: Sequence[Any]) -> None:
+        self._status_rows = list(rows)
         self.sidebar.set_status_rows(rows)
         if self.nifti_nav is not None:
             self.nifti_nav.set_status_rows(rows)
 
-    # -- NIfTI mode: the file navigator takes the scan tree's place (spec section I)
+    # -- the tabs Scans and NIfTI of the list: only the list changes, both panels' cards show the same image
     def prompt_open_nifti_folder(self) -> Optional[Path]:
         path_str = filedialog.askdirectory(title="Select a folder with NIfTI files")
         return Path(path_str) if path_str else None
@@ -597,8 +658,17 @@ class MainWindow(ttk.Frame):
         )
         return Path(path_str) if path_str else None
 
-    def show_nifti_navigator(self, tree: Any, select: Optional[str] = None) -> None:
-        """Replace the scan tree by the file navigator of ``tree`` (a ``niftiinfo.TreeNode``); keep the sash."""
+    def select_nifti_path(self, path: Optional[str]) -> None:
+        """Select ``path`` in the NIfTI list without opening it; None clears the selection."""
+        nav = self.nifti_nav
+        if nav is None:
+            return
+        if path:
+            nav.select_path(path, notify=False)
+        else:
+            nav.tree.selection_set(())
+
+    def _make_nifti_nav(self) -> NiftiNavigator:
         if self.nifti_nav is None:
             cb = self._cb
             self.nifti_nav = NiftiNavigator(
@@ -610,24 +680,75 @@ class MainWindow(ttk.Frame):
                 on_use_underlay=getattr(cb, "on_nifti_use_underlay", None),
                 get_prefs=getattr(cb, "nifti_list_prefs", None),
                 on_prefs_change=getattr(cb, "on_nifti_list_prefs_change", None),
+                on_select_layer=self._select_layer_row,
+                opens_on_click=getattr(cb, "nifti_click_opens", None),
+                shown_path=getattr(cb, "nifti_shown_path", None),
+                menu_reasons=getattr(cb, "nifti_menu_reasons", None),
+                on_back=getattr(cb, "on_nifti_back", None),
             )
-            self.sidebar.cancel_pending_open()
-            self.sidebar.grid_remove()
-            self.nifti_nav.grid(row=1, column=0, sticky="nsew", in_=self._left)
-        self.nifti_nav.set_tree(tree, select)
+            self.nifti_nav.set_back(*self._nifti_back)
+            self.nifti_nav.crosshair_card.set_place(self.sidebar.crosshair_card.place_text)
+            self.nifti_nav.crosshair_card.set_layer_rows(self._layer_rows)
+            self.nifti_nav.set_status_rows(self._status_rows)
+            self.nifti_nav.grid(row=2, column=0, sticky="nsew", in_=self._left)
+            self.nifti_nav.grid_remove()
+        return self.nifti_nav
+
+    def show_list_tab(self, name: str) -> None:
+        """Show the list ``"scans"`` or ``"nifti"``; nothing but the list changes."""
+        if name == "nifti":
+            shown, hidden = self._make_nifti_nav(), self.sidebar
+        else:
+            name, shown, hidden = "scans", self.sidebar, self.nifti_nav
+        self._left_tab = name
+        if hidden is not None:
+            hidden.grid_remove()
+        page = self._tab_pages[name]
+        if str(self.list_tabs.select()) != str(page):
+            self.list_tabs.select(page)
+        if self._left_open:
+            shown.grid()
+        self._update_close_button()
+
+    def show_scan_tab(self) -> None:
+        self.show_list_tab("scans")
+
+    def _on_list_tab(self, _event: object = None) -> None:
+        current = str(self.list_tabs.select())
+        name = "nifti" if current == str(self._tab_pages["nifti"]) else "scans"
+        if name != self._left_tab:
+            self.show_list_tab(name)
+
+    def _update_close_button(self) -> None:
+        nav = self.nifti_nav
+        if self._left_tab == "nifti" and nav is not None and nav.root_path:
+            self.close_folder_button.grid()
+        else:
+            self.close_folder_button.grid_remove()
+
+    def show_nifti_navigator(self, tree: Any, select: Optional[str] = None) -> None:
+        """List ``tree`` (a ``niftiinfo.TreeNode``) in the tab NIfTI and open the tab; keep the sash."""
+        self._make_nifti_nav().set_tree(tree, select)
+        self.show_list_tab("nifti")
         self.unfold_left_panel()
 
     def hide_nifti_navigator(self) -> None:
-        if self.nifti_nav is None:
+        """Forget the NIfTI folder and its list; back to the tab Scans."""
+        nav = self.nifti_nav
+        if nav is None:
             return
-        self.nifti_nav.grid_forget()
-        self.nifti_nav.destroy()
         self.nifti_nav = None
-        self.sidebar.grid(row=1, column=0, sticky="nsew", in_=self._left)
+        nav.grid_forget()
+        nav.destroy()
+        self.show_list_tab("scans")
         self._apply_left_state()
 
     def nifti_navigator_active(self) -> bool:
-        return self.nifti_nav is not None
+        """True while the tab NIfTI is open."""
+        return self._left_tab == "nifti"
+
+    def clear_scan_selection(self) -> None:
+        self.sidebar.clear_selection()
 
     def set_nifti_selected(self, path: str) -> None:
         if self.nifti_nav is not None:
@@ -641,7 +762,7 @@ class MainWindow(ttk.Frame):
 
     def set_scan_list(self, scan_ids: Sequence[Any]) -> None:
         self.sidebar.set_scan_list(list(scan_ids))
-        if len(list(scan_ids)) and self.nifti_nav is None:
+        if len(list(scan_ids)) and not self.nifti_navigator_active():
             self.unfold_left_panel()
 
     def set_reco_list(self, reco_ids: Sequence[tuple[int, str]] | Sequence[int]) -> None:
@@ -715,6 +836,15 @@ class MainWindow(ttk.Frame):
         if target is not None and hasattr(target, "set_crosshair_style"):
             target.set_crosshair_style(style)
 
+    def set_viewer_position(self, state: dict) -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_position"):
+            target.set_position(state)
+        if "place" in state:
+            for card in self._crosshair_cards():
+                card.set_place(state["place"])
+
     def set_viewer_views(
         self,
         views: dict,
@@ -755,6 +885,12 @@ class MainWindow(ttk.Frame):
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "stop_playback"):
             target.stop_playback()
+
+    def set_viewer_registration(self, state: dict | None) -> None:
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "set_registration"):
+            target.set_registration(state)
 
     def set_viewer_3d(self, provider, key=None) -> None:
         """The 3D pane's scene (a callable returning a ``render3d.Scene`` or None) and its change key."""
@@ -812,6 +948,19 @@ class MainWindow(ttk.Frame):
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "top"):
             target.top.tool_box.set_roi_list(entries or [], active)
+
+    def set_viewer_roi_waiting(self, text: str) -> None:
+        """The ROI tool box's line about ROIs that wait on other images ("" for none)."""
+        tab = self.tabs.get_tab("Viewer")
+        target = getattr(tab, "_tab_instance", None)
+        if target is not None and hasattr(target, "top"):
+            target.top.tool_box.set_roi_waiting(text)
+
+    def set_nifti_back(self, label: str | None, tooltip: str = "") -> None:
+        """The button of the tab NIfTI that returns to the waiting scan; None hides it."""
+        self._nifti_back = (label, tooltip)
+        if self.nifti_nav is not None:
+            self.nifti_nav.set_back(label, tooltip)
 
     def set_viewer_subject_enabled(self, enabled: bool) -> None:
         self.orientation.set_subject_enabled(enabled)

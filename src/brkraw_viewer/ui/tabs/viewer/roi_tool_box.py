@@ -123,11 +123,17 @@ class RoiToolBox(ttk.Frame):
         self.tree.column("n", width=n_w, minwidth=n_w, stretch=False, anchor="e")
         self.tree.column("mean", width=mean_w, minwidth=mean_need, stretch=True, anchor="e")
         self.tree.grid(row=0, column=0, sticky="ew")
-        self.empty_label = ttk.Label(rows, text="No ROIs yet", anchor="center", style=empty_hint_style(self.tree))
+        self.empty_label = ttk.Label(rows, text="No ROIs yet", anchor="center", justify="center",
+                                     wraplength=ROI_TREE_BUDGET - 16, style=empty_hint_style(self.tree))
         self.empty_label.grid(row=0, column=0, sticky="nsew", pady=(24, 0))  # inside the empty body, under the headings
         scroll = ttk.Scrollbar(rows, orient=tk.VERTICAL, command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scroll.set)
+        # ROIs of other images, below a list with rows (an empty list says it in place of its hint)
+        self._waiting = ""
+        self.waiting_label = ttk.Label(rows, text="", font="TkSmallCaptionFont", wraplength=ROI_TREE_BUDGET)
+        self.waiting_label.grid(row=1, column=0, sticky="w")
+        self.waiting_label.grid_remove()
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Button-1>", self._on_tree_click, add="+")
         self.tree.bind("<Double-Button-1>", self._on_tree_double_click, add="+")
@@ -274,8 +280,24 @@ class RoiToolBox(ttk.Frame):
         else:
             self.empty_label.grid()
             self.empty_label.lift()
+        self._show_waiting()
         self.delete_button.configure(state="normal" if self._active_roi is not None else "disabled")
         self._sync_three()
+
+    def set_roi_waiting(self, text: str) -> None:
+        """The line about ROIs that wait on other images; "" for none."""
+        self._waiting = str(text)
+        self._show_waiting()
+
+    def _show_waiting(self) -> None:
+        self.empty_label.configure(text=self._waiting or "No ROIs yet")
+        below = bool(self._waiting and self._roi_entries)
+        self.waiting_label.configure(text=self._waiting)
+        self.tree.configure(height=3 if below else 4)  # the line takes a row's room: the box does not grow
+        if below:
+            self.waiting_label.grid()
+        else:
+            self.waiting_label.grid_remove()
 
     def _swatch(self, color: str) -> tk.PhotoImage:
         img = self._swatches.get(color)
