@@ -7,12 +7,14 @@ same 4D phantom window as tests/test_paint_tool_gui.py (Xvfb, BRKRAW_VIEWER_SMOK
 from __future__ import annotations
 
 import pathlib
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from PIL import Image
 
 from brkraw_viewer.core import movie as mv
+from brkraw_viewer.ui.tabs.viewer import playback
 from brkraw_viewer.ui.tabs.viewer.playback import FramePlayer, clamp_fps, interval_ms
 from test_paint_tool_gui import N, SHAPE, gui  # noqa: F401  (fixture: window on a 4D phantom)
 
@@ -76,13 +78,19 @@ def test_pause_stops_stepping():
     assert state["frame"] == 1
 
 
-def test_fps_sets_the_interval_and_applies_while_playing():
+def test_fps_sets_the_interval_and_applies_while_playing(monkeypatch):
+    now = []
+    # the clock of the playback module only: a step takes exactly what the test says
+    monkeypatch.setattr(playback, "time", SimpleNamespace(monotonic=lambda: now.pop(0)))
     sched, state, player = make_player(fps=10)
     player.play()
     assert sched.delays[-1] == 100
     state["fps"] = 20
-    sched.run_next()  # the next tick uses the new speed
-    assert sched.delays[-1] == 50
+    # the next tick uses the new speed, less the time the step took
+    for spent_ms, delay in ((0, 50), (12, 38), (70, playback.MIN_GAP_MS)):
+        now[:] = [0.0, spent_ms / 1000.0]  # read before and after the step
+        sched.run_next()
+        assert sched.delays[-1] == delay
     assert interval_ms(1) == 1000 and interval_ms(60) == 17
     assert clamp_fps(0) == 1 and clamp_fps(500) == 60 and clamp_fps("x") == 10
 

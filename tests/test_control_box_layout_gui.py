@@ -9,8 +9,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from brkraw_viewer.app.workers import convert_worker
+from brkraw_viewer.core.window import WINDOW_PRESETS
 from brkraw_viewer.ui.tabs.viewer.layout import MIN_PANEL_WIDTH
-from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phantom)
+from test_paint_tool_gui import _Scan, gui  # noqa: F401  (fixture: window on a 4D phantom)
 
 
 def _panel(gui):
@@ -348,3 +350,110 @@ def test_deleting_the_layer_being_typed_for_does_not_fail(gui):
     box.opacity_entry.event_generate("<FocusOut>")
     gui.root.update()
     assert ctrl._layers.get(b).alpha == pytest.approx(b_before)
+
+
+# ----- the fields of the Layer box follow the chosen row (0.6.1rc2) -----
+
+def _change_to_other_scan(gui, monkeypatch):
+    """A second scan (the phantom, three times as bright) is chosen, as in the list of scans."""
+    first, second = _Scan(), _Scan()
+    read = second.get_dataobj
+    second.get_dataobj = lambda *a, **k: read(*a, **k) * 3.0
+    scans = {1: first, 2: second}
+    monkeypatch.setattr(convert_worker, "_ensure_hook_state", lambda loader, sid, enable_hook: scans[sid])
+    monkeypatch.setattr(gui.ctrl.dataset, "get_scan", lambda sid: scans[sid])
+    monkeypatch.setattr(gui.ctrl.dataset, "reco_entries", lambda sid: [(1, "")])
+    gui.ctrl.action_select_scan(2)
+    _settle(gui)
+    assert gui.ctrl.state.dataset.selected_scan_id == 2
+
+
+def _layer_fields(box):
+    """State and text of every field of the Layer box and its Colormap card."""
+    card = box.colormap_card
+    widgets = {
+        "cmap": box.cmap_combo, "volume": box.scope_volume, "scan": box.scope_scan, "min": box.min_entry,
+        "max": box.max_entry, "preset": box.preset_combo, "auto": box.auto_button, "opacity": box.opacity_entry,
+        "neg": card.neg_combo, "neg_low": card.neg_entries[0], "neg_high": card.neg_entries[1],
+        "to_neg": card.copy_to_neg, "to_pos": card.copy_to_pos,
+    }
+    states = {name: str(widget.cget("state")) for name, widget in widgets.items()}
+    states["slider"] = box.opacity_scale.instate(["disabled"])
+    texts = (box.cmap_var.get(), box.min_var.get(), box.max_var.get(), box.preset_var.get(),
+             box.opacity_text_var.get())
+    return states, texts
+
+
+def _switch_keeps(panel, gui):
+    """The general enable leaves what the box gave for the chosen row; returns it."""
+    before = _layer_fields(gui.layers)
+    panel.set_controls_enabled(True)
+    _settle(gui)
+    assert _layer_fields(gui.layers) == before
+    return before
+
+
+def _assert_all_off(box):
+    states, texts = _layer_fields(box)
+    assert states.pop("slider") is True
+    assert states == {name: "disabled" for name in states}
+    assert texts == ("gray", "", "", next(iter(WINDOW_PRESETS)), "")
+
+
+def test_switch_with_no_row_chosen_leaves_the_fields_off(gui, monkeypatch):
+    panel = _panel(gui)
+    box = gui.layers
+    _select(gui, _add_image(gui, "img"))
+    box.preset_var.set(list(WINDOW_PRESETS)[-1])  # no text of an earlier row may stay
+    box._choose(None)
+    _change_to_other_scan(gui, monkeypatch)
+    assert box.selected_layer is None
+    _assert_all_off(box)
+    panel.set_controls_enabled(True)
+    _settle(gui)
+    _assert_all_off(box)
+
+
+def test_switch_with_the_base_row_chosen(gui, monkeypatch):
+    panel = _panel(gui)
+    box = gui.layers
+    _change_to_other_scan(gui, monkeypatch)
+    box.select_base()
+    _settle(gui)
+    states, texts = _switch_keeps(panel, gui)
+    assert states["min"] == states["max"] == states["auto"] == "normal"
+    assert states["cmap"] == states["preset"] == "readonly"
+    assert states["opacity"] == "normal" and states["slider"] is False and texts[-1] == "100 %"
+    assert texts[1] and texts[2]
+
+
+def test_switch_with_an_image_layer_chosen_keeps_typing(gui, monkeypatch):
+    panel = _panel(gui)
+    box = gui.layers
+    _change_to_other_scan(gui, monkeypatch)
+    _select(gui, _add_image(gui, "img"))
+    states, texts = _switch_keeps(panel, gui)
+    assert states["min"] == states["max"] == states["opacity"] == "normal"
+    assert states["slider"] is False and texts[-1] == "100 %"
+    assert states["neg"] == states["neg_low"] == states["to_neg"] == "disabled"  # Negative is off
+    monkeypatch.setattr(box, "focus_get", lambda: box.min_entry)
+    box.min_var.set("7")
+    panel.set_controls_enabled(True)
+    assert box.min_var.get() == "7"
+
+
+def test_switch_with_a_label_layer_chosen(gui, monkeypatch):
+    panel = _panel(gui)
+    box = gui.layers
+    _change_to_other_scan(gui, monkeypatch)
+    grid = gui.ctrl._display_grid()
+    lid = gui.ctrl._add_array_layer(np.zeros(grid.shape, np.uint8), grid.affine, name="lab", kind="label")
+    gui.root.update()
+    _select(gui, lid)
+    panel.set_controls_enabled(False)
+    panel.set_controls_enabled(True)
+    _settle(gui)
+    assert not box.range_frame.winfo_ismapped() and not box.cmap_combo.winfo_ismapped()
+    assert str(box.opacity_entry.cget("state")) == "normal" and not box.opacity_scale.instate(["disabled"])
+    assert box.opacity_text_var.get() == f"{round(gui.ctrl._layers.get(lid).alpha * 100)} %"
+    assert box.min_var.get() == box.max_var.get() == ""

@@ -75,7 +75,8 @@ controller into smaller components.
 
 `uv run --locked --extra dev pytest` runs the synthetic tests (no Tk window and
 no real dataset); it deselects the real-data tests (marker `realdata`; see the
-[rule](../STYLE.md#tests)). The GUI smoke test runs only with `BRKRAW_VIEWER_SMOKE=1` and a
+[rule](../STYLE.md#tests)). It also leaves out the limits on time (marker `speed`):
+`uv run --locked --extra dev pytest -m speed` runs them; run them alone and on a quiet computer. The GUI smoke test runs only with `BRKRAW_VIEWER_SMOKE=1` and a
 display, and the installed-ecosystem test only with `BRKRAW_ECOSYSTEM_CONTRACT=1`.
 
 ### Running the GUI tests

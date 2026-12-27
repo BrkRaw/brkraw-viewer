@@ -43,6 +43,40 @@ def keep_list_height(panel: tk.Misc) -> None:
     panel.rowconfigure(0, minsize=6 * int(line))
 
 
+LIST_ROWS = 5  # rows of the list that stay visible above the cards
+CARD_GAP = 6  # px above each card
+
+
+def fit_crosshair_card(panel: Any, box: tk.Misc, tree: ttk.Treeview) -> None:
+    """The panel's Crosshair card takes only the height that leaves the list ``LIST_ROWS`` rows and the
+    Image card below it whole. ``box`` holds ``tree`` and what stands above and below it."""
+    card, status = panel.crosshair_card, panel.status_panel
+    font = tkfont.Font(root=panel, name="TkDefaultFont", exists=True)
+
+    def room() -> Optional[int]:
+        height = int(panel.winfo_height())
+        if height <= 1:  # not laid out yet
+            return None
+        row = int(float(str(ttk.Style(panel).lookup("Treeview", "rowheight") or 20)))
+        listed = (box.winfo_reqheight() - tree.winfo_reqheight()  # scroll bar, button
+                  + tree.winfo_reqheight() - (int(tree.cget("height")) - LIST_ROWS) * row)
+        # a large font does not make the rows of the list higher: the 6 lines never ask for more than the rows
+        lowest = min(6 * int(font.metrics("linespace")), listed)
+        if int(panel.rowconfigure(0)["minsize"]) != lowest:
+            panel.rowconfigure(0, minsize=lowest)
+        below = int(status.canvas.cget("height")) + 2  # its frame
+        gaps = 2 * CARD_GAP
+        return height - listed - below - gaps
+
+    card.room = room
+    for widget in (panel, box, status.canvas):
+        widget.bind("<Configure>", lambda _e: card.refit(), add="+")
+    for widget in box.winfo_children():
+        if widget is not tree:  # a scroll bar or button that comes or goes takes room from the list
+            for event in ("<Map>", "<Unmap>"):
+                widget.bind(event, lambda _e: card.refit(), add="+")
+
+
 class Sidebar(ttk.Frame):
     """Scan tree (recos as child rows) with optional columns, and the Status panel below it."""
 
@@ -149,10 +183,11 @@ class Sidebar(ttk.Frame):
         self._tip = CellTip(self.tree, self.tooltip_at)
 
         self.crosshair_card = CrosshairCard(self, on_select=on_select_layer)
-        self.crosshair_card.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.crosshair_card.grid(row=1, column=0, sticky="ew", pady=(CARD_GAP, 0))
         self.status_panel = StatusPanel(self)
-        self.status_panel.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        self.status_panel.grid(row=2, column=0, sticky="ew", pady=(CARD_GAP, 0))
         keep_list_height(self)
+        fit_crosshair_card(self, box, self.tree)
 
     # -- helpers
     @staticmethod
@@ -615,3 +650,4 @@ class Sidebar(ttk.Frame):
 
     def set_status_rows(self, rows: Sequence[Any]) -> None:
         self.status_panel.set_rows(rows)
+        self.crosshair_card.refit()

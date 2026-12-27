@@ -16,7 +16,7 @@ from ..components.tooltip import CellTip, Tooltip
 
 from .crosshair_card import CrosshairCard
 from .deferred_open import DeferredOpen
-from .sidebar import Sidebar, keep_list_height
+from .sidebar import CARD_GAP, Sidebar, fit_crosshair_card, keep_list_height
 from .status_panel import StatusPanel
 
 COLUMNS: dict[str, tuple[str, int, str]] = {
@@ -128,10 +128,11 @@ class NiftiNavigator(ttk.Frame):
                 label=COLUMNS[key][0], variable=var, command=lambda k=key: self.set_column_shown(k, self._col_vars[k].get()))
 
         self.crosshair_card = CrosshairCard(self, on_select=on_select_layer)
-        self.crosshair_card.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.crosshair_card.grid(row=1, column=0, sticky="ew", pady=(CARD_GAP, 0))
         self.status_panel = StatusPanel(self)
-        self.status_panel.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        self.status_panel.grid(row=2, column=0, sticky="ew", pady=(CARD_GAP, 0))
         keep_list_height(self)
+        fit_crosshair_card(self, box, self.tree)
 
     def set_back(self, label: Optional[str], tooltip: str = "") -> None:
         """Show the button back to the waiting scan with ``label``; None removes it and its room."""
@@ -211,6 +212,7 @@ class NiftiNavigator(ttk.Frame):
 
     def set_status_rows(self, rows: Sequence[Any]) -> None:
         self.status_panel.set_rows(rows)
+        self.crosshair_card.refit()
 
     def column_widths(self) -> dict[str, int]:
         out = {"name": int(self.tree.column("#0", "width"))}

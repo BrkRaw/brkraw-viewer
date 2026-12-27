@@ -5,13 +5,20 @@ layer is a label block smaller than the scan, so that its frame and handles lie 
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 from tkinter import messagebox
 
 import numpy as np
 import pytest
 from PIL import ImageTk
 
+from brkraw_viewer.app.controller.underlay import UNDERLAY_ROW_ID
+from brkraw_viewer.ui.tabs.viewer.layers_box import LayersBox
+from brkraw_viewer.ui.tabs.viewer.layout import MIN_PANEL_WIDTH
+from test_layers_box_gui import _add_image, _add_label, _select
 from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phantom)
+from test_underlay_row_gui import _install_underlay
+from test_window_fits_gui import sized_gui  # noqa: F401  (fixture: the window at font sizes 9, 10 and 13)
 
 
 def _add(gui, *, editable=False):
@@ -129,7 +136,8 @@ def test_handles_move_stretch_and_turn(gui):  # noqa: F811
     gui.root.update()
     _view, frame, places = _places(gui)
     cx, cy = frame.center
-    _drag(gui, places["turn"], (cx + (cy - places["turn"][1]), cy))
+    radius = float(np.linalg.norm(frame.b)) + 18.0  # outside the frame: a press there turns
+    _drag(gui, (cx, cy - radius), (cx + radius, cy))
     assert _numbers(gui)["turn"][2] == pytest.approx(-90, abs=4)
     assert gui.views["xy"]._canvas.find_withtag("reghandles")
 
@@ -262,3 +270,143 @@ def test_the_picture_of_a_drag_is_the_picture_after_it(gui, kind, borders):  # n
         assert draft[plane].shape == full[plane].shape
         differs = (np.abs(draft[plane] - full[plane]).max(axis=2) > 2).mean()
         assert differs < 0.01, f"{plane}: {differs:.1%} of the pixels differ"
+
+
+# ----- the Register... button of the Layers box -----
+
+READY_TIP = "Move, turn and stretch this layer by hand to fit it to the scan"
+NO_ROW_TIP = "Select an added image or label layer first"
+BUSY_TIP = "registration is on: Apply or Cancel first"
+ADD_TIP = "; add an image or label layer with + and select it"
+
+
+def _register_state(gui):
+    return str(gui.layers.register_button.cget("state")), gui.layers.register_tip.text
+
+
+def _settle(gui):
+    for _ in range(3):
+        gui.root.update()
+
+
+def test_register_button_starts_the_mode_for_the_selected_layer(gui):  # noqa: F811
+    lid = _add(gui)
+    _select(gui, lid)
+    button = gui.layers.register_button
+    assert button.cget("text") == "Register..." and not str(button.cget("image"))
+    button.invoke()
+    _settle(gui)
+    assert gui.ctrl.registration_layer() == lid and _panel(gui).winfo_ismapped()
+
+
+def test_register_button_state_and_tip_follow_the_row(gui):  # noqa: F811
+    ctrl, box = gui.ctrl, gui.layers
+    base = ctrl._layers.ids()[0]
+    assert box.selected_layer is None and _register_state(gui) == ("disabled", NO_ROW_TIP)
+    label, image = _add(gui), _add_image(gui)
+    _install_underlay(gui)
+    box.refresh()
+    for layer_id in (label, image):
+        _select(gui, layer_id)
+        assert _register_state(gui) == ("normal", READY_TIP)
+        assert str(box.build_layer_menu(layer_id).entrycget(0, "state")) == "normal"
+    for layer_id, why in ((base, "the scan stays where it is"), (UNDERLAY_ROW_ID, "the underlay stays where it is")):
+        _select(gui, layer_id)
+        assert _register_state(gui) == ("disabled", why + ADD_TIP)
+        assert str(box.build_layer_menu(layer_id).entrycget(0, "state")) == "disabled"
+
+
+@pytest.mark.parametrize("leave", ("apply_registration", "cancel_registration"))
+def test_register_button_is_off_while_a_registration_is_on(gui, leave):  # noqa: F811
+    lid = _add(gui)
+    _select(gui, lid)
+    _enter(gui, lid)
+    assert _register_state(gui) == ("disabled", BUSY_TIP)
+    assert str(gui.layers.build_layer_menu(lid).entrycget(0, "state")) == "disabled"
+    _select(gui, gui.ctrl._layers.ids()[0])
+    assert _register_state(gui) == ("disabled", BUSY_TIP)
+    _select(gui, lid)
+    getattr(gui.ctrl, leave)()
+    _settle(gui)
+    assert _register_state(gui) == ("normal", READY_TIP)
+
+
+def test_a_registration_on_is_the_reason_for_every_row(gui):  # noqa: F811
+    base = gui.ctrl._layers.ids()[0]
+    lid = _add(gui)
+    _install_underlay(gui)
+    gui.layers.refresh()
+    _select(gui, lid)
+    _enter(gui, lid)
+    label = f"Register to the scan... ({BUSY_TIP})"
+    for layer_id in (base, UNDERLAY_ROW_ID, lid):  # the first two are refused on their own as well
+        _select(gui, layer_id)
+        assert gui.layers.selected_layer == layer_id
+        assert _register_state(gui) == ("disabled", BUSY_TIP)
+        menu = gui.layers.build_layer_menu(layer_id)
+        assert (menu.entrycget(0, "label"), str(menu.entrycget(0, "state"))) == (label, "disabled")
+
+
+def test_register_button_follows_a_removed_layer_and_another_scan(gui):  # noqa: F811
+    lid = _add(gui)
+    _select(gui, lid)
+    gui.ctrl._remove_layer(lid)
+    _settle(gui)
+    assert _register_state(gui) == ("disabled", NO_ROW_TIP)
+    lid = _add(gui)
+    _select(gui, lid)
+    _enter(gui, lid)
+    gui.ctrl.state.dataset.selected_scan_id = 2  # another scan ends the mode at the next drawing
+    gui.ctrl._render_viewer_views()
+    _settle(gui)
+    assert gui.ctrl.registration_layer() is None
+    assert _register_state(gui) == ("normal", READY_TIP)
+
+
+def test_register_button_is_off_without_the_registration_functions(gui):  # noqa: F811
+    box = LayersBox(gui.root, callbacks=SimpleNamespace(
+        viewer_layer_rows=gui.ctrl.viewer_layer_rows, viewer_selected_layer=lambda: None))
+    box.refresh()
+    box.select_row(gui.ctrl._layers.ids()[0])
+    assert str(box.register_button.cget("state")) == "disabled" and box.register_tip.text == "not available"
+    box.destroy()
+
+
+def test_button_row_is_whole_in_the_narrowest_panel(sized_gui):  # noqa: F811
+    gui = sized_gui
+    _select(gui, _add_label(gui))
+    panel = gui.win.tabs.get_tab("Viewer")._tab_instance.top
+    panel.set_panel_width(MIN_PANEL_WIDTH, save=False)
+    _settle(gui)
+    assert panel.winfo_width() == MIN_PANEL_WIDTH
+    box = gui.layers
+    row = (box.register_button, box.new_button, box.up_button, box.down_button, box.delete_button)
+    parent = box.register_button.master
+    right = 0
+    for button in row:
+        assert button.winfo_ismapped()
+        assert button.winfo_width() >= button.winfo_reqwidth(), button.cget("text")
+        assert button.winfo_x() >= right, button.cget("text")
+        right = button.winfo_x() + button.winfo_width()
+    assert right <= parent.winfo_width()
+    assert parent.winfo_rootx() + right <= panel.winfo_rootx() + panel.winfo_width()
+
+
+def test_icon_buttons_are_narrower_only_where_the_row_is_short(gui):  # noqa: F811
+    box = gui.layers
+    _settle(gui)
+    icons = (box.new_button, box.up_button, box.down_button, box.delete_button)
+
+    def widths():  # no update: the request follows at once, and no <Configure> puts the real width back
+        return [b.winfo_reqwidth() for b in icons]
+
+    box._fit_button_row(2000)
+    usual = widths()
+    box._fit_button_row(10)
+    assert all(str(b.cget("style")) == "LayerIcon.TButton" for b in icons)
+    gain = [wide - narrow for narrow, wide in zip(widths(), usual)]
+    assert min(gain) >= 0
+    if gui.root.tk.call("tk", "windowingsystem") == "x11":  # the other themes have little padding to give
+        assert min(gain) > 0
+    box._fit_button_row(2000)
+    assert all(str(b.cget("style")) == "TButton" for b in icons) and widths() == usual

@@ -55,6 +55,30 @@ EVENT_NAMES = (
 SPACES = ("raw", "scanner", "subject_ras")
 
 
+def _uid(params: Any, key: str) -> Optional[str]:
+    try:
+        val = params.get(key)
+    except Exception:
+        return None
+    if isinstance(val, (list, tuple)):
+        val = val[0] if val else None
+    if isinstance(val, bytes):
+        val = val.decode("utf-8", "replace")
+    if val is None:
+        return None
+    text = str(val).strip().strip("<>").strip()
+    return text or None
+
+
+def visu_uids(dataset: Any, scan_id: int, reco_id: int) -> Tuple[Optional[str], Optional[str]]:
+    """``(VisuUid, VisuStudyUid)`` of one reco of the dataset; None for one that is missing."""
+    try:
+        params = dataset.get_scan(int(scan_id)).avail[int(reco_id)].file_visu_pars
+    except Exception:
+        return None, None
+    return _uid(params, "VisuUid"), _uid(params, "VisuStudyUid")
+
+
 def _int(name: str, v: Any) -> int:
     if isinstance(v, bool) or not hasattr(v, "__index__"):
         raise ValueError(f"{name}: got {v!r}, expected an integer")
@@ -903,27 +927,7 @@ class ViewerAPI:
         if ds.path is None or sid is None or rid is None:
             return None
 
-        def _uid(params: Any, key: str) -> Optional[str]:
-            try:
-                val = params.get(key)
-            except Exception:
-                return None
-            if isinstance(val, (list, tuple)):
-                val = val[0] if val else None
-            if isinstance(val, bytes):
-                val = val.decode("utf-8", "replace")
-            if val is None:
-                return None
-            text = str(val).strip().strip("<>").strip()
-            return text or None
-
-        visu = study = None
-        try:
-            params = ctl.dataset.get_scan(int(sid)).avail[int(rid)].file_visu_pars
-            visu = _uid(params, "VisuUid")
-            study = _uid(params, "VisuStudyUid")
-        except Exception:
-            pass
+        visu, study = visu_uids(ctl.dataset, sid, rid)
         return {
             "dataset_path": str(ds.path),
             "scan_id": int(sid),

@@ -99,6 +99,14 @@ def test_apply_play_button_is_pressed_while_applied_and_follows_the_state(gui):
 def test_hook_block_gap_fixed_slot_and_ellipsis(gui):
     gui.root.update()
     bar = _bar(gui)
+    # a window wide enough for the whole bar (a narrower one takes room from the hook name slot)
+    chrome = gui.root.winfo_width() - bar.winfo_width()
+    needed = bar._needed_width(bar._hook_slot_full, [entry[2] for entry in bar._entries])
+    gui.root.maxsize(needed + chrome + 1000, 4000)  # not held by the size of the test screen
+    gui.root.geometry(f"{max(gui.root.winfo_width(), needed + chrome)}x{gui.root.winfo_height()}")
+    gui.root.update()
+    gui.root.update()
+    assert bar.winfo_width() >= needed
     date = [w for w in bar.pack_slaves() if isinstance(w, ttk.Entry)][-1]
     gap = bar.hook_frame.winfo_x() - (date.winfo_x() + date.winfo_width())
     assert gap >= 24

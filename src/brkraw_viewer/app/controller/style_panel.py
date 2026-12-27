@@ -247,6 +247,7 @@ class StylePanelMixin:
         self._render_viewer_views()
 
     def _forget_scan_histogram(self, row_id: str) -> None:
+        self._keep_voxels_changed(row_id)  # asked when the voxels of a row may be other ones
         for name in ("_scan_hist_cache", "_scan_hist_jobs"):
             self.__dict__.get(name, {}).pop(row_id, None)
 

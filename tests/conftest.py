@@ -41,11 +41,12 @@ def _no_unsaved_labels_dialog(monkeypatch):
 
 
 def pytest_configure(config):
-    """Register the ``gui`` marker, and give captured log lines a millisecond time.
+    """Register the ``gui`` and ``speed`` markers, and give captured log lines a millisecond time.
 
     Runs before pytest's logging plugin reads the options.
     """
     config.addinivalue_line("markers", "gui: uses the fixture gui_gate (set at collection, needs a display to run)")
+    config.addinivalue_line("markers", "speed: a limit on how fast something is; deselected by default, run with -m speed")
     if not config.getoption("log_format"):
         config.option.log_format = "%(asctime)s.%(msecs)03d %(levelname).1s %(name)s: %(message)s"
     if not config.getoption("log_date_format"):
@@ -54,20 +55,21 @@ def pytest_configure(config):
 
 @pytest.hookimpl(tryfirst=True)  # before pytest's own -m selection reads the markers
 def pytest_collection_modifyitems(config, items):
-    """Mark the window tests ``gui`` and keep ``realdata`` tests out unless ``-m`` names them.
+    """Mark the window tests ``gui``; keep ``realdata`` and ``speed`` tests out unless ``-m`` names them.
 
     A test is a window test when it uses ``gui_gate``, directly or through another fixture.
     A ``-m`` on the command line replaces the ``-m 'not realdata'`` of pyproject.toml, so the
     ``realdata`` tests are deselected here whenever the ``-m`` expression does not name them.
+    ``speed`` tests follow the same rule: a busy computer must not fail the plain run.
     """
     for item in items:
         if "gui_gate" in getattr(item, "fixturenames", ()):
             item.add_marker(pytest.mark.gui)
-    if re.search(r"\brealdata\b", config.getoption("markexpr") or ""):
-        return
-    dropped = [item for item in items if item.get_closest_marker("realdata")]
+    expression = config.getoption("markexpr") or ""
+    left_out = [name for name in ("realdata", "speed") if not re.search(rf"\b{name}\b", expression)]
+    dropped = [item for item in items if any(item.get_closest_marker(name) for name in left_out)]
     if dropped:
-        items[:] = [item for item in items if not item.get_closest_marker("realdata")]
+        items[:] = [item for item in items if item not in dropped]
         config.hook.pytest_deselected(items=dropped)
 
 

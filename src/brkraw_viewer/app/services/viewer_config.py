@@ -50,6 +50,10 @@ def default_viewer_config() -> Dict[str, Any]:
             # flattened in the order `brkraw convert -F` writes them. The Viewer panel has a toggle too.
             "flatten_frame_groups": False,
         },
+        "work": {
+            # Keep ROIs, labels and layers of each study and put them back when it is opened again.
+            "keep": True,
+        },
         "registry": {
             "path": "viewer/registry.jsonl",
             "columns": _default_registry_columns(),
@@ -58,6 +62,31 @@ def default_viewer_config() -> Dict[str, Any]:
             "popup": True,
         },
     }
+
+
+def yes_or_no(value: Any) -> Optional[bool]:
+    """A yes-or-no setting as config.yaml may hold it; None when ``value`` is neither."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return {"yes": True, "true": True, "on": True,
+                "no": False, "false": False, "off": False}.get(value.strip().lower())
+    return None
+
+
+def keep_work_setting(root: Optional[Path] = None) -> bool:
+    """``viewer.work.keep``, read now; yes when it cannot be told (with one line in the log)."""
+    try:
+        work = load_viewer_config(root).get("work")
+        value = work.get("keep") if isinstance(work, dict) else work
+        answer = yes_or_no(value)
+    except Exception as exc:
+        logger.warning("Could not read viewer.work.keep, taken as yes: %s", exc)
+        return True
+    if answer is None:
+        logger.warning("viewer.work.keep: got %r, expected yes or no; taken as yes", value)
+        return True
+    return answer
 
 
 def resolve_cache_dir() -> Path:

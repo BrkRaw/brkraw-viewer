@@ -1,7 +1,8 @@
 """Zero point of the position display (for example the AC): "From zero" counts from it.
 
 ``MosaicCenterMixin`` is a base of ``ViewerController``. The point is kept in world coordinates (mm) with the
-dataset and the space it belongs to, for as long as the controller lives (never saved). Within one Bruker
+dataset and the space it belongs to. The point of a study is also kept with the study's work
+(``keeping.py``). Within one Bruker
 dataset it is also kept in scanner space, so that another scan, reco, space, subject type, pose or flip shows
 it at the same place (the same voxel after a flip), whatever the shown grid's affine says. A NIfTI takes a
 ``subject_ras`` point as it is (its world). Where no such link exists the point is cleared, and the status bar
@@ -29,6 +30,7 @@ class MosaicCenterMixin:
     _center_note: Optional[str] = None  # why the point was cleared, for a status line written after the render
     _center_tag_of: Any = None  # the raw affine object ``_center_tag_value`` was read for
     _center_tag_value: Optional[tuple] = None  # (dataset, scan, space) of that affine
+    _center_unlinked: Optional[tuple] = None  # the view a kept scanner point found no link for
 
     def _center_tag(self) -> tuple:
         """``(dataset, scan, space)`` of the loaded affine, read when it arrives (a space or scan already
@@ -119,14 +121,20 @@ class MosaicCenterMixin:
         """Bring the point to what is loaded now: keep it, convert it or clear it."""
         if self._viewer_volume is None or self._derived_name is not None:
             return  # a derived image lies in the world of its scan
-        dataset, scan, space = self._center_tag()
-        point = self._center
-        if point is None:
+        dataset, scan, space = self._center_tag()  # first: read when the affine arrives
+        lookup = getattr(self, "_keep_zero_record", None)
+        record = None if lookup is None else lookup()
+        if self._center is None and record is None:
             return
         grid = self._center_grid()
         if grid is None:
             return
         flips = self._center_flips()
+        if record is not None and dataset == ("study", str(self.state.dataset.path)):
+            self._center_put_back(record, dataset, scan, space, flips, grid)
+        point = self._center
+        if point is None:
+            return
         view = (scan, space, flips, np.asarray(grid[0], dtype=float).tobytes())
         if dataset == point["dataset"] and view == point["view"]:
             return
@@ -150,7 +158,31 @@ class MosaicCenterMixin:
                 self._center_clear_with("it cannot be carried to this scan, space or flip.")
                 return
         self._center = {"dataset": dataset, "scan": scan, "space": space, "flips": flips, "view": view,
-                        "world": world, "scanner": scanner, "physical": physical}
+                        "world": world, "scanner": scanner, "physical": physical,
+                        "stand_in": point.get("stand_in", False)}
+
+    def _center_put_back(self, record: dict, dataset: tuple, scan: tuple, space: tuple, flips: tuple,
+                         grid: tuple) -> None:
+        """The kept point of the study takes the place of no point, of one of another dataset or of one that only
+        stands in for it, where it can be shown; the sync that follows carries it to what is loaded."""
+        point = self._center
+        if point is not None and point["dataset"] == dataset and not point.get("stand_in"):
+            return
+        if "scanner" in record:
+            view = (dataset, scan, space, flips, np.asarray(grid[0], dtype=float).tobytes(),
+                    bool(self._viewer_hook_enabled))
+            if view == self._center_unlinked:
+                return  # asked before: this view cannot show it
+            if self._center_link(scan, space, flips, grid) is None:
+                self._center_unlinked = view
+                return
+            here = record["scanner"]  # "view" None: the sync carries it from the scanner to what is loaded
+            self._center = {"dataset": dataset, "scan": scan, "space": space, "flips": flips, "view": None,
+                            "world": here, "scanner": here, "physical": here}
+        elif (scan, space, flips) == (record["scan"], record["space"], record["flips"]):
+            here = record["world"]
+            self._center = {"dataset": dataset, "scan": scan, "space": space, "flips": flips, "view": None,
+                            "world": here, "scanner": None, "physical": here}
 
     def mosaic_center(self) -> Optional[Tuple[float, float, float]]:
         """The center point in world mm of the shown space, or None."""
@@ -171,13 +203,13 @@ class MosaicCenterMixin:
         if cursor is None:
             return
         grid, voxel = cursor
-        self._center_set((grid.affine @ np.append(np.asarray(voxel, dtype=float), 1.0))[:3])
+        self._center_set((grid.affine @ np.append(np.asarray(voxel, dtype=float), 1.0))[:3], auto=True)
         note = self._center_note
         keep = note is not None and note.startswith(CLEARED) and not note.endswith(ZERO_SET)
         self._center_note = f"{note} {ZERO_SET}" if keep else ZERO_SET
         self._say(self._center_note)
 
-    def _center_set(self, world: Sequence[float]) -> None:
+    def _center_set(self, world: Sequence[float], *, auto: bool = False) -> None:
         if self._viewer_volume is None:
             raise ValueError("center: got no loaded image, expected a loaded scan")
         point = np.array(world, dtype=float)
@@ -198,12 +230,19 @@ class MosaicCenterMixin:
         view = (scan, space, flips, np.asarray(grid[0], dtype=float).tobytes())
         self._center = {"dataset": dataset, "scan": scan, "space": space, "flips": flips, "view": view,
                         "world": point, "scanner": scanner, "physical": physical}
+        keep = getattr(self, "_keep_zero_set", None)
+        if keep is not None:
+            keep(self._center, auto)
 
     def clear_mosaic_center(self) -> None:
         """Remove the zero point; "From zero" turns back to "Number" (it would set a new one at once)."""
-        if self._center is None and self._position_mode != "zero":
+        lookup = getattr(self, "_keep_zero_record", None)
+        if self._center is None and self._position_mode != "zero" and (lookup is None or lookup() is None):
             return
         self._center = None
+        cleared = getattr(self, "_keep_zero_cleared", None)
+        if cleared is not None:
+            cleared()
         if self._position_mode == "zero":
             self._position_mode = "number"
         self._render_viewer_views()

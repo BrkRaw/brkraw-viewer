@@ -51,6 +51,7 @@ class UnderlayMixin:
     _underlay: Optional[dict] = None  # loaded underlay: data (3D, RAS display), affine, raw_affine, space_key, window
     _ul_choice: Optional[tuple] = None  # (scan_id, reco_id) chosen, loaded or not; (-1, 0) for a NIfTI file
     _ul_file: Optional[str] = None  # path of a NIfTI file used as the underlay (else None)
+    _ul_note: Optional[dict] = None  # where the underlay came from (keeping.py)
     _sl_jobs: Optional[dict] = None  # job id -> (scan_id, reco_id, name) of image layers being loaded from scans
     _ul_job: Optional[str] = None
     _ul_job_key: Optional[tuple] = None
@@ -137,6 +138,8 @@ class UnderlayMixin:
             raise ValueError(f"reco_id: got {rid}, expected one of {recos}")
         if self._ul_choice == (sid, rid) and self._ul_file is None:
             return
+        self._keep_forget_underlay()
+        self._ul_note = None
         self._ul_file = None
         self._ul_choice = (sid, rid)
         self._underlay = None
@@ -159,6 +162,8 @@ class UnderlayMixin:
             raise ValueError(f"path: got {str(src)!r}, expected an existing file")
         if not self._force_nifti_space():  # world = the NIfTI's RAS space: the scan is read in subject_ras
             return
+        self._keep_forget_underlay()
+        self._ul_note = self._keep_file_note(src, "underlay")  # before the file is read
         self._ul_file = str(src)
         self._ul_choice = (-1, 0)
         self._underlay = None
@@ -173,11 +178,13 @@ class UnderlayMixin:
 
     def clear_underlay(self) -> None:
         """Back to no underlay (the scan is drawn alone)."""
+        self._keep_forget_underlay()
         self._reset_underlay(render=True)
 
     def _reset_underlay(self, *, render: bool = False) -> None:
         had = self._ul_choice is not None
         self._ul_visible = True
+        self._ul_note = None
         self._ul_file = None
         self._ul_choice = None
         self._underlay = None
@@ -362,9 +369,9 @@ class UnderlayMixin:
         if self._sl_jobs is None:
             self._sl_jobs = {}
         name = f"S{sid} R{rid} {self._scan_protocol(sid)}".rstrip()
-        self._sl_jobs[job_id] = (sid, rid, name)
+        self._sl_jobs[job_id] = (sid, rid, name, self._orientation())
         if self._view is not None:
-            self._view.set_status(f"Loading image layer S{sid} R{rid}...")
+            self._view.set_status(self._loading_image_layer_text(sid, rid))
         self._worker.submit(self._scan_load_request(job_id, sid, rid))
 
     def _on_scan_layer_result(self, result: Any) -> None:
@@ -375,14 +382,54 @@ class UnderlayMixin:
                 self._send_release([result.shm_name])
             return
         name = info[2]
+        try:
+            data, disp, partial, shape = self._scan_layer_volume(result, info[0], info[1])
+            stack = self._layer_turn_from or self._orientation()
+            if info[3] != stack:  # turned since it was asked for: into the orientation the layers are in
+                try:
+                    space = str(self.state.viewer.space)
+                    disp = self._scan_affine(space, stack) @ np.linalg.inv(self._scan_affine(space, info[3])) @ disp
+                except Exception:
+                    logger.debug("No transform for the orientation of the image layer", exc_info=True)
+            note = {"type": "scan", "scan": int(info[0]), "reco": int(info[1]), "shape": list(shape)}
+            if self._park is not None:  # asked for on the scan that waits now: it waits with it
+                lid = self._add_parked_layer(data, disp, name, partial)
+                self._park["state"]["dicts"].setdefault("_layer_source", {})[lid] = note
+                self._keep_mark()
+                self._say_image_layer_loaded(info)
+                return
+            lid = self._add_array_layer(data, disp, name=name, kind="image")
+            self._keep_note_source(lid, note)
+            if partial:
+                self.__dict__.setdefault("_layer_partial", set()).add(lid)
+                self._render_viewer_views()
+            self._say_image_layer_loaded(info)
+        except ValueError as exc:
+            if self._view is not None:
+                self._view.set_status(f"Image layer failed: {exc}")
+
+    @staticmethod
+    def _loading_image_layer_text(sid: int, rid: int) -> str:
+        return f"Loading image layer S{sid} R{rid}..."
+
+    def _say_image_layer_loaded(self, info: tuple) -> None:
+        """The status line of the layer's loading says that it is loaded; a later message stays."""
+        if self._view is None:
+            return
+        read = getattr(self._view, "status_text", None)
+        if callable(read) and read() != self._loading_image_layer_text(info[0], info[1]):
+            return
+        self._view.set_status(f"Image layer loaded: {info[2]}.")
+
+    def _scan_layer_volume(self, result: Any, sid: int, rid: int) -> tuple:
+        """``(data, affine, partial, shape of the scan)`` of the worker's answer for the image layer of a scan;
+        its shared memory is freed. ValueError when there is no 3D data."""
         if result.error or result.needs_confirm or result.shm_name is None:
             msg = result.error or ("over the memory limit" if result.needs_confirm else "empty result")
             if result.shm_name is not None:
                 release_shared_array(result.shm_name)
                 self._send_release([result.shm_name])
-            if self._view is not None:
-                self._view.set_status(f"Image layer failed: {msg}")
-            return
+            raise ValueError(msg)
         try:
             from ..workers.shm import map_shared_array
 
@@ -390,15 +437,11 @@ class UnderlayMixin:
         except Exception as exc:
             release_shared_array(result.shm_name)
             self._send_release([result.shm_name])
-            if self._view is not None:
-                self._view.set_status(f"Image layer failed: {exc}")
-            return
+            raise ValueError(str(exc)) from exc
         self._send_release([result.shm_name])
         vol = raw
         if vol.ndim < 3:
-            if self._view is not None:
-                self._view.set_status("Image layer failed: the scan has no 3D data")
-            return
+            raise ValueError("the scan has no 3D data")
         if vol.ndim > 3:
             vol = vol[(slice(None),) * 3 + (0,) * (vol.ndim - 3)]
         try:
@@ -407,18 +450,8 @@ class UnderlayMixin:
             disp = ras_display_affine(raw_aff, vol.shape[:3])
         except Exception:
             data, disp = vol, np.eye(4)
-        try:
-            partial = raw.size > vol.size or self._underlay_frames(info[0], info[1]) > 1
-            if self._park is not None:  # asked for on the scan that waits now: it waits with it
-                self._add_parked_layer(np.asarray(data), np.asarray(disp, dtype=float), name, partial)
-                return
-            lid = self._add_array_layer(np.asarray(data), np.asarray(disp, dtype=float), name=name, kind="image")
-            if partial:
-                self.__dict__.setdefault("_layer_partial", set()).add(lid)
-                self._render_viewer_views()
-        except ValueError as exc:
-            if self._view is not None:
-                self._view.set_status(f"Image layer failed: {exc}")
+        partial = raw.size > vol.size or self._underlay_frames(sid, rid) > 1
+        return np.asarray(data), np.asarray(disp, dtype=float), partial, tuple(int(n) for n in raw.shape[:3])
 
     def add_nifti_layer(self, path: Any) -> str:
         """Add a NIfTI file (.nii, .nii.gz) as an image layer on its own affine; returns the layer id."""
@@ -430,8 +463,9 @@ class UnderlayMixin:
         if not src.is_file():
             raise ValueError(f"path: got {str(src)!r}, expected an existing file")
         self._require_base()
+        note = self._keep_file_note(src, "image")  # the file as it is when it is read
         data, affine = self._load_nifti_volume(str(src))
-        return self._add_nifti_array(data, affine, src.name.split(".")[0], "image")
+        return self._add_nifti_array(data, affine, src.name.split(".")[0], "image", note=note)
 
     def _refresh_underlay(self) -> None:
         """Called before the shown scan is requested: reload the underlay when the space changed."""
@@ -462,6 +496,7 @@ class UnderlayMixin:
             if result.shm_name is not None:
                 release_shared_array(result.shm_name)
                 self._send_release([result.shm_name])
+            self._keep_underlay_result(None)
             self._reset_underlay(render=True)
             if self._view is not None:
                 self._view.set_status(f"Underlay failed: {msg}")
@@ -473,11 +508,15 @@ class UnderlayMixin:
         except Exception as exc:
             release_shared_array(result.shm_name)
             self._send_release([result.shm_name])
+            self._keep_underlay_result(None)
             self._reset_underlay(render=True)
             if self._view is not None:
                 self._view.set_status(f"Underlay failed: {exc}")
             return
         self._send_release([result.shm_name])
+        if not self._keep_underlay_result(raw.shape[:3]):  # a kept underlay whose scan has changed
+            self._reset_underlay(render=True)
+            return
         self._install_underlay(raw, result.affine)
 
     def _install_underlay(self, raw: Any, affine: Any) -> None:

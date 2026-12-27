@@ -23,6 +23,10 @@ def _frame(matrix=np.eye(4)):
     return frame, reg.handles(frame, CANVAS)
 
 
+def _hit(frame, places, x, y):
+    return reg.hit(frame, places, x, y, reg.move_circle(frame, CANVAS))
+
+
 def test_world_box_counts_whole_voxels():
     center, half = BOX
     assert np.allclose(center, (0.25, 2.75, 5.5)) and np.allclose(half, (2.5, 2.0, 3.0))
@@ -55,9 +59,9 @@ def test_a_size_of_zero_is_refused():
 def test_each_handle_is_hit_where_it_is():
     frame, places = _frame()
     for name, (x, y) in places.items():
-        assert reg.hit(frame, places, x, y) == name
-    assert reg.hit(frame, places, *frame.center) == "move"
-    assert reg.hit(frame, places, frame.center[0] + 100, frame.center[1]) is None
+        assert _hit(frame, places, x, y) == name
+    assert _hit(frame, places, *frame.center) == "move"
+    assert _hit(frame, places, frame.center[0] + 100, frame.center[1]) == "turn"
 
 
 def test_handles_stay_on_the_canvas_for_a_layer_larger_than_the_view():
@@ -89,18 +93,19 @@ def test_side_handle_stretches_one_direction_and_corner_both():
     assert np.allclose(reg.numbers(both, BOX[0])["size"], (150, 50, 100))
 
 
-def test_round_handle_turns_in_the_plane():
+def test_a_drag_outside_turns_in_the_plane():
     frame, places = _frame()
     cx, cy = frame.center
-    radius = cy - places["turn"][1]
-    matrix = reg.drag("turn", np.eye(4), BOX, VIEW, places["turn"], (cx + radius, cy))  # a quarter, clockwise
+    radius = 60.0
+    top = (cx, cy - radius)
+    assert _hit(frame, places, *top) == "turn"
+    matrix = reg.drag("turn", np.eye(4), BOX, VIEW, top, (cx + radius, cy))  # a quarter, clockwise
     got = reg.numbers(matrix, BOX[0])
     assert np.allclose(got["turn"], (0, 0, -90), atol=1e-6) and np.allclose(got["move"], 0, atol=1e-9)
-    fine = reg.drag("turn", np.eye(4), BOX, VIEW, places["turn"], (cx + radius, cy), fine=True)
+    fine = reg.drag("turn", np.eye(4), BOX, VIEW, top, (cx + radius, cy), fine=True)
     assert np.allclose(reg.numbers(fine, BOX[0])["turn"], (0, 0, -9))
-    a_little = reg.drag("turn", np.eye(4), BOX, VIEW, places["turn"], (cx + radius / 2, cy - radius * 0.866))
+    a_little = reg.drag("turn", np.eye(4), BOX, VIEW, top, (cx + radius / 2, cy - radius * 0.866))
     assert reg.numbers(a_little, BOX[0])["turn"][2] == pytest.approx(-30, abs=0.1)
-    assert _frame(a_little)[1]["turn"][0] > _frame(a_little)[0].center[0]  # the frame follows the turn
 
 
 def test_fit_centers_and_box_sizes():

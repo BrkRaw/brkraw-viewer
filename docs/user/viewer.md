@@ -32,9 +32,11 @@ several rows quickly, only the last one is opened. The same holds for a NIfTI fi
 Click a reco in the block to open it; press Esc or click another row to close the block. Right-click a reco
 in the block and choose **Use as underlay** to use it as the underlay. In a folder dataset, a scan without
 reconstructed data is listed as a gray row that cannot be opened; its tooltip is "No reconstructed data".
-Below the tree, the **Status panel** lists name/value rows for the
-shown image (Space, Hook, Zoom, Crosshair, Slicepack, RGB when the data qualifies, Matrix, Frames and TR); a row that
-needs attention, for example frames lost while loading, is drawn in a warning color. The TR row shows the
+Below the tree, the **Crosshair** card writes the place of the crosshair at its head. For every visible label layer it
+then shows two lines: the layer's name above, and below it the color, number and name of the label at the crosshair (a
+dash and "no label here" outside every label). Under it, the **Status panel** (headed **Image**) lists name/value rows
+for the shown image (Matrix, Frames, Voxel, TR, Space and Zoom, with Hook, Slicepack, RGB and Frame groups when they
+apply); a row that needs attention, for example frames lost while loading, is drawn in a warning color. The TR row shows the
 source of the value in its tooltip. **Refresh** re-reads
 the settings, reopens the current dataset and selects the same scan and
 reconstruction again. The **Study Info** button in the top bar opens the study parameters.
@@ -79,7 +81,8 @@ report it on the [issue tracker](https://github.com/brkraw/brkraw-viewer/issues)
 ## Last session and presets
 
 The viewer remembers how it looked. When you close the window it saves the settings below, and the next start applies
-them again. It does not reopen a dataset or a file, and layers and ROIs are not saved.
+them again. It does not reopen a dataset or a file by itself. ROIs, labels and layers are not part of the last session: they are
+kept with each study, see [Your work comes back](#your-work-comes-back).
 
 - the window size;
 - the layout, the view picked in the single layout and **Direction labels**;
@@ -96,8 +99,9 @@ them again. It does not reopen a dataset or a file, and layers and ROIs are not 
 - the 3D choice of the shown scan (mode, opacity curve, glass) and **Fast / Full**;
 - the [background](#background) (Black or White).
 
-The 3D [cut-away](#cut-away), the Hook **Apply** state, the zero point and [registration](#registration) transforms are
-not saved. A remembered range is used only when it
+The 3D [cut-away](#cut-away) and the Hook **Apply** state are not saved. The zero point and
+[registration](#registration) transforms are not part of these settings; they are kept with the study (see
+[Your work comes back](#your-work-comes-back)). A remembered range is used only when it
 overlaps the data, so that no image turns blank.
 
 **Presets** keep the same settings under a name. The **Presets** menu in the top bar has:
@@ -115,6 +119,98 @@ A file that cannot be read is ignored, and a setting that names a colormap this 
 default map; both are logged.
 
 While a NIfTI image is part of the view, the saved **Space** and **Flip** are not applied, see [NIfTI mode](#nifti-mode).
+
+## Your work comes back
+
+(0.6.1) The viewer keeps the work of each study. Open the study again, also after a crash or a restart of the computer,
+and it is there. The viewer does not reopen the study by itself.
+
+**What is kept:**
+
+- the ROIs;
+- painted labels, also the ones that you did not save to a file;
+- added layers with their look (order, visibility, colors, range, opacity) and their [registration](#registration)
+  transform. A layer from a file or a scan is read again from that source; a label layer that you can edit, or that has
+  unsaved edits, is kept with its voxels;
+- the [underlay](#underlay);
+- the [zero point](#position);
+- a subject type and pose [chosen by hand](#controls): it comes back as chosen by hand, for all scans of the study;
+- the scan and reconstruction shown last.
+
+Nothing is written for a study until there is a ROI, a label, an added layer, a zero point or a pose chosen by hand. An
+underlay or the scan shown last alone does not start it.
+
+**When it is written.** About a second after a change (painted voxels at most every two seconds, and not during a
+stroke), and again when you close the dataset, open another one or close the window. After a crash you have the last
+state that was written whole; the last moments can be missing. While writing fails, the [bar](#your-work-comes-back)
+says "Your work is not being saved: ..." with the reason, for example that the disk is full. The viewer tries again by
+itself. When the work is saved, the bar says "Your work is saved again."
+
+**The bar.** When a study with kept work opens, a line above the status bar says what was put back, for example
+"Restored work of 26 Dec: 2 ROIs, 3 layers, a zero point". It also names what could not be put back and what was not
+kept. The **x** button closes the line. Its buttons are:
+
+- **Start fresh**: saves the present state, sets it aside and shows the study as if opened for the first time. The scan
+  on screen stays. A type and pose [chosen by hand](#controls) stay too: they correct the record of the animal and are
+  no work. The bar then says "Started fresh; the work of before is kept under Earlier work; the pose Quadruped, Head
+  Prone stays" (with your type and pose). **RESET** gives the recorded ones. Nothing is deleted.
+- **Earlier work...**: opens the window below. It is there when an earlier state is kept.
+
+**Earlier work.** **Earlier work...** on the bar, or **Work of this study...** in the Load menu, opens the window **Work
+of this study**. It lists the states that were set aside, newest first, with date and time, the number of ROIs and
+layers, the size on disk and a note, and it shows the folder of this study's work. **Go back to this** makes the
+selected state the current one and brings that state's own type and pose (the recorded ones when none were chosen by
+hand in it). When the present state has something to set aside, it is set aside first, so you can return to it; a pose
+chosen by hand alone is set aside only when the selected state does not bring the same one. **Start fresh** works as on
+the bar.
+
+**Start fresh** and **Go back to this** are off while a file or an image of an extension is shown (go back to the scan
+first), while the study is open in another window and after a failed save. **Start fresh** is also off when there is
+nothing to set aside; a type and pose chosen by hand alone are nothing to set aside.
+
+**Two windows.** One window at a time keeps a study. A second window on the same study shows the kept work and says
+"This study is open in another window"; what you change there is not kept. To keep changes there, close the first
+window and then open the study again in the second. On a disk that cannot lock files, this protection is off.
+
+**Moved or changed files, and a changed study.**
+
+- A study is recognized by its study UID, so a moved or renamed study finds its work, and a copy of a study uses the
+  same work. A study without a UID is recognized by its path.
+- A file inside the study folder is found when the study has moved. Any other file must stay at its path. A file whose
+  size or modification time has changed is not loaded ("the file has changed"); a missing one is "the file is not
+  there".
+- A scan that is gone is "not in this study"; a scan with another shape is "the scan has changed". ROIs whose grid no
+  longer matches [wait](#rois-layers-and-the-underlay-between-scans).
+- What cannot be put back stays in the kept work and is tried again at the next opening.
+- Work saved by a newer version of the viewer is not shown and not changed.
+
+**What is not kept:** images computed by an extension (the bar names them after "not kept:"), drawings that extensions
+put on a slice, the undo history, the 3D [cut-away](#cut-away), the Hook **Apply** state, a registration transform that
+you have not applied, and NIfTI files looked at without a dataset, with their layers and ROIs. Layers added to a NIfTI
+file that is shown over a scan are not the study's and are not kept either.
+
+**Where the files are.** In the folder `viewer/work/` of the BrkRaw config folder (`~/.brkraw`, or
+`BRKRAW_CONFIG_HOME`), one folder per study, for your user account only. The viewer never writes the kept work into the
+study: the raw data is never changed by it. The viewer never deletes an earlier state, so they take disk space. To
+remove the kept work, close the study and delete its folder (the window **Work of this study** shows it), or delete
+`viewer/work/` to remove the work of all studies.
+
+To turn keeping off, set `viewer.work.keep` to no (see [Config](config.md#viewer-settings)). It applies from the next
+opening of a study. Files that are already there stay.
+
+### The question about unsaved labels
+
+Before a step that would drop painted labels that are not saved to a file, the box **Unsaved labels** asks. When you
+close the dataset, open a dataset or close the window, and the study's work can be kept, it has four buttons:
+
+- **Keep for next time** (the default): the labels are kept with the study and are there again when it is opened again;
+- **Save to file...**: writes each label layer to a NIfTI file, then goes on;
+- **Discard**: removes these labels;
+- **Cancel**: changes nothing.
+
+It has three buttons (**Save...**, **Discard**, **Cancel**) when keeping would not be true or nothing is left behind:
+when you delete such a layer, when you leave a shown file on which you painted, when keeping is off, when the study is
+open in another window, or when the kept work cannot be read or saved.
 
 ## Preview and Full load
 
@@ -227,7 +323,7 @@ In the mm choices:
   planes do not lie along the axes; the title then reads **d**, the distance along the normal, and the fields give the
   three coordinates.
 - Values have one decimal for voxels of 1 mm and more and two for smaller voxels.
-- The **Crosshair** row of the Status panel reads the three coordinates in mm (with "(off)" when the crosshair is
+- The head of the **Crosshair** card reads the three coordinates in mm (with "(off)" when the crosshair is
   hidden).
 - Saved slice pictures and movies carry the slice title; mosaic tiles show the position instead of the slice number.
 
@@ -238,9 +334,11 @@ crosshair. Once a point is set the button shows a cross, and it clears the point
 it at the crosshair and says so in the status bar. Clearing while **Zero** is chosen goes back to **No.** The point
 stays at the same place when you show another scan or reco of the dataset, another space, subject type or pose, or flip
 an axis. A NIfTI file keeps it only when it was set in subject RAS. Another dataset clears it, as does a change for
-which no link between the two images exists; the status bar then says why. The zero point is not kept when the viewer
-closes. It does not wait with a scan: showing a NIfTI file over the scan and going back to the scan clears it. To go
-back to voxel numbers, choose **No.**
+which no link between the two images exists; the status bar then says why. The zero point is kept with the
+study's [work](#your-work-comes-back) and comes back when the study is opened again, also after a NIfTI file was shown
+over the scan. A point set on a scan without scanner coordinates comes back only on that scan, with the same space and
+flips. Clearing the point on the scan removes the kept one too. With `viewer.work.keep` off, the point is not kept when
+the study goes. To go back to voxel numbers, choose **No.**
 
 **Flip and mm.** A [flip](#controls) mirrors the scan's world coordinates. In **Zero** the position of a voxel therefore
 changes its sign along the flipped axis (the zero point stays on its voxel). **Scan** keeps the scanner position of each
@@ -285,12 +383,12 @@ restores the sliders. The [position](#position) box stays in the row.
 ![The mosaic layout: axial slices of the rat EPI in four columns](img/mosaic.png)
 
 *Figure: the mosaic layout with Orientation, Start 0, End 63, Step 4, Columns 4 and Order I to S. The tiles carry their
-slice numbers (the position box was added after these pictures), and the screenshot button is at the top right of the mosaic.*
+slice numbers, and the screenshot button is at the top right of the mosaic.*
 
 ![An ROI drawn on a mosaic tile, its time course in the Timecourse panel below](img/mosaic-roi.png)
 
 *Figure: an ROI drawn on the tile of slice 16. The **ROI1** tab of the Timecourse panel shows the mean of its voxels in
-every frame.*
+every frame. This picture was taken before the position box was added.*
 
 ## 3D view
 
@@ -432,20 +530,31 @@ when you select another scan. PNG capture uses the current range.
 ## Controls
 
 The orientation controls are in the **Orientation** section at the top of the left panel, above the scan list, so they
-are at hand on every tab. It is folded at first; its title shows the space in use and marks a flip, for example
-"Orientation: scanner, flip X".
+are at hand on every tab. It is folded at first; its title shows the space in use and marks a pose chosen by hand and a
+flip, for example "Orientation: subject_ras, Head Prone by hand" or "Orientation: scanner, flip X".
 
 - **Space**: raw, scanner, or subject RAS. While a NIfTI image is part of the view the choice is
   fixed to subject RAS (see [NIfTI mode](#nifti-mode)).
-- **Type / Pose**: the subject type and position, chosen by hand, available when viewing subject RAS; **RESET** returns
-  to the values taken from the scan.
+- **Type / Pose**: the subject type and position, chosen by hand, available when viewing subject RAS. A choice holds
+  for all scans of the study until **RESET** or until you open another study, and it is
+  [kept with the study](#your-work-comes-back). **RESET** takes the values that the shown scan records and ends the choice.
 - **Flip**: per-axis visual flip for quick inspection. It mirrors the scan's world coordinates too, so positions in mm
   from the zero point change sign along that axis (see [Position](#position)). Click the flip again to undo it. Files and
   conversions are not changed by it unless the Convert tab is set to use the viewer orientation.
 
 Rodent scans of old ParaVision versions (5.1) record no subject type; the viewer takes such a scan as **Quadruped**,
 as brkraw does. For a human scan without a recorded type, choose **Biped** by hand. The recorded position can be wrong
-in these old scans, so also choose the Pose by hand there (a wrong pose also swaps left and right).
+in these old scans, so also choose the Pose by hand there (a wrong pose also swaps left and right). Set the pose first,
+then [register](#registration) layers to the scan.
+
+When you change the type, the pose or a flip, or press **RESET**, this is what happens to the layers:
+
+- A layer with a [registration](#registration) transform goes with the image.
+- Labels painted on the scan, and layers read from a scan of the study, go with the image.
+- A layer from a NIfTI file without a transform stays where its file puts it, so you can correct the pose until the scan
+  fits the file, for example an atlas.
+
+A registration that is on is canceled first.
 
 The other controls:
 
@@ -559,21 +668,25 @@ the top row is drawn last (on top). The base layer, the shown scan, is marked "(
 or the row above the underlay when one is loaded; it is drawn in the same order, and the underlay lies under
 everything. In the side panel, the Layers row and the paint and ROI tools are icon buttons with tooltips, and the panel opens at a compact default width. Each row has the visibility box in its own column (narrow, first) and the name in a separate Name column: click the box to show or hide the layer, click the name to select the row. The row also has the
 kind (image, label, rgb or underlay) and a **Value** column. The base row carries its marks after the name, "(base)"
-and, when it is drawn in 3D, "[3D]". A name too long for its column is cut before the marks, for example
-"sc... (base) [3D]". Without room for that the marks stand alone, "(base) [3D]" (in a still narrower column only
+and, when it is drawn in 3D, "[3D]". In a name too long for its column the middle is cut, so that its
+start and its end stay, before the marks, for example "Rat_...AS_v2 (base) [3D]". Without room for that the marks stand alone, "(base) [3D]" (in a still narrower column only
 "[3D]"). The tooltip of a shortened name gives the whole name.
 
 - **Value** shows the value of each layer at the crosshair, read from that layer's own grid. The underlay
   is the bottom row (see [Underlay](#underlay)) with its value as well; clicking its check box hides or shows the underlay.
   The check box of the base (scan) row is disabled: the base image is always drawn.
-- One row of icon buttons sits under the list: the **+** menu, **Up**, **Down** and **Delete**
-  (minus). Hover a button for its tooltip. The **+** menu offers **New label layer**, **Underlay** (a scan/reco of the
+- One row of buttons sits under the list: **Register...** at its left end, and at its right end the icon buttons
+  **+** (a menu), **Up**, **Down** and **Delete** (minus). Hover a button for its tooltip. The **+** menu offers **New label layer**, **Underlay** (a scan/reco of the
   open dataset or a NIfTI file) and **Image layer** (a scan/reco of the open dataset or a NIfTI file).
 
 ![The Layers box: the base row reads (base) [3D] above the underlay row, each with its value at the crosshair](img/layers-box.png)
 
 *Figure: the Layers box with the shown scan (drawn in 3D) and the underlay. There is no room for the name of the base
 row, so its marks "(base) [3D]" stand alone.*
+- **Register...** (0.6.1) starts [registration by hand](#registration) of the selected layer. It is off when no row
+  is selected, when the selected row cannot be registered (the shown scan, the underlay, an rgb layer) and while a
+  registration is on. Its tooltip says why, for example "Select an added image or label layer first" or "registration
+  is on: Apply or Cancel first".
 - Right-click a layer row (0.6.1; on macOS also Control-click) for **Register to the scan...**, **Save transform...**,
   **Load transform...**, **Save layer on the scan's grid...** and **Clear transform**, see [Registration](#registration).
 - A label layer has its **Fill** and **Borders** switches, and an image layer above the base its **Threshold** line, in
@@ -796,20 +909,48 @@ Extensions can set it through `viewer_api.set_underlay`; see [Viewer API](../dev
 
 ## Registration
 
-(0.6.1) Registration places an image or label layer on the scan by hand. Right-click the layer's row in the **Layers**
-box and choose **Register to the scan...** (an extension can also start it). It is not offered for the shown scan or the
-underlay.
+(0.6.1) Registration places an image or label layer on the scan by hand. Select the layer in the **Layers** box and
+press **Register...**, or right-click its row and choose **Register to the scan...** (an extension can also start it).
+It is not offered for the shown scan or the underlay.
+
+![Registration by hand: scan 9 as an image layer over scan 11, with the frame on three slice views and the Registration box at the right](img/registration.png)
+
+*Figure: registration by hand of scan 9, an image layer, over scan 11. The pointer is in the turn zone of the X-Y view
+(hint **Turn**) and the layer's box around the circle is filled. The bar with **Apply** and **Cancel** is over the views,
+and the **Registration** box at the right is in the place of the ROI tool and Segment tool boxes.*
 
 While it is on:
 
 - The views switch to the 2x2 layout and the layout icons are off. A bar over the views reads
   "Registration: <layer> to <scan>" with **Apply** and **Cancel**.
 - The **Registration** box takes the place of the ROI tool and Segment tool boxes. Painting and ROI drawing are off.
-- Each slice view shows a yellow frame around the layer. Drag inside it to move, a side square to stretch one
-  direction, a corner square to stretch both, and the round handle to turn. Each view moves the layer in its plane.
-  Hold **Shift** for finer steps.
-- **Ctrl+click** (Command-click also works on macOS) moves the crosshair. The wheel steps through slices and zooms as
-  usual.
+  The **Registration** box is seen only while a registration is on; **Apply** or **Cancel** closes it.
+- Each slice view shows a yellow frame around the layer's box, with squares on its corners and sides, a circle in the
+  middle and a small cross. The cross is the turning point: the center of the layer's box. Where you press decides what
+  a drag does:
+
+| Press | Drag |
+|---|---|
+| inside the circle | moves the layer |
+| outside the circle, inside or outside the frame | turns it about the cross |
+| on a side square | stretches one direction |
+| on a corner square | stretches both directions |
+
+- Each view moves and stretches the layer in its plane, and turns it about the axis perpendicular to the view.
+- The zone under the pointer is filled with a transparent color: the circle for a move, the layer's box around the circle
+  for a turn (a square grows instead).
+- A hint beside the pointer says **Move**, **Turn**, **Stretch** or **Stretch both**. During a drag it gives the change
+  since the press:
+
+| Hint | Value |
+|---|---|
+| "Move +1.20, -0.40 mm" | mm to the right and up in this view |
+| "Turn +12.3 deg" | degrees; + is counterclockwise as seen in the view |
+| "Stretch 104 %" or "Stretch 104 %, 98 %" | size in percent; two values for a corner |
+
+- Hold **Shift** for finer steps; the hint then ends with "fine".
+- **Ctrl+click** (Command-click also works on macOS) moves the crosshair; while the key is held, the hint and the fill
+  are hidden. The wheel steps through slices and zooms as usual.
 - The fields **Move mm**, **Turn deg** and **Size %** (x, y, z, about the center of the layer) agree with the frame;
   type a value and press Return.
 - **Undo** (or **Ctrl+Z**) and **Redo** (**Ctrl+Y** or **Ctrl+Shift+Z**) step through the actions; one drag is one
@@ -824,8 +965,8 @@ in place of the scan, or removing the layer cancels too. Then the layout, crossh
 everywhere: slice views, mosaic, 3D, screenshots and movies. The value at the crosshair and the label statistics read
 it at its new place.
 
-The layer's file and array are never changed. The transform lives in memory: it is not saved with the session or
-presets. To keep it, use (in the box, or in the right-click menu of the layer):
+The layer's file and array are never changed. An applied transform is kept with the study's
+[work](#your-work-comes-back); it is not part of the last session or a preset. To use it elsewhere, use (in the box, or in the right-click menu of the layer):
 
 - **Save transform...** / **Load transform...**: a JSON file with the 4x4 matrix (layer world to scan world).
 - **Save layer on the scan's grid...**: a new `.nii.gz`, resampled once from the original (nearest for labels; for
@@ -901,7 +1042,10 @@ that scan, as between any two scans.
 ### ROIs, layers and the underlay between scans
 
 Layers and the underlay stay when you choose another scan or reco of the study. A layer is drawn where its own affine
-puts it.
+puts it, with its [registration](#registration) transform on top. A subject type and pose chosen by hand hold as well:
+the next scan is shown with them, not with its recorded ones. A change of type, pose or flip takes registered layers,
+painted labels and layers read from a scan along with the image; a NIfTI layer without a transform stays (see
+[Controls](#controls)).
 
 An ROI belongs to the grid it was drawn on: the matrix size and the position in the scanner.
 
@@ -920,23 +1064,22 @@ scans. Check their position on each scan before you use the numbers.
 
 ### When things go, and when the viewer asks
 
-- **Closing the dataset or opening another one** removes every layer in the **Layers** list and the layers that wait
-  behind a shown NIfTI file. It also drops the underlay and all ROIs, shown or waiting.
+- **Closing the dataset or opening another one** removes from the screen every layer in the **Layers** list, the layers
+  that wait behind a shown NIfTI file, the underlay and all ROIs, shown or waiting. What is
+  [kept with the study](#your-work-comes-back) comes back when you open it again.
 - **A NIfTI file shown over a scan when you close the dataset** stays, with its own layers, the ROIs shown on it and a
-  NIfTI underlay. What waits behind it goes. Opening another dataset closes the file, with its layers.
-- **Opening the same dataset again** keeps the layers in the list. The underlay and all ROIs are dropped. If a file is
-  shown, it is closed with its own layers, and the layers that wait behind it go too.
+  NIfTI underlay. What waits behind it goes from the screen. Opening another dataset closes the file, with its layers.
+- **Opening the same dataset again** keeps the layers in the list, and the kept ROIs and underlay come back. With
+  `viewer.work.keep` off, the underlay and all ROIs are dropped. If a file is shown, it is closed with its own layers,
+  and the layers that wait behind it leave the list (kept ones come back).
 - If the dataset cannot be opened, the present one stays as it was (labels that you discarded at the question below
   stay discarded).
 - **Without a dataset**, ROIs of a file wait while another file is shown. Closing the file or the NIfTI folder deletes
   the ROIs of all files. The first dataset you open does not delete them; they wait.
-- The viewer asks (**Save...**, **Discard**, **Cancel**) about unsaved labels before you close the dataset, open a
+- The viewer asks about [unsaved labels](#the-question-about-unsaved-labels) before you close the dataset, open a
   dataset (also the same one again) or close the window (the question also names waiting layers), before you leave a
   shown file on which you painted, and when you delete such a layer. **Discard** removes those labels at once.
   **Cancel** changes nothing.
-
-Layers and ROIs are not saved when the viewer closes. Save labels with **Save label...** (see
-[Label painting](#label-painting)).
 
 ## ROI timecourse
 
@@ -971,7 +1114,7 @@ Drawing an ROI:
 
 **Export CSV** in the column writes the shown timecourse as CSV, and the capture button saves the plot as PNG. Clicking the plot moves to that frame.
 
-Limits: ROIs are squares drawn on one slice of one view (three slices with **±1 slice** on) and are never saved. Values that are not finite are left out of the mean.
+Limits: ROIs are squares drawn on one slice of one view (three slices with **±1 slice** on). They are not written to a file; they are kept with the study (see [Your work comes back](#your-work-comes-back)). Values that are not finite are left out of the mean.
 Python access is described under [Viewer hooks](../dev/hooks.md) (provisional). The plot windows of
 extensions (`viewer_api`) are separate windows.
 
@@ -1110,10 +1253,10 @@ Undo and cancel:
 
 Saving: **Save label...** asks for a file name and writes the layer as `.nii.gz` (the extension is
 added when missing) with the layer's affine; the data type is uint8, or uint16 when a label is
-above 255. The layer stays editable. A painted layer lives in memory only until you save it; there is
-no autosave. When a layer with unsaved edits is removed through the controller, a confirmation
-asks first ("... has unsaved edits. Remove it anyway?"); Delete in the Layers box
-asks the same question before it removes a layer with unsaved edits.
+above 255. The layer stays editable. Painted labels of a study are also
+[kept with the study](#your-work-comes-back), which does not write a NIfTI file: use **Save label...** for a file that
+other programs can read. Delete in the Layers box asks first before it removes a layer with unsaved edits
+(**Save...**, **Discard**, **Cancel**).
 
 Label descriptions (ITK-SNAP): **Save label...** also writes an ITK-SNAP label description next to the image,
 named `<stem>_itksnap.txt` (for `seg.nii.gz` it is `seg_itksnap.txt`), with the label values, names and colors.

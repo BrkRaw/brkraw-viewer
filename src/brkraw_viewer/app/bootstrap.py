@@ -227,6 +227,7 @@ def run_app(
             pass
         os.environ[REGISTRY_PATH_ENV] = str(registry_path)
     controller = ViewerController()
+    controller.start_keeping_work()  # ROIs and the shown scan of a study come back
     window = MainWindow(root, controller)
     # The last session: only the look is restored, never a dataset.
     try:

@@ -52,6 +52,7 @@ class OrientationSection(ttk.Frame):
             else:
                 radio.grid(row=1, column=0, columnspan=2, sticky="w")
             self._space_radios[value] = radio
+        self._by_hand = ""  # the pose chosen by hand, for the title of the folded section
         self.space_lock_tip = ""
         self._space_locked = False
         self._controls_enabled = True
@@ -197,7 +198,8 @@ class OrientationSection(ttk.Frame):
 
     def _update_summary(self) -> None:
         flips = "".join(a.upper() for a in "xyz" if getattr(self, f"_flip_{a}_var").get())
-        mark = f", flip {flips}" if flips else ""
+        mark = f", {self._by_hand} by hand" if self._by_hand else ""
+        mark += f", flip {flips}" if flips else ""
         self.section.set_summary(f"{self._space_var.get()}{mark}")
 
     # ----- user actions -----
@@ -230,6 +232,11 @@ class OrientationSection(ttk.Frame):
             )
 
     # ----- controller to widgets -----
+
+    def set_by_hand(self, pose: str) -> None:
+        """The pose chosen by hand ("" when none is)."""
+        self._by_hand = str(pose)
+        self._update_summary()
 
     def set_flip_values(self, x: bool, y: bool, z: bool) -> None:
         self._flip_x_var.set(bool(x))

@@ -145,8 +145,9 @@ def test_hidden_and_removed_layers_have_no_row_and_outside_is_a_dash(gui):
     _draw(gui)
     _go(gui)
     card = _card(gui)
-    assert _row(card, b) == {"id": b, "number": "", "name": DASH, "color": None, "layer": "b",
+    assert _row(card, b) == {"id": b, "number": "", "name": "no label here", "color": None, "layer": "b",
                              "selected": _row(card, b)["selected"]}
+    assert _shown(card, b, "number") == DASH
     assert card.body.itemcget(card.items_of(b)["square"], "state") == "hidden"
     gui.ctrl.on_viewer_layer_visible(a, False)
     gui.root.update()
@@ -171,7 +172,7 @@ def test_name_and_color_follow_the_label_table_and_the_rows_stay(gui):
     gui.root.update()
     assert card.body.itemcget(items["square"], "fill") == "#0a141e"
     _go(gui, (1, 1, 1))
-    assert _row(card, lid)["name"] == DASH and card.items_of(lid) == items
+    assert _row(card, lid)["name"] == "no label here" and card.items_of(lid) == items
 
 
 def test_one_calculation_per_move_and_the_number_is_the_value_column(gui, monkeypatch):
@@ -249,7 +250,7 @@ def test_the_marked_row_is_the_labels_tab_layer_and_a_click_selects(gui):
     assert marked() == []  # a single row is never marked
 
 
-def test_long_names_are_cut_layer_name_first_and_whole_in_the_tooltip(gui):
+def test_long_names_are_cut_each_line_by_itself_and_whole_in_the_tooltip(gui):
     long_label = "primary somatosensory cortex forelimb"
     lid = _label(gui, "a layer with a very long name " * 3, value=1, index_name=long_label)
     _draw(gui)
@@ -260,7 +261,7 @@ def test_long_names_are_cut_layer_name_first_and_whole_in_the_tooltip(gui):
     assert len(name) >= 20 or name == long_label
     assert long_label in card._row_tip(5, card.row_height // 2)
     boxes = [card.body.bbox(card.items_of(lid)[part]) for part in ("name", "layer")]
-    assert boxes[0][2] <= boxes[1][0] and boxes[1][2] <= card.body.winfo_width()
+    assert boxes[1][3] <= boxes[0][1] + 2 and max(b[2] for b in boxes) <= card.body.winfo_width()
 
 
 def test_large_fonts_cut_nothing_in_height(gui):

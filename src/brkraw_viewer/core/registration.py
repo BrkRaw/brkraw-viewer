@@ -23,10 +23,16 @@ FILE_DIRECTION = "layer world to scan world"
 FINE = 0.1
 #: The smallest and largest factor one drag stretches by.
 FACTOR_RANGE = (0.02, 50.0)
-#: Pixels: how near the pointer has to be to a handle, and how far the round handle is from the frame.
+#: Pixels: how near the pointer has to be to a handle, and how far a handle stays from the canvas edge.
 HIT_PX = 8.0
-TURN_GAP_PX = 18.0
 EDGE_PX = 6.0
+#: Pixels: the radius of the circle that moves (smallest, largest; smallest for a small frame) and the dead
+#: spot of a turn.
+CIRCLE_PX = (24.0, 90.0)
+CIRCLE_SMALL_PX = 12.0
+NO_TURN_PX = 4.0
+#: Pixels from the pointer to the hint.
+HINT_GAP_PX = 16.0
 
 Box = Tuple[np.ndarray, np.ndarray]  # (center, half size) in world mm
 
@@ -343,7 +349,7 @@ def view_frame(matrix: np.ndarray, box: Box, view: ViewMap) -> Frame:
 
 def handles(frame: Frame, size: Tuple[int, int]) -> Dict[str, Tuple[float, float]]:
     """Canvas places of the handles, kept inside a canvas of ``size`` (width, height): corners ``"++"`` ...,
-    sides ``"a+"``, ``"a-"``, ``"b+"``, ``"b-"`` and the round handle ``"turn"``."""
+    sides ``"a+"``, ``"a-"``, ``"b+"``, ``"b-"``."""
     width, height = size
     c, a, b = frame.center, frame.a, frame.b
 
@@ -351,34 +357,73 @@ def handles(frame: Frame, size: Tuple[int, int]) -> Dict[str, Tuple[float, float
         return (float(min(max(p[0], EDGE_PX), max(width - EDGE_PX, EDGE_PX))),
                 float(min(max(p[1], EDGE_PX), max(height - EDGE_PX, EDGE_PX))))
 
-    out = {"a+": inside(c + a), "a-": inside(c - a), "b+": inside(c + b), "b-": inside(c - b),
-           "++": inside(c + a + b), "+-": inside(c + a - b), "-+": inside(c - a + b), "--": inside(c - a - b)}
-    length = float(np.linalg.norm(b))
-    direction = b / length if length > 1e-9 else np.array([0.0, -1.0])
-    top = np.array(out["b+"])
-    turn = top + direction * TURN_GAP_PX
-    if not (EDGE_PX <= turn[0] <= width - EDGE_PX and EDGE_PX <= turn[1] <= height - EDGE_PX):
-        turn = top - direction * TURN_GAP_PX  # no room outside the frame: inside it
-    out["turn"] = inside(turn)
-    return out
+    return {"a+": inside(c + a), "a-": inside(c - a), "b+": inside(c + b), "b-": inside(c - b),
+            "++": inside(c + a + b), "+-": inside(c + a - b), "-+": inside(c - a + b), "--": inside(c - a - b)}
 
 
-def hit(frame: Frame, places: Dict[str, Tuple[float, float]], x: float, y: float) -> Optional[str]:
-    """What a press at (x, y) takes: a handle name, ``"move"`` inside the frame, else None."""
-    for name in ("turn", "++", "+-", "-+", "--", "a+", "a-", "b+", "b-"):
-        px, py = places[name]
-        if math.hypot(x - px, y - py) <= HIT_PX:
-            return name
-    uv = frame.local(x, y)
-    if uv is not None and np.all(np.abs(uv) <= 1.0):
+@dataclass(frozen=True)
+class Circle:
+    """The circle of one view inside which a press moves; ``at_center``: it is around the turning point."""
+
+    x: float
+    y: float
+    radius: float
+    at_center: bool
+
+
+def move_circle(frame: Frame, size: Tuple[int, int]) -> Circle:
+    """Half of the shorter half side of the frame, within ``CIRCLE_PX``; smaller (at least ``CIRCLE_SMALL_PX``)
+    when it would reach the side squares. A center outside a canvas of ``size``: the circle is drawn at the
+    nearest place where it is whole."""
+    short = float(min(np.linalg.norm(frame.a), np.linalg.norm(frame.b)))
+    radius = min(max(short / 2.0, CIRCLE_PX[0]), CIRCLE_PX[1])
+    if radius > short - HIT_PX:
+        radius = max(short - HIT_PX, CIRCLE_SMALL_PX)
+    x, y = float(frame.center[0]), float(frame.center[1])
+    if 0.0 <= x <= size[0] and 0.0 <= y <= size[1]:
+        return Circle(x, y, radius, True)
+    x, y = (min(max(v, radius), max(n - radius, radius)) for v, n in zip((x, y), size))
+    return Circle(x, y, radius, False)
+
+
+def hit(frame: Frame, places: Dict[str, Tuple[float, float]], x: float, y: float,
+        circle: Circle) -> Optional[str]:
+    """What a press at (x, y) takes: a square's name, ``"move"`` inside the circle, ``"turn"`` anywhere else;
+    None next to a turning point that the circle does not surround. A frame seen as a line cannot be
+    stretched, so its squares take nothing."""
+    if frame.local(x, y) is not None:
+        for name in ("++", "+-", "-+", "--", "a+", "a-", "b+", "b-"):
+            px, py = places[name]
+            if math.hypot(x - px, y - py) <= HIT_PX:
+                return name
+    if math.hypot(x - circle.x, y - circle.y) <= circle.radius:
         return "move"
-    return None
+    if math.hypot(x - frame.center[0], y - frame.center[1]) < NO_TURN_PX:
+        return None
+    return "turn"
+
+
+def pointer_angle(matrix: np.ndarray, box: Box, view: ViewMap, point: Tuple[float, float]) -> float:
+    """Radians of the canvas point about the turning point, in the slice (+ is clockwise on the screen)."""
+    image = split(matrix, box[0])[1]
+    u = view.right / np.linalg.norm(view.right)
+    v = np.cross(view.normal, u)
+    rel = view.world(*point) - image
+    return math.atan2(float(rel @ v), float(rel @ u))
+
+
+def sweep(total: float, matrix: np.ndarray, box: Box, view: ViewMap, before: Tuple[float, float],
+          now: Tuple[float, float]) -> float:
+    """``total`` plus the angle the pointer went from ``before`` to ``now``: it does not wrap at 180 degrees."""
+    step = pointer_angle(matrix, box, view, now) - pointer_angle(matrix, box, view, before)
+    return total + math.remainder(step, 2.0 * math.pi)
 
 
 def drag(kind: str, matrix: np.ndarray, box: Box, view: ViewMap, start: Tuple[float, float],
-         now: Tuple[float, float], *, fine: bool = False) -> np.ndarray:
+         now: Tuple[float, float], *, fine: bool = False, swept: Optional[float] = None) -> np.ndarray:
     """The transform after the pointer went from ``start`` to ``now`` with the handle ``kind`` taken,
-    from the transform ``matrix`` at the press."""
+    from the transform ``matrix`` at the press. ``swept``: for a turn, the angle of ``sweep`` over the whole
+    drag (without it the shorter way from ``start`` to ``now``)."""
     center = box[0]
     linear, image = split(matrix, center)
     step = FINE if fine else 1.0
@@ -388,14 +433,9 @@ def drag(kind: str, matrix: np.ndarray, box: Box, view: ViewMap, start: Tuple[fl
         d = (p - s) * step
         return matrix_of(linear, center, image + d[0] * view.right + d[1] * view.down)
     if kind == "turn":
-        u = view.right / np.linalg.norm(view.right)
-        v = np.cross(view.normal, u)
-
-        def angle(point) -> float:
-            rel = view.world(*point) - image
-            return math.atan2(float(rel @ v), float(rel @ u))
-
-        turned = math.remainder(angle(p) - angle(s), 2.0 * math.pi) * step
+        if swept is None:
+            swept = sweep(0.0, matrix, box, view, start, now)
+        turned = swept * step
         return matrix_of(axis_rotation(view.normal, turned) @ linear, center, image)
     frame = view_frame(matrix, box, view)
     first = frame.local(*s)
@@ -408,3 +448,135 @@ def drag(kind: str, matrix: np.ndarray, box: Box, view: ViewMap, start: Tuple[fl
         if abs(first[i]) > 1e-6:
             factors[frame.axes[i]] = min(max(abs(then[i] / first[i]), FACTOR_RANGE[0]), FACTOR_RANGE[1])
     return matrix_of(linear @ np.diag(factors), center, image)
+
+
+# ----- the shape filled under the pointer -----
+
+
+@dataclass(frozen=True)
+class Fill:
+    """A picture of ``size`` pixels with its top left corner at ``at`` on the canvas.
+
+    ``corners`` (a polygon) and ``disc`` (x, y, radius) are pixels of the picture. Without corners the disc is
+    filled; with corners the polygon is filled and the disc is left out of it."""
+
+    at: Tuple[int, int]
+    size: Tuple[int, int]
+    corners: Tuple[Tuple[int, int], ...]
+    disc: Tuple[int, int, int]
+
+    @property
+    def shape(self) -> tuple:
+        """What the picture depends on: not where it lies."""
+        return (self.size, self.corners, self.disc)
+
+
+def _clip(points: List[Tuple[float, float]], width: float, height: float) -> List[Tuple[float, float]]:
+    """The part of a convex polygon inside ``0..width`` x ``0..height``."""
+    for axis, limit, sign in ((0, 0.0, 1.0), (0, width, -1.0), (1, 0.0, 1.0), (1, height, -1.0)):
+        out: List[Tuple[float, float]] = []
+        for i, now in enumerate(points):
+            before = points[i - 1]
+            d0, d1 = sign * (before[axis] - limit), sign * (now[axis] - limit)
+            if (d0 < 0.0) != (d1 < 0.0):
+                t = d0 / (d0 - d1)
+                out.append((before[0] + t * (now[0] - before[0]), before[1] + t * (now[1] - before[1])))
+            if d1 >= 0.0:
+                out.append(now)
+        points = out
+    return points
+
+
+def zone_fill(zone: Optional[str], frame: Frame, circle: Circle, canvas: Tuple[int, int]) -> Optional[Fill]:
+    """What is filled for the zone ``zone`` of ``hit`` on a canvas of size ``canvas``: the circle for
+    ``"move"``, the frame without the circle for ``"turn"``. None for a square, for no zone, for a frame seen
+    as a line and for a shape outside the canvas."""
+    if zone not in ("move", "turn"):
+        return None
+    width, height = canvas
+    r = int(round(circle.radius))
+    x, y = int(round(circle.x)), int(round(circle.y))
+    if zone == "move":
+        corners: List[Tuple[int, int]] = []
+        xs, ys = [x - r, x + r], [y - r, y + r]
+    else:
+        if frame.local(*frame.center) is None:
+            return None
+        cx, cy = (int(round(float(v))) for v in frame.center)
+        # offsets from the rounded center, so that a frame that only moves keeps its shape
+        first, second = np.rint(frame.a + frame.b), np.rint(frame.a - frame.b)
+        inside = _clip([(cx + float(v[0]), cy + float(v[1])) for v in (first, second, -first, -second)],
+                       float(width), float(height))
+        if not inside:
+            return None
+        corners = [(int(round(px)), int(round(py))) for px, py in inside]
+        xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+    left, top = max(min(xs), 0), max(min(ys), 0)
+    right, bottom = min(max(xs) + 1, width), min(max(ys) + 1, height)
+    if right <= left or bottom <= top:
+        return None
+    return Fill((left, top), (right - left, bottom - top), tuple((px - left, py - top) for px, py in corners),
+                (x - left, y - top, r))
+
+
+# ----- the hint beside the pointer -----
+
+
+def zone_label(kind: str) -> str:
+    """The hint of a place: what a press there takes."""
+    if kind in ("move", "turn"):
+        return kind.capitalize()
+    return "Stretch" if kind[0] in "ab" else "Stretch both"
+
+
+def drag_values(kind: str, before: np.ndarray, after: np.ndarray, box: Box, view: ViewMap, *,
+                fine: bool = False, swept: float = 0.0) -> Tuple[float, ...]:
+    """What one drag did, read from the transforms at the press (``before``) and as drawn (``after``).
+
+    move: mm to the right and up in this view. turn: degrees, + counterclockwise as seen in the view; ``swept``
+    (of ``sweep``) says which whole turns are meant. A side: its percent; a corner: both percents."""
+    center = box[0]
+    first, at = split(before, center)
+    then, to = split(after, center)
+    if kind == "move":
+        d = to - at
+        return (float(d @ view.right / np.linalg.norm(view.right)),
+                float(-(d @ view.down) / np.linalg.norm(view.down)))
+    if kind == "turn":
+        u = view.right / np.linalg.norm(view.right)
+        v = np.cross(view.normal, u)
+        turned = then @ np.linalg.inv(first) @ u
+        angle = math.atan2(float(turned @ v), float(turned @ u))
+        meant = swept * (FINE if fine else 1.0)
+        return (-math.degrees(meant + math.remainder(angle - meant, 2.0 * math.pi)),)
+    factors = np.diag(np.linalg.solve(first, then)) * 100.0
+    axes = view_frame(before, box, view).axes
+    wanted = [0] if kind.startswith("a") else [1] if kind.startswith("b") else [0, 1]
+    return tuple(float(factors[axes[i]]) for i in wanted)
+
+
+def drag_text(kind: str, values: Sequence[float], *, fine: bool = False) -> str:
+    """The hint of a drag, of the numbers of ``drag_values``."""
+    def signed(value: float, digits: int) -> str:
+        return f"{round(float(value), digits) + 0.0:+.{digits}f}"  # + 0.0: no "-0.00"
+
+    if kind == "move":
+        text = f"Move {signed(values[0], 2)}, {signed(values[1], 2)} mm"
+    elif kind == "turn":
+        text = f"Turn {signed(values[0], 1)} deg"
+    else:
+        text = "Stretch " + ", ".join(f"{v:.0f} %" for v in values)
+    return f"{text} fine" if fine else text
+
+
+def hint_place(pointer: Tuple[float, float], plate: Tuple[float, float],
+               canvas: Tuple[float, float]) -> Tuple[float, float]:
+    """Top left corner of a plate of size ``plate`` beside the pointer: below and right of it, else on the
+    other side; always inside the canvas."""
+    out = []
+    for at, length, room in zip(pointer, plate, canvas):
+        start = at + HINT_GAP_PX
+        if start + length > room:
+            start = at - HINT_GAP_PX - length
+        out.append(float(min(max(start, 0.0), max(room - length, 0.0))))
+    return out[0], out[1]

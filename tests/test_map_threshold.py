@@ -329,6 +329,7 @@ def test_the_saved_look_keeps_the_settings_and_reset_removes_them(ctrl, monkeypa
 # ----- H8 -----
 
 
+@pytest.mark.speed
 def test_threshold_and_outline_cost_at_most_5_ms_a_view():
     rng = np.random.default_rng(2)
     values = rng.normal(size=(128, 128))

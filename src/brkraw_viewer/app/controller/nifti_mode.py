@@ -131,10 +131,12 @@ class NiftiModeMixin:
             self._say(f"Warning: {what} and the scan do not overlap in world space")
 
     def _add_nifti_array(self, data: np.ndarray, affine: np.ndarray, name: str, kind: str,
-                         table: Optional[dict] = None, table_name: str = "") -> str:
+                         table: Optional[dict] = None, table_name: str = "",
+                         note: Optional[dict] = None) -> str:
         def add() -> str:
             lid = self._add_array_layer(np.asarray(data), np.asarray(affine, dtype=float), name=name, kind=kind)
             self._nifti_ids().add(lid)
+            self._keep_note_source(lid, note)
             if kind == "label":
                 self._apply_label_sidecar(lid, table)
                 if table and table_name:
@@ -161,6 +163,7 @@ class NiftiModeMixin:
         ``dseg.tsv`` beside it (else the viewer's own label sidecar) supplies the index table."""
         src = self._check_nifti_path(path)
         self._require_base()
+        note = self._keep_file_note(src, "label")  # the file as it is when it is read
         data, _aff = load_label_nifti(src)
         affine = niftiinfo.read_info(src).affine
         table, table_name = None, ""
@@ -169,7 +172,8 @@ class NiftiModeMixin:
             table, table_name = read_dseg_tsv(tsv), tsv.name
         else:
             table = read_label_table(src)
-        return self._add_nifti_array(data, affine, niftiinfo.stem_of(src.name), "label", table, table_name)
+        return self._add_nifti_array(data, affine, niftiinfo.stem_of(src.name), "label", table, table_name,
+                                     note=note)
 
     # ----- opening -----
 
@@ -276,6 +280,7 @@ class NiftiModeMixin:
         self._viewer_hook_name = None
         self._viewer_hook_args = None
         self._space_wait = None
+        self._layer_turn_from = None
         self._viewer_job_id = "external-image"  # a late answer for the scan is dropped
         clear = getattr(self._view, "clear_scan_selection", None)
         if callable(clear):

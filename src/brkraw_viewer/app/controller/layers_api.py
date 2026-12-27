@@ -88,6 +88,8 @@ class LayersAPI:
         # one call: the stack checks every field (style, name, visibility, frames...) before it applies any,
         # so a refused field leaves the layer unchanged
         self._handle.set_overlay(layer_id, **fields)
+        if not fields:  # after the handle: a refused id changes nothing
+            self._ctl._keep_changed_in_place(layer_id)
 
     def get_style(self, layer_id: str) -> dict:
         """The style of a layer (the base layer too): cmap, window (None = Auto), alpha, interpolation,
@@ -156,6 +158,7 @@ class LayersAPI:
         """Add a label NIfTI as a label overlay on the shown grid; another space or grid is refused."""
         _main_thread()
         self._sync()
+        note = self._ctl._keep_file_note(path, "overlay")  # the file as it is when it is read
         data, affine = load_label_nifti(path)
         table = read_label_table(path)  # before the layer exists: a malformed sidecar adds nothing
         lid = self._handle.add_overlay(
@@ -163,6 +166,7 @@ class LayersAPI:
             editable=editable, layer_id=layer_id, copy=False, **fields,
         )
         self._ctl._apply_label_sidecar(lid, table)
+        self._ctl._keep_note_source(lid, note)
         return lid
 
     def label_table(self, layer_id: str) -> dict:
