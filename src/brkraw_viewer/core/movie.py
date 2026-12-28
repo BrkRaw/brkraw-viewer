@@ -398,11 +398,12 @@ def mosaic_frame(parts: List[Any], columns: int, *, fill: int = 0) -> ScaledFram
     return ScaledFrame(draw, (cols * tw, rows * th))
 
 
-def draw_title(rgb: np.ndarray, text: str, color: str, *, scale: int = 1) -> np.ndarray:
+def draw_title(rgb: np.ndarray, text: str, color: str, *, scale: int = 1,
+               backing: Optional[str] = None) -> np.ndarray:
     """A copy of ``rgb`` with ``text`` at its top left, in a smaller font when the picture is narrow.
 
     ``scale``: ``rgb`` is a frame already enlarged that many times; the text is laid out on the native
-    grid and enlarged with it.
+    grid and enlarged with it. ``backing``: the color of a rectangle behind the text (None: none).
     """
     pic = Image.fromarray(np.ascontiguousarray(rgb), mode="RGB")
     s = clamp_scale(scale)
@@ -416,6 +417,10 @@ def draw_title(rgb: np.ndarray, text: str, color: str, *, scale: int = 1) -> np.
         if draw.textlength(text, font=font) <= mask.width - 2:
             break
     draw.text((1, 1), text, fill=255, font=font)
+    box = mask.getbbox() if backing else None
+    if box:
+        ImageDraw.Draw(pic).rectangle((max(box[0] - 1, 0) * s, max(box[1] - 1, 0) * s,
+                                       (box[2] + 1) * s - 1, (box[3] + 1) * s - 1), fill=backing)
     pic.paste(color, (0, 0), mask.resize(pic.size, Image.Resampling.NEAREST))
     return np.array(pic)
 

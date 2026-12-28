@@ -104,7 +104,8 @@ def test_width_fits_the_open_section_at_the_default_width(gui):  # noqa: F811
     _select(gui, _add_image(gui, "a layer with a name that is far too long for the side panel of the viewer"))
     _settle(gui)
     assert panel.sections["Colormap"].winfo_reqwidth() == width  # the name is cut, not the panel widened
-    assert str(gui.layers.colormap_layer_label.cget("text")).endswith("...")
+    shown = str(gui.layers.colormap_layer_label.cget("text"))  # cut in the middle
+    assert shown.startswith("Layer: a ") and "..." in shown and shown.endswith("viewer")
 
 
 def test_state_is_saved_and_an_old_preset_loads(gui, monkeypatch, tmp_path):  # noqa: F811
@@ -153,8 +154,9 @@ def test_a_name_that_does_not_fit_ends_in_dots_with_a_tooltip(gui):  # noqa: F81
         if font.measure(name) <= room:
             assert shown == name and tip == ""
         else:
-            assert shown.endswith("...") and name.startswith(shown[:-3]) and tip == name
-    assert str(tree.set(ids[2], "name")).endswith("...")
+            head, dots, end = shown.partition("...")
+            assert dots and name.startswith(head) and name.endswith(end) and tip == name
+    assert "..." in str(tree.set(ids[2], "name"))
 
 
 def test_the_underlay_row_is_named_without_the_word_kind_says(gui):  # noqa: F811

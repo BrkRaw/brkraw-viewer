@@ -4,6 +4,7 @@ A real window (Xvfb, ``BRKRAW_VIEWER_SMOKE=1``) on an int16 cube scan with a uin
 the same cube. A move handle is dragged through the real canvas bindings; a move is timed from the event to
 the finished picture of the three slice views. The 512 cube needs about 2 GB (scan 0.27 GB, labels 0.13 GB
 and the copies made while loading).
+What is drawn is tested by default; the limit on the time is a ``speed`` test (``-m speed``).
 When the ``slowtk`` plugin is loaded (every Tk callback late on purpose), the move times are reported but
 the limit on their median is not applied.
 """
@@ -86,9 +87,8 @@ def _settle(gui):
         gui.root.update()
 
 
-@pytest.mark.parametrize("cube", sorted(TARGETS), indirect=True)
-def test_picture_rate_while_a_layer_is_dragged(cube, monkeypatch):
-    n, gui = cube
+def _drag_a_layer(n, gui, monkeypatch):
+    """Drag the move handle and check the pictures; returns (time of each move, of the release, canvas)."""
     ctrl = gui.ctrl
     lid = ctrl._add_array_layer(_labels(n), np.eye(4), name="atlas", kind="label")
     ctrl.on_viewer_label_style(lid, borders=True)
@@ -127,7 +127,6 @@ def test_picture_rate_while_a_layer_is_dragged(cube, monkeypatch):
         if i > 2:
             assert not _same(now, pictures), f"the picture did not follow move {i}"
         pictures = now
-    median = statistics.median(times)
 
     # many moves before the next drawing: one drawing, of the last position
     calls = []
@@ -152,7 +151,21 @@ def test_picture_rate_while_a_layer_is_dragged(cube, monkeypatch):
     ctrl._render_viewer_views()
     _settle(gui)
     assert _same(after, _shown(gui)), "the release does not draw in full quality"
+    return times, released, canvas
 
+
+@pytest.mark.parametrize("cube", sorted(TARGETS), indirect=True)
+def test_picture_follows_while_a_layer_is_dragged(cube, monkeypatch):
+    n, gui = cube
+    _drag_a_layer(n, gui, monkeypatch)
+
+
+@pytest.mark.speed
+@pytest.mark.parametrize("cube", sorted(TARGETS), indirect=True)
+def test_picture_rate_while_a_layer_is_dragged(cube, monkeypatch):
+    n, gui = cube
+    times, released, canvas = _drag_a_layer(n, gui, monkeypatch)
+    median = statistics.median(times)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     numbers = (f"A9 {n}^3 labels with borders: median {median * 1000:.1f} ms a move "
                f"({1 / median:.1f} pictures/s, target {1 / TARGETS[n]:.0f}), worst {max(times) * 1000:.1f} ms, "

@@ -105,12 +105,11 @@ class GuiTestPartsTest(unittest.TestCase):
         seconds = gui_test_parts.file_seconds(root)
         self.assertTrue(seconds)
         every = gui_test_parts.test_files(root)
-        for parts in (4, 8):
+        for parts in (4, 12):
             listed = [gui_test_parts.part_files(every, part, parts, seconds) for part in range(1, parts + 1)]
             self.assertEqual(sorted(sum(listed, [])), every)
-            if parts == 4:
-                loads = [sum(seconds.get(name, 0.5) for name in part) for part in listed]
-                self.assertLessEqual(max(loads), 1.15 * sum(loads) / parts)
+            loads = [sum(seconds.get(name, 0.5) for name in part) for part in listed]
+            self.assertLessEqual(max(loads), 1.15 * sum(loads) / parts)
 
     def test_part_out_of_range_is_an_argument_error(self):
         for part, parts in ((0, 4), (5, 4), (1, 0)):

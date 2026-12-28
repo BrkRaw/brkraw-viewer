@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import inspect
 import json
@@ -32,6 +33,7 @@ from .registration import RegistrationMixin
 from .view3d import View3DMixin
 from .movie import MovieMixin
 from .background import BackgroundMixin
+from .keeping import KeepingMixin
 from ..protocols import ViewerView, TaskPopup
 from ..state import AppState
 from ..services import colormap_store
@@ -127,9 +129,36 @@ def _voxel_status(res: Any) -> str:
     return " x ".join(sides) + " mm"
 
 
+def _label_ids(vol: np.ndarray) -> list[int]:
+    """The label values of ``vol`` without 0, sorted, as ``np.unique`` gives them. It runs after every dab:
+    a ``uint8`` or ``uint16`` label is read in pieces, not sorted."""
+    arr = np.asarray(vol)
+    if arr.dtype.kind != "u" or arr.dtype.itemsize > 2:
+        return [int(v) for v in np.unique(arr) if int(v) != 0]
+    flat = arr.ravel(order="K")
+    seen = np.zeros(1 << (8 * arr.dtype.itemsize), dtype=bool)
+    for start in range(0, flat.size, 1 << 16):
+        part = flat[start:start + (1 << 16)]
+        top = part.max()
+        if top:  # most pieces of a label hold nothing, or one value
+            seen[top] = True
+            other = (part != 0) & (part != top)
+            if other.any():
+                seen[part[other]] = True
+    return [int(v) for v in np.flatnonzero(seen)]
+
+
+def _takes_keep(ask: Any) -> bool:
+    try:
+        parameters = inspect.signature(ask).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "keep" or p.kind == p.VAR_KEYWORD for p in parameters)
+
+
 class ViewerController(
     UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin, BackgroundMixin, LookMixin, PvSessionMixin,
-    MosaicCenterMixin, PositionMixin, RegistrationMixin, WaitingMixin,
+    MosaicCenterMixin, PositionMixin, RegistrationMixin, WaitingMixin, KeepingMixin,
 ):
     # class-level defaults so code paths work on instances built without __init__
     _derived_name: Optional[str] = None
@@ -147,6 +176,10 @@ class ViewerController(
     _load_notice: str = ""
     _full_after_open: Optional[tuple] = None
     _fg: Optional[dict] = None
+
+    _pose_hand: Optional[tuple] = None  # (type, pose) chosen by hand: holds for every scan of the study
+    # orientation (type, pose, flips) the layers are still in, while the shown scan was turned since
+    _layer_turn_from: Optional[tuple] = None
 
     def __init__(self, *, dataset: Optional[DatasetController] = None) -> None:
         self.state = AppState()
@@ -308,6 +341,7 @@ class ViewerController(
             return
         self._worker.check_results()
         self._drain_main_calls()
+        self._keep_poll()
         self._view.schedule_poll(self._schedule_worker_poll, 200)
 
     def call_on_main(self, fn: Callable[[], Any], timeout: float = 5.0) -> Any:
@@ -684,6 +718,9 @@ class ViewerController(
         if str(result.job_id).startswith("scanlayer-"):
             self._on_scan_layer_result(result)
             return
+        if str(result.job_id).startswith("keeplayer-"):  # the scan of a kept layer (keeping.py)
+            self._keep_scan_result(result)
+            return
         if result.job_id in self._series_jobs:
             self._on_series_result(result)
             return
@@ -842,6 +879,8 @@ class ViewerController(
         back_frame = self._restore_position()
         self._render_viewer_views()
         self._flush_nifti_pending(fresh=True)  # NIfTI layers waiting for the scan to be reloaded in subject_ras
+        if result.job_id == self._viewer_job_id:
+            self._finish_turn()
         if self._view is not None:
             self._view.set_viewer_controls_enabled(True)
             notes = [text for text in (self._incomplete_text(), self._center_note) if text]
@@ -854,6 +893,8 @@ class ViewerController(
                                     reco_id=self.state.dataset.selected_reco_id, shape=tuple(data.shape))
         if back_frame is not None and back_frame != self.state.viewer.frame_index:
             self.on_viewer_frame_change(back_frame, immediate=True)
+        self._keep_say()  # after the messages of the first image
+        self._keep_sources_step()  # the kept layers are read once the first image is there
 
     def _incomplete_text(self) -> Optional[str]:
         """``Scan incomplete: N of M frames`` for a truncated 2dseq, else None."""
@@ -1371,7 +1412,12 @@ class ViewerController(
             and tuple(base.shape[:3]) == grid.shape
             and np.allclose(base.affine, grid.affine, rtol=0.0, atol=1e-9)
         ):
+            if self._park is not None and self._park.get("report"):  # kept layers, to a base that stayed
+                self._put_back_parked(grid)
             return
+        was, self._layer_turn_from = self._layer_turn_from, None
+        if was is not None:  # the volume of the new type, pose or flips is here: the layers go with it
+            self._turn_all(was)
         others = [self._layers.get(i) for i in self._layers.ids()[1:]]
         held = self._layer_held
         link = None
@@ -1401,12 +1447,7 @@ class ViewerController(
                 nbytes=int(vol.nbytes),
             )
         )
-        for lay in self._take_parked_layers():  # silently: they were never reported as removed
-            if lay.space != grid.space:
-                held[lay.id] = (lay.space, bool(lay.visible))
-                lay.space, lay.visible = grid.space, False
-            self._layers.unpark([lay])
-            self._refresh_space_lock()
+        self._put_back_parked(grid)
         dropped, hidden = [], []
         for lay in others:
             if lay.id in held:
@@ -1437,17 +1478,24 @@ class ViewerController(
             self._view.set_status(" ".join(said))
 
     def _settle_space(self) -> bool:
-        """Before another scan or reco is selected while the new Space is still loading: carry the layers now, with
-        the transform of the scan they are on. False when there was nothing to carry."""
+        """Before another scan or reco is selected while the new Space, type, pose or flips are still loading:
+        carry the layers now, with the transform of the scan they are on. False when there was nothing to carry."""
         base = self._layers.base
         space = str(self.state.viewer.space)
+        was, turned = self._layer_turn_from, False
+        if was is not None:
+            if self._paint_stroke is not None:
+                self.on_viewer_paint_release()
+            self._layer_turn_from = None
+            self._turn_all(was)
+            turned = len(self._layers) > 1
         if base is None or base.space == space or len(self._layers) < 2:
-            return False
+            return turned
         if self._paint_stroke is not None:
             self.on_viewer_paint_release()
         link = self._space_link(base.space, space)
         if link is None:  # the redraw keeps the unsaved ones
-            return False
+            return turned
         for lid in self._layers.ids()[1:]:
             layer = self._layers.get(lid)
             if lid not in self._layer_held:
@@ -1470,32 +1518,166 @@ class ViewerController(
         sid, rid = ds.selected_scan_id, ds.selected_reco_id
         if ds.path is None or sid is None or rid is None:
             return None
-        from ..workers.convert_worker import _resolve_affine_for_space
-
-        st = self.state.viewer
+        now = self._orientation()
         try:
-            loader = self.dataset.get_scan(int(sid))
-            if loader is None:
-                return None
-            pack = int(st.slicepack_index or 0)
-
-            def one(space: str) -> np.ndarray:  # as the load worker resolves it
-                affine = _resolve_affine_for_space(
-                    loader, reco_id=int(rid), space=space,
-                    subject_type=st.subject_type if space == "subject_ras" else None,
-                    subject_pose=st.subject_pose if space == "subject_ras" else None,
-                    flip_x=bool(st.flip_x), flip_y=bool(st.flip_y), flip_z=bool(st.flip_z),
-                    hook_args=dict(self._viewer_hook_args or {}) if self._viewer_hook_enabled else {},
-                )
-                if isinstance(affine, tuple):
-                    affine = affine[pack if 0 <= pack < len(affine) else 0]
-                return np.array(affine, dtype=float)
-
-            link = one(new) @ np.linalg.inv(one(old))
+            link = self._scan_affine(new, now) @ np.linalg.inv(self._scan_affine(old, now))
         except Exception:
             logger.debug("No transform from Space %s to %s", old, new, exc_info=True)
             return None
         return link if link.shape == (4, 4) and np.all(np.isfinite(link)) else None
+
+    def _orientation(self) -> tuple:
+        """``(type, pose, flip x, flip y, flip z)`` chosen for the shown scan."""
+        st = self.state.viewer
+        return (st.subject_type, st.subject_pose, bool(st.flip_x), bool(st.flip_y), bool(st.flip_z))
+
+    def _scan_affine(self, space: str, orient: tuple, at: Optional[tuple] = None) -> np.ndarray:
+        """The raw affine of a scan as the load worker resolves it. ``at``: (scan, reco, slice pack), else the
+        shown one. Raises when it is not known."""
+        from ..workers.convert_worker import _resolve_affine_for_space
+
+        ds = self.state.dataset
+        sid, rid, pack = at or (ds.selected_scan_id, ds.selected_reco_id, self.state.viewer.slicepack_index)
+        loader = self.dataset.get_scan(int(sid))
+        if loader is None:
+            raise ValueError(f"scan_id: got {sid!r}, expected a scan of the study")
+        kind, pose, flip_x, flip_y, flip_z = orient
+        affine = _resolve_affine_for_space(
+            loader, reco_id=int(rid), space=space,
+            subject_type=kind if space == "subject_ras" else None,
+            subject_pose=pose if space == "subject_ras" else None,
+            flip_x=flip_x, flip_y=flip_y, flip_z=flip_z,
+            hook_args=dict(self._viewer_hook_args or {}) if self._viewer_hook_enabled else {},
+        )
+        if isinstance(affine, tuple):
+            pack = int(pack or 0)
+            affine = affine[pack if 0 <= pack < len(affine) else 0]
+        return np.array(affine, dtype=float)
+
+    # ----- a type, pose or flips changed on the shown scan: what lies on the image goes with it -----
+
+    def _turn(self, change: Callable[[], None]) -> None:
+        """Make a change of type, pose or flips. The layers follow when the new volume is there."""
+        if self._paint_stroke is not None:
+            self.on_viewer_paint_release()
+        was = self._orientation()
+        change()
+        now = self._orientation()
+        if now == was:
+            return
+        if self._reg is not None:
+            self.cancel_registration()  # its "before" transform is of the old orientation
+        self._clear_frame_cache()  # its frames are of the old orientation
+        behind = self._scan_behind
+        if self._external_name is not None:
+            if behind is not None and behind["scan"] is not None:  # no picture of the scan: its layers go now
+                pack = (self._park or {}).get("view") or {}
+                self._turn_waiting(was, (behind["scan"], behind["reco"], pack.get("slicepack", 0)))
+            return
+        if self.state.dataset.selected_scan_id is None:
+            return
+        if self._layer_turn_from is None:
+            self._layer_turn_from = was
+        elif self._layer_turn_from == now:
+            self._layer_turn_from = None  # back to what the layers are in
+
+    def _finish_turn(self) -> None:
+        """The new volume is there and the base layer's grid did not tell: carry the layers now."""
+        if self._layer_turn_from is not None and self._settle_space():
+            self._render_viewer_views()
+
+    def _turned(self, layer: Layer, space: str, was: tuple, source: Optional[dict], nifti: bool,
+                at: Optional[tuple] = None) -> Optional[tuple]:
+        """``(affine, transform, carried)`` of a layer of ``space`` after the turn from ``was``; None when it
+        stays. A layer read from a scan and a label on the scan's grid are carried; else one with a transform
+        keeps its affine and gets link @ transform; else it stays where its affine puts it (a NIfTI file)."""
+        now = self._orientation()
+        try:
+            link = self._scan_affine(space, now, at) @ np.linalg.inv(self._scan_affine(space, was, at))
+        except Exception:
+            logger.debug("No transform for the new orientation", exc_info=True)
+            return None
+        if link.shape != (4, 4) or not np.all(np.isfinite(link)) or np.allclose(link, np.eye(4), rtol=0.0, atol=1e-9):
+            return None
+        source = source or {}
+        scan = source.get("type") == "scan"
+        # "overlay": a label file that was accepted on the scan's grid only
+        file = nifti or (source.get("type") == "file" and source.get("kind") != "overlay")
+        transform = layer.transform
+        if not scan and not (layer.kind == "label" and not file):
+            return None if transform is None else (layer.affine, link @ transform, False)
+        if transform is not None:
+            transform = link @ transform @ np.linalg.inv(link)
+        return link @ np.asarray(layer.affine, dtype=float), transform, True
+
+    def _turn_layer(self, layer: Layer, space: str, was: tuple, source: Optional[dict], nifti: bool,
+                    carried: set, at: Optional[tuple] = None) -> bool:
+        moved = self._turned(layer, space, was, source, nifti, at)
+        if moved is None:
+            return False
+        layer.affine, layer.transform = moved[0], moved[1]
+        if moved[2]:
+            carried.add(layer.id)
+        return True
+
+    def _turn_all(self, was: tuple) -> None:
+        """Carry the stack of the shown scan, and what waits for it, from orientation ``was`` to the present."""
+        base = self._layers.base
+        if base is not None and self._external_name is None:
+            sources = self.__dict__.get("_layer_source", {})
+            nifti = self.__dict__.get("_nifti_layer_ids", set())
+            for lid in self._layers.ids()[1:]:
+                layer = self._layers.get(lid)
+                own = self._layer_held.get(lid, (layer.space,))[0]
+                self._turn_layer(layer, own, was, sources.get(lid), lid in nifti, self._layer_carried)
+            try:
+                base.affine = (self._scan_affine(base.space, self._orientation())
+                               @ np.linalg.inv(self._scan_affine(base.space, was))) @ np.asarray(base.affine, float)
+            except Exception:
+                logger.debug("No transform for the new orientation", exc_info=True)
+        self._turn_waiting(was)
+
+    def _turn_waiting(self, was: tuple, at: Optional[tuple] = None) -> None:
+        """The layers that wait behind a shown file, and the kept ones that are not there yet."""
+        park = self._park
+        if park is not None:
+            dicts, sets = park["state"]["dicts"], park["state"]["sets"]
+            sources, nifti = dicts.get("_layer_source") or {}, sets.get("_nifti_layer_ids") or set()
+            for layer in park["layers"]:
+                self._turn_layer(layer, layer.space, was, sources.get(layer.id), layer.id in nifti,
+                                 sets.setdefault("_layer_carried", set()), at)
+        self._keep_turn_pending(was, at)
+
+    # ----- the pose chosen by hand -----
+
+    def _set_pose_hand(self, value: Optional[tuple]) -> None:
+        self._pose_hand = value
+        setter = getattr(self._view, "set_viewer_pose_by_hand", None)
+        if callable(setter):
+            setter(str(value[1] or "").replace("_", " ") if value else "")
+
+    def _recorded_subject(self, sid: Any, rid: Any) -> Optional[tuple]:
+        """``(type, pose)`` the reco records (with the defaults for what it lacks); None without parameters."""
+        scan = None if sid is None or rid is None else self.dataset.get_scan(sid)
+        reco = scan.avail.get(rid) if scan is not None else None
+        visu_pars = getattr(reco, "visu_pars", None) if reco else None
+        if visu_pars is None:
+            return None
+        subj_type, subj_pose = brkapi.affine_resolver.get_subject_type_and_position(visu_pars)
+        if subj_pose and "_" in subj_pose:
+            primary, secondary = subj_pose.split("_", 1)
+        else:
+            primary, secondary = "Head", "Supine"
+        return subj_type or brkapi.DEFAULT_SUBJECT_TYPE, f"{primary}_{secondary}"
+
+    def _show_subject(self) -> None:
+        """The widgets and the Convert tab follow the type and pose in use."""
+        kind, pose = self.state.viewer.subject_type, self.state.viewer.subject_pose
+        setter = getattr(self._view, "set_viewer_subject_values", None)
+        if callable(setter) and kind and pose and "_" in pose:
+            setter(kind, *pose.split("_", 1))
+        if self._convert_use_viewer_orientation:
+            self._sync_convert_orientation_from_viewer()
 
     def _carry_layer(self, layer: Layer, link: np.ndarray, space: str) -> None:
         """Move a layer into ``space``: affine (and transform) only, the voxels stay."""
@@ -1507,10 +1689,14 @@ class ViewerController(
 
     # ----- unsaved labels: every step that drops a label layer asks here -----
 
-    def _confirm_drop_labels(self, ids: Optional[list] = None, *, waiting: bool = False) -> bool:
+    def _confirm_drop_labels(self, ids: Optional[list] = None, *, waiting: bool = False,
+                             leaving: bool = False) -> bool:
         """Call before a step that drops label layers (``ids``; None: any of them). With unsaved edits it asks
         Save..., Discard or Cancel. False: the step must not happen. Discard removes those layers.
-        ``waiting``: the step drops the layers that wait behind a shown file too."""
+        ``waiting``: the step drops the layers that wait behind a shown file too.
+
+        ``leaving``: the study goes with this step; "Keep for next time" is offered when it is true for every
+        layer named, and saves them with the study's work instead."""
         if self.__dict__.get("_unsaved_asking"):
             return False
         if self._paint_stroke is not None:
@@ -1521,8 +1707,11 @@ class ViewerController(
             return True
         self._unsaved_asking = True
         try:
-            answer = self._ask_unsaved_labels(
-                [self._layers.get(i).name for i in lost] + [name for _i, name in parked])
+            names = [self._layers.get(i).name for i in lost] + [name for _i, name in parked]
+            offered = leaving and self._keep_offered(lost, [i for i, _name in parked])
+            answer = self._ask_unsaved_labels(names, keep=True) if offered else self._ask_unsaved_labels(names)
+            if answer == "keep":
+                return offered and self._keep_for_next_time()
             if answer == "save":
                 if not all(self._save_unsaved_label(i) for i in lost):
                     return False
@@ -1546,10 +1735,13 @@ class ViewerController(
         top = getattr(self._view, "winfo_toplevel", None)
         return top() if callable(top) else None
 
-    def _ask_unsaved_labels(self, names: list) -> Optional[str]:
+    def _ask_unsaved_labels(self, names: list, *, keep: bool = False) -> Optional[str]:
         from brkraw_viewer.ui.windows import unsaved_labels
 
-        return unsaved_labels.ask_unsaved_labels(self._dialog_parent(), names)
+        ask = unsaved_labels.ask_unsaved_labels
+        if keep and _takes_keep(ask):  # a replacement of the question without the answer "keep" is asked as before
+            return ask(self._dialog_parent(), names, keep=True)
+        return ask(self._dialog_parent(), names)
 
     def _save_unsaved_label(self, layer_id: str) -> bool:
         """Save... of one layer from the unsaved-labels question; False when canceled or failed."""
@@ -1581,7 +1773,7 @@ class ViewerController(
 
     def on_confirm_close(self) -> bool:
         """The window is about to close; False keeps it open."""
-        return self._confirm_drop_labels(waiting=True)
+        return self._confirm_drop_labels(waiting=True, leaving=True)
 
     def _restore_path_entry(self) -> None:
         """A canceled opening: the path entry shows what is still open."""
@@ -1681,6 +1873,8 @@ class ViewerController(
         self.__dict__.get("_style_scope", {}).pop(layer_id, None)
         self.__dict__.get("_layer_partial", set()).discard(layer_id)
         self._layer_editors.pop(layer_id, None)
+        for name in ("_layer_keys", "_layer_kept", "_layer_voxels", "_layer_source"):
+            self.__dict__.get(name, {}).pop(layer_id, None)
         self._layer_dirty.discard(layer_id)
         self._layer_carried.discard(layer_id)
         self._layer_held.pop(layer_id, None)
@@ -2278,6 +2472,7 @@ class ViewerController(
 
     def set_active_label_index(self, layer_id: str, index: int) -> None:
         self._layer_active_index[layer_id] = self._require_index(layer_id, index)
+        self._keep_mark()
 
     def add_label_index(self, layer_id: str) -> int:
         """Add the next free index (becomes the active one); ValueError when the dtype has no room."""
@@ -2290,6 +2485,7 @@ class ViewerController(
             raise ValueError(f"index: got {index}, expected <= {np.iinfo(data.dtype).max} for dtype {data.dtype}")
         self._layer_extra_indices.setdefault(layer_id, set()).add(index)
         self._layer_active_index[layer_id] = index
+        self._keep_mark()
         return index
 
     def remove_label_index(self, layer_id: str, index: int, confirm: Optional[bool] = None) -> bool:
@@ -2364,6 +2560,7 @@ class ViewerController(
         self._render_viewer_views()
 
     def _write_label_sidecar(self, layer_id: str, nifti_path: Union[str, Path]) -> Path:
+        self._keep_mark()  # the layer is saved to a file: it becomes clean
         table = self.label_table(layer_id)
         labeltable.write_itksnap(labeltable.itksnap_path(nifti_path), table)
         return labeltable.write_sidecar(nifti_path, table)
@@ -2482,8 +2679,27 @@ class ViewerController(
         return (axis, *(int(np.floor(pos[a] + 0.5)) for a in (axis, rest[0], rest[1])))
 
     def _paint_refresh(self, layer_id: str) -> None:
-        self._layer_label_colors.pop(layer_id, None)  # a new id needs a color
+        self._keep_voxels_changed(layer_id)
+        stroke = self._paint_stroke
+        if stroke is None or stroke["layer"] != layer_id:
+            self._layer_label_colors.pop(layer_id, None)  # exact again: the next draw reads the label
+        else:
+            self._add_stroke_color(layer_id)
         self._render_viewer_views()
+
+    def _add_stroke_color(self, layer_id: str) -> None:
+        """Inside a stroke the whole label is not read at each dab: the cached colors stay and get the one
+        being painted. An id erased meanwhile stays in the cache until the stroke ends."""
+        colors = self._layer_label_colors.get(layer_id)
+        editor = self._layer_editors.get(layer_id)
+        if colors is None or editor is None or editor.mode != "paint":
+            return
+        value = int(editor.label)
+        if value not in colors:
+            colors[value] = self._index_color(layer_id, value)  # the custom color first, else the palette's
+        cached = self.__dict__.get("_layer_label_present", {}).get(layer_id)
+        if cached is not None and cached[0] is colors and value not in cached[1]:
+            bisect.insort(cached[1], value)
 
     def viewer_paint_sources(self) -> list[tuple[str, str]]:
         """(id, name) of the image layers a threshold brush can read; the scan is "base"."""
@@ -2858,7 +3074,7 @@ class ViewerController(
     def _label_colors(self, layer: Layer, vol: np.ndarray) -> dict[int, tuple[int, int, int]]:
         colors = self._layer_label_colors.get(layer.id)
         if colors is None:
-            ids = [int(v) for v in np.unique(vol) if int(v) != 0]
+            ids = _label_ids(vol)
             colors = {v: labeltable.palette_color(v) for v in ids}
             colors.update(self._layer_custom_colors.get(layer.id, {}))
             self._layer_label_colors[layer.id] = colors
@@ -3035,6 +3251,7 @@ class ViewerController(
             return False
 
     def _render_viewer_views(self) -> None:
+        self._keep_mark()
         if self._view is None:
             return
         import numpy as np
@@ -3890,6 +4107,7 @@ class ViewerController(
 
     def _publish_rois(self) -> None:
         """Tell the view which ROIs to draw and list (an empty list clears both)."""
+        self._keep_mark()
         view = self._view
         st = self.state.viewer
         shown = (st.x_index, st.y_index, st.z_index)
@@ -5662,6 +5880,7 @@ class ViewerController(
 
     def _refresh_layer_list(self) -> None:
         """The Layers list (and the Crosshair card fed by it) after a change that draws nothing."""
+        self._keep_mark()
         refresh = getattr(self._view, "refresh_viewer_layers", None)
         if callable(refresh):
             refresh()
@@ -5678,6 +5897,7 @@ class ViewerController(
     def _drop_study_layers(self) -> None:
         """The study goes: every listed layer with its memory (one ``layer_removed`` each), and those on the way."""
         self._sl_jobs = None  # a late answer is released, not added over the next study
+        self._layer_turn_from = None
         self._nifti_pending().clear()
         self._clear_all_layers()
         self._refresh_labels_tab()
@@ -5717,7 +5937,7 @@ class ViewerController(
         ``keep_dataset`` (a NIfTI file of the tab): an open dataset stays open behind the image."""
         name, arr, aff, tr = self._check_array_input(data, affine, name, tr)
         # keep_dataset: nothing to ask here (the scan's layers wait; a file that is left asks in close_external)
-        if not keep_dataset and not self._confirm_drop_labels(waiting=self._dataset_open()):
+        if not keep_dataset and not self._confirm_drop_labels(waiting=self._dataset_open(), leaving=True):
             return
         began = time.perf_counter()
         debug_log.event("load", "external image start shape=%s", arr.shape)
@@ -5731,7 +5951,7 @@ class ViewerController(
                 self._park_study_view()
                 self._step_off_scan()
             else:
-                self.action_close_dataset()
+                self.action_close_dataset(asked=True)
         self._clear_timecourse()
         self._clear_frame_cache()
         self._clear_viewer_volume()
@@ -5837,7 +6057,10 @@ class ViewerController(
         if self._derived_name is None:
             if self._viewer_volume is None:
                 raise ValueError("show_derived: got no shown image, expected a shown scan or an external image")
+            stale = self._layer_turn_from is not None and self._settle_space()
             self._derived_snap = self._snapshot_scan_view()
+            if stale:
+                self._derived_snap["volume"] = None  # asked for again when the derived image closes
         self._derived_seq += 1
         self._clear_timecourse()
         self._clear_frame_cache()
@@ -5906,14 +6129,17 @@ class ViewerController(
 
     def action_open_dataset(self, path: Path) -> bool:
         """Open a study; False when unsaved labels kept the present one."""
-        if not self._confirm_drop_labels(waiting=True):
+        if not self._confirm_drop_labels(waiting=True, leaving=True):
             self._restore_path_entry()
             return False
         began = time.perf_counter()
+        self._keep_opening = True
         try:
             self._action_open_dataset_now(path)
             return True
         finally:
+            self._keep_opening = False
+            self._keep_say()
             debug_log.event("dataset", "open end ms=%.1f", (time.perf_counter() - began) * 1000.0)
 
     def _action_open_dataset_now(self, path: Path) -> None:
@@ -5924,6 +6150,9 @@ class ViewerController(
         another = was_open and (old_path is None or Path(old_path).resolve() != Path(path).resolve())
         # first of all: when it cannot be opened, the present study stays as it is, with its layers, ROIs and underlay
         summary = self.dataset.open_dataset(path)
+        self._keep_leave()  # before anything of the study before is dropped
+        if another or not was_open:
+            self._set_pose_hand(None)
         behind, self._scan_behind = self._scan_behind, None  # the scan behind a shown NIfTI goes with its dataset
         # before anything tells a listener: the state names the new study and no scan of the one before
         self.state.dataset.path = summary.path
@@ -5936,6 +6165,7 @@ class ViewerController(
         if another:
             self._sl_jobs = None  # image layers on the way are of the study before
             self._center_tag_of = None  # read again: the scan numbers in it are of the study before
+            self._center_unlinked = None
         if old_path and str(old_path) != str(path):
             self._send_reload(old_path)
         self._send_reload(path)
@@ -5966,6 +6196,7 @@ class ViewerController(
         self._sync_view()
         self._update_params_summary()
         self._update_subject_summary()
+        self._keep_open(summary.path)
         scan_entries = self.dataset.scan_entries()
         if scan_entries:
             # The study list and tree are drawn first; the first scan's image is requested from the
@@ -5976,7 +6207,7 @@ class ViewerController(
             except Exception:
                 pass
             try:
-                self.action_select_scan(scan_entries[0][0])
+                self.action_select_scan(self._keep_first_scan(scan_entries))
             except Exception as exc:
                 logger.warning("First scan could not be shown: %s", exc)
                 if self._view is not None:
@@ -5984,13 +6215,16 @@ class ViewerController(
         else:
             self._clear_viewer_volume(status="No image loaded.")
 
-    def action_close_dataset(self) -> None:
+    def action_close_dataset(self, *, asked: bool = False) -> None:
+        """``asked``: the step this is part of has asked about unsaved labels already."""
         if self._scan_behind is not None:
-            if self._confirm_drop_labels([], waiting=True):  # the shown file and its layers stay
+            if self._confirm_drop_labels([], waiting=True, leaving=True):  # the shown file and its layers stay
                 self._close_dataset_behind_nifti()
             return
-        if not self._confirm_drop_labels(waiting=True):
+        if not asked and not self._confirm_drop_labels(waiting=True, leaving=True):
             return
+        self._keep_leave()
+        self._set_pose_hand(None)
         self._end_derived(restore=False)
         self._reset_underlay()
         self.dataset.close_dataset()
@@ -6020,6 +6254,8 @@ class ViewerController(
 
     def _close_dataset_behind_nifti(self) -> None:
         """Close the dataset while a NIfTI is shown over it: the image and its layers stay."""
+        self._keep_leave()
+        self._set_pose_hand(None)
         self._scan_behind = None
         if self._ul_file is None:
             self._reset_underlay(render=True)  # a scan of this dataset
@@ -6073,6 +6309,7 @@ class ViewerController(
             self.action_select_reco(reco_id)
         else:
             self._emit_viewer_event("scan_changed", scan_id=int(scan_id), reco_id=None)
+        self._keep_mark()
 
     def action_select_reco(self, reco_id: int) -> None:
         logger.debug("Select reco: %s", reco_id)
@@ -6103,12 +6340,14 @@ class ViewerController(
             sid = self.state.dataset.selected_scan_id
             self._view.set_status(f"Selected scan {sid} reco {reco_id}")
         self._apply_subject_defaults_from_reco()
+        self._keep_apply_subject()
         if self._view is not None:
             self._view.set_reco_selected(int(reco_id))
         self._update_params_summary()
         self._update_subject_summary()
         self._refresh_convert_layout()
         self._request_viewer_volume()
+        self._keep_mark()
         self._emit_viewer_event("scan_changed", scan_id=self.state.dataset.selected_scan_id, reco_id=int(reco_id))
 
     # ----- MainWindow callback handlers -----
@@ -6194,6 +6433,7 @@ class ViewerController(
             self._view.set_status("Refreshed.")
 
     def on_close(self) -> None:
+        self._keep_leave(closing=True)  # while nothing is destroyed yet
         with self._main_lock:
             self._main_closed = True
             self._release_main_calls()
@@ -6438,15 +6678,21 @@ class ViewerController(
         logger.debug("Viewer flip change: %s=%s", axis, enabled)
         st = self.state.viewer
         axis_norm = (axis or "").lower()
-        if axis_norm == "x":
-            st.flip_x = bool(enabled)
-        elif axis_norm == "y":
-            st.flip_y = bool(enabled)
-        elif axis_norm == "z":
-            st.flip_z = bool(enabled)
+        # an answer on its way is of the old flips: with one, ask again instead of turning the held volume
+        loading = self._layer_turn_from is not None or self._viewer_job_id in self._pending_frame_requests
+
+        def flip() -> None:
+            if axis_norm == "x":
+                st.flip_x = bool(enabled)
+            elif axis_norm == "y":
+                st.flip_y = bool(enabled)
+            elif axis_norm == "z":
+                st.flip_z = bool(enabled)
+
+        self._turn(flip)
         self._park_rois()
         self._clear_frame_cache()
-        if self._viewer_raw_volume is not None:
+        if self._viewer_raw_volume is not None and not loading:
             affine = None
             sid = self.state.dataset.selected_scan_id
             rid = self.state.dataset.selected_reco_id
@@ -6493,6 +6739,7 @@ class ViewerController(
                 self._roi_after = None  # the flipped data is what is drawn now
                 self._update_viewer_indices_from_shape()
                 self._render_viewer_views()
+                self._finish_turn()
                 if self._convert_use_viewer_orientation:
                     self._sync_convert_orientation_from_viewer()
                 return
@@ -6500,6 +6747,8 @@ class ViewerController(
 
     def on_viewer_slicepack_change(self, value: int) -> None:
         self.close_derived()
+        if self._layer_turn_from is not None and self._settle_space():  # with the transform of the pack shown
+            self._clear_viewer_volume(status="No image loaded.")
         self.state.viewer.slicepack_index = int(value)
         self._park_rois()
         self._clear_frame_cache()
@@ -7042,18 +7291,37 @@ class ViewerController(
 
     def on_viewer_subject_reset(self) -> None:
         self.close_derived()
-        self._apply_subject_defaults_from_reco()
+
+        def reset() -> None:
+            self._set_pose_hand(None)
+            behind = self._scan_behind
+            if self.state.dataset.selected_scan_id is None and behind is not None:  # a file is shown
+                subject = self._recorded_subject(behind["scan"], behind["reco"])
+                if subject is not None:
+                    self.state.viewer.subject_type, self.state.viewer.subject_pose = subject
+                    self._show_subject()
+            else:
+                self._apply_subject_defaults_from_reco()
+
+        self._turn(reset)
+        self._keep_mark()
         if self._convert_use_viewer_orientation:
             self._sync_convert_orientation_from_viewer()
         self._request_viewer_volume()
 
     def on_viewer_subject_change(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
         self.close_derived()
-        self.state.viewer.subject_type = subject_type or None
-        if pose_primary and pose_secondary:
-            self.state.viewer.subject_pose = f"{pose_primary}_{pose_secondary}"
-        else:
-            self.state.viewer.subject_pose = None
+
+        def choose() -> None:
+            self.state.viewer.subject_type = subject_type or None
+            if pose_primary and pose_secondary:
+                self.state.viewer.subject_pose = f"{pose_primary}_{pose_secondary}"
+            else:
+                self.state.viewer.subject_pose = None
+            self._set_pose_hand((self.state.viewer.subject_type, self.state.viewer.subject_pose))
+
+        self._turn(choose)
+        self._keep_mark()
         if self._convert_use_viewer_orientation:
             self._sync_convert_orientation_from_viewer()
         if self.state.viewer.space == "subject_ras":
@@ -7127,30 +7395,16 @@ class ViewerController(
             )
 
     def _apply_subject_defaults_from_reco(self) -> None:
+        """The type and pose of the selected reco: those chosen by hand, else the recorded ones."""
         sid = self.state.dataset.selected_scan_id
         rid = self.state.dataset.selected_reco_id
         if sid is None or rid is None:
             return
-        scan = self.dataset.get_scan(sid)
-        if scan is None:
+        subject = self._pose_hand or self._recorded_subject(sid, rid)
+        if subject is None:
             return
-        
-        reco = scan.avail.get(rid)
-        visu_pars = getattr(reco, "visu_pars", None) if reco else None
-        if visu_pars is None:
-            return
-        subj_type, subj_pose = brkapi.affine_resolver.get_subject_type_and_position(visu_pars)
-        subj_type = subj_type or brkapi.DEFAULT_SUBJECT_TYPE
-        if subj_pose and "_" in subj_pose:
-            primary, secondary = subj_pose.split("_", 1)
-        else:
-            primary, secondary = "Head", "Supine"
-        self.state.viewer.subject_type = subj_type
-        self.state.viewer.subject_pose = f"{primary}_{secondary}"
-        if self._view is not None:
-            self._view.set_viewer_subject_values(subj_type, primary, secondary)
-        if self._convert_use_viewer_orientation:
-            self._sync_convert_orientation_from_viewer()
+        self.state.viewer.subject_type, self.state.viewer.subject_pose = subject
+        self._show_subject()
 
     def on_convert_submit(
         self,

@@ -23,11 +23,12 @@ from brkraw_viewer.core.layers import Layer
 #: Per-layer state of the controller: dicts keyed by layer id, sets of layer ids, single ids.
 _LAYER_DICTS = ("_layer_data", "_layer_label_colors", "_layer_custom_colors", "_layer_editors",
                 "_layer_label_names", "_layer_extra_indices", "_layer_active_index", "_layer_held",
-                "_style_scope", "_layer_label_present", "_label_values_cache", "_layer_lut_source", "_layer_3d")
+                "_style_scope", "_layer_label_present", "_label_values_cache", "_layer_lut_source", "_layer_3d",
+                "_layer_keys", "_layer_kept", "_layer_voxels", "_layer_source")
 _LAYER_SETS = ("_layer_dirty", "_layer_carried", "_layer_partial", "_paint_auto", "_nifti_layer_ids",
                "_cmap_chosen")
 _LAYER_IDS = ("_selected_layer_id", "_paint_last", "_labels_last_id", "_color_undo_layer")
-_UNDERLAY_STATE = ("_ul_choice", "_ul_file", "_underlay", "_ul_visible")
+_UNDERLAY_STATE = ("_ul_choice", "_ul_file", "_underlay", "_ul_visible", "_ul_note")
 _STYLE_STATE = ("cmap", "alpha", "interpolation", "window", "negative", "neg_cmap", "neg_window")
 _NAME_LIMIT = 24  # characters of a file name in the line about waiting ROIs
 
@@ -45,6 +46,7 @@ def _same_grid(a: tuple, b: tuple) -> bool:
 
 
 class WaitingMixin:
+    _roi_reserved: frozenset = frozenset()  # see keeping.py
     _park: Optional[dict] = None  # the parked study view, or None
     _return_view: Optional[dict] = None  # position to put back when the parked scan is loaded again
     _roi_after: Any = None  # the volume shown when ROIs were set aside: none returns while it is still shown
@@ -98,9 +100,10 @@ class WaitingMixin:
         self._roi_stamp(roi, self._roi_grid())
 
     def _roi_number(self) -> int:
-        """The lowest number no shown or waiting ROI has."""
+        """The lowest number no shown, waiting or kept (and not shown) ROI has."""
         number = 1
-        while f"R{number}" in self._rois or f"R{number}" in self._roi_waiting:
+        while (f"R{number}" in self._rois or f"R{number}" in self._roi_waiting
+               or f"R{number}" in self._roi_reserved):
             number += 1
         return number
 
@@ -241,6 +244,8 @@ class WaitingMixin:
             self.on_viewer_paint_release()
         if self._reg is not None:
             self.cancel_registration()
+        if self._layer_turn_from is not None:
+            self._settle_space()  # they wait in the orientation that was chosen
         st = self.state.viewer
         park = self._park
         if park is None:
@@ -293,8 +298,28 @@ class WaitingMixin:
         self._put_layer_state(park["state"])
         return park["layers"]
 
-    def _add_parked_layer(self, data: np.ndarray, affine: np.ndarray, name: str, partial: bool) -> None:
-        """An image layer that arrived for the parked scan."""
+    def _put_back_parked(self, grid: Any) -> None:
+        """The parked layers join the stack over the base of ``grid``; one of another Space is kept hidden.
+        Kept work that was not listed before (``report``) is told as an added layer."""
+        park = self._park
+        report = set(park.get("report", ())) if park is not None else set()
+        for lay in self._take_parked_layers():  # silently: they were never reported as removed
+            if lay.space != grid.space:
+                self._layer_held[lay.id] = (lay.space, bool(lay.visible))
+                lay.space, lay.visible = grid.space, False
+            self._layers.unpark([lay])
+            if lay.id in report:
+                self._layers._emit("layer_added", lay.id, {"index": self._layers.index(lay.id)})
+            self._refresh_space_lock()
+
+    def _drop_parked_layers(self, gone: list) -> None:
+        """``layer_removed`` for those of ``(index, layer)`` that were ever listed."""
+        unseen = self._park.get("report", set()) if self._park is not None else set()
+        self._layers.reserved.difference_update(lay.id for _i, lay in gone)
+        self._layers.drop_parked([(i, lay) for i, lay in gone if lay.id not in unseen])
+
+    def _add_parked_layer(self, data: np.ndarray, affine: np.ndarray, name: str, partial: bool) -> str:
+        """An image layer that arrived for the parked scan; returns its id."""
         park = self._park
         assert park is not None
         used = set(self._layers.ids()) | self._layers.reserved
@@ -309,6 +334,7 @@ class WaitingMixin:
         if partial:
             park["state"]["sets"].setdefault("_layer_partial", set()).add(lid)
         self._layers.reserved.add(lid)
+        return lid
 
     def _discard_waiting(self, *, keep_shown: bool = False) -> None:
         """The dataset goes: everything that waits goes with it (``keep_shown``: a file stays the image)."""
@@ -322,7 +348,8 @@ class WaitingMixin:
         self._publish_rois()
         self._push_nifti_back()
         if park is not None:
-            self._layers.drop_parked(list(enumerate(park["layers"], 1)))
+            unseen = park.get("report", set())  # kept work that waited for its first image was never listed
+            self._layers.drop_parked([(i, lay) for i, lay in enumerate(park["layers"], 1) if lay.id not in unseen])
 
     def _parked_dirty(self) -> list:
         """``[(id, name)]`` of the parked layers with unsaved edits."""
@@ -368,7 +395,7 @@ class WaitingMixin:
                 values.pop(lid, None)
         for values in park["state"]["sets"].values():
             values.difference_update(ids)
-        self._layers.drop_parked(gone)
+        self._drop_parked_layers(gone)
 
     # ----- what the window says -----
 

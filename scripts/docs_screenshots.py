@@ -10,14 +10,20 @@ STUDY is the unpacked BrkRaw/brkraw-dataset PV5.1 BOLD-EPI study folder (scan 11
 scan 9 TurboRARE). The real viewer (``MainWindow`` + ``ViewerController``) runs in a real Tk window; the
 worker functions answer in this process, as in tests/test_realdata_gui.py, whose helpers are mirrored
 here (that module imports pytest, which the run environment does not have).
-Writes layout-1x3, layout-2x2, layout-single, mosaic, 3d-mip, 3d-composite, roi-timecourse, layers-box and
-(0.6.0b2 window) viewer-timecourse-folded, roi-timecourse-add-roi, save-movie-dialog and extensions-menu as PNG files into DIR. layout-1x3 is the real "1x3" layout
-(three slice views in one row); every shot sets its layout itself.
+Writes 13 pictures as PNG files into DIR: layout-1x3, layout-2x2, layout-single, mosaic, 3d-mip, 3d-composite,
+roi-timecourse, layers-box, (0.6.0b2 window) viewer-timecourse-folded, roi-timecourse-add-roi,
+save-movie-dialog, extensions-menu and registration. layout-1x3 is the real "1x3" layout (three slice views in
+one row); every shot sets its layout itself. The layout pictures have the base row of the Layers box selected.
+The registration picture has no ROI and a folded Timecourse panel, so that the views are large.
+
+The study records Head_Supine for scan 11, but the rat lay prone. All pictures are taken in the true pose:
+space subject_ras, type Quadruped, position Head, pose Prone.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 import time
@@ -37,11 +43,14 @@ from brkraw_viewer.app.workers.protocol import (  # noqa: E402
     LoadVolumeRequest,
     TimecourseRequest,
 )
+from brkraw_viewer.core import registration as reg  # noqa: E402
 from brkraw_viewer.ui.main import MainWindow  # noqa: E402
+from brkraw_viewer.ui.tabs.viewer.registration_box import TAG as HANDLES_TAG  # noqa: E402
 
 EPI_SCAN = 11
 RARE_SCAN = 9
 GB = 1024 * 1024 * 1024
+TURN_CLEARANCE_PX = 12.0  # the pointer of the registration picture stays this far from all else
 
 
 def _read_param(file: Path, names: tuple):
@@ -159,6 +168,25 @@ def open_scan(g):
         raise RuntimeError(f"scan {EPI_SCAN} did not load")
 
 
+def check_pose(g, when: str) -> None:
+    """RuntimeError unless the viewer and its pose boxes hold the true pose."""
+    st, panel = g.ctrl.state.viewer, g.win.orientation
+    found = (st.space, st.subject_type, st.subject_pose)
+    shown = (panel._subject_type_var.get(), panel._pose_primary_var.get(), panel._pose_secondary_var.get())
+    if found != ("subject_ras", "Quadruped", "Head_Prone") or shown != ("Quadruped", "Head", "Prone"):
+        raise RuntimeError(f"the true pose does not hold {when}: space, type, pose = {found}, boxes show {shown}")
+
+
+def set_true_pose(g) -> None:
+    g.ctrl.on_viewer_space_change("subject_ras")
+    g.ctrl.on_viewer_subject_change("Quadruped", "Head", "Prone")
+    # a pick in the boxes shows itself; a call of the controller's function does not, so the boxes are set here
+    g.win.set_viewer_subject_values("Quadruped", "Head", "Prone")
+    if not g.pump(lambda: all(v._render_state is not None for v in g.views.values())):
+        raise RuntimeError("the views did not render in the true pose")
+    check_pose(g, "after it was set")
+
+
 def parse_size(text: str) -> tuple[int, int]:
     try:
         w, h = text.lower().split("x")
@@ -264,6 +292,7 @@ def capture_all(g, out: Path) -> list[Path]:
     s = Shots(g, out)
     ctrl, right = g.ctrl, g.right
     open_scan(g)  # scan 11, the EPI time series
+    set_true_pose(g)  # before the first picture
     g.win._path_var.set(g.study.name)  # study folder name only
     ctrl.start_full_load()  # the scan opens in preview (frame 0 only); ROI timecourse, movie need all frames
     g.pump(lambda: not ctrl._in_preview(), 120.0)
@@ -274,7 +303,8 @@ def capture_all(g, out: Path) -> list[Path]:
     ctrl.set_underlay(RARE_SCAN)
     g.pump(lambda: ctrl.underlay_data() is not None, 120.0)
 
-    # layouts
+    # layouts, with the base row selected: the Layer box shows its histogram
+    g.layers.select_base()
     right._layout.set_layout("1x3")
     s.settle()
     s.window("layout-1x3")
@@ -371,7 +401,94 @@ def capture_all(g, out: Path) -> list[Path]:
     s.settle(0.8)
     s.save("layers-box", grab(g.layers))
     ctrl.on_viewer_layer_3d(base, mode="Off")
+
+    registration_picture(s)  # taken last
     return s.written
+
+
+def turn_place(view, handles) -> tuple[int, int]:
+    """The canvas point of the turn zone inside the frame that is farthest from the circle, the squares, the
+    direction letters, the title and the edges of the frame and the canvas."""
+    _view_map, frame, places = handles.geometry("xy")
+    canvas = view._canvas
+    width, height = view.get_canvas_size()
+    circle = reg.move_circle(frame, (width, height))
+    items = list(view.direction_label_items().values())
+    if view._title_id is not None:
+        items.append(view._title_id)
+    boxes = [canvas.bbox(item) for item in items]
+    side_a, side_b = math.hypot(*frame.a), math.hypot(*frame.b)
+    best, place = 0.0, None
+    for x in range(0, width, 3):
+        for y in range(0, height, 3):
+            local = frame.local(x, y)
+            if local is None or reg.hit(frame, places, x, y, circle) != "turn":
+                continue
+            clearance = min(
+                (1.0 - abs(local[0])) * side_a, (1.0 - abs(local[1])) * side_b,
+                x, y, width - x, height - y,
+                math.hypot(x - circle.x, y - circle.y) - circle.radius,
+                *(math.hypot(x - px, y - py) for px, py in places.values()),
+                *(math.hypot(max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1)) for x0, y0, x1, y1 in boxes),
+            )
+            if clearance > best:
+                best, place = clearance, (x, y)
+    if place is None or best < TURN_CLEARANCE_PX:
+        raise RuntimeError(f"no clear turn zone on the canvas {width}x{height}: frame at {frame.center}, "
+                           f"circle {circle}, best clearance {best:.1f} px at {place}")
+    print(f"turn zone pointer at {place}, clearance {best:.1f} px, canvas {width}x{height}")
+    return place
+
+
+def registration_picture(s: Shots) -> None:
+    """Registration by hand (2x2): scan 9 as an image layer, the pointer in the turn zone of the X-Y view."""
+    g = s.g
+    ctrl, right, box = g.ctrl, g.right, g.layers
+    right._layout.set_layout("2x2")
+    # no ROI and a folded Timecourse panel: the views are as large as in layout-2x2 and show only the registration
+    for roi in ctrl.rois():
+        ctrl.on_viewer_timecourse_delete(roi["id"])  # as the close mark of its tab does
+    right.timecourse.fold()
+    s.settle()
+    if ctrl.rois() or right.timecourse.roi_keys() or not right.timecourse.folded:
+        raise RuntimeError(f"ROIs {ctrl.rois()} are left or the Timecourse panel is not folded")
+    before = [layer.id for layer in ctrl._layers]
+    option = next(o for o in ctrl.underlay_options() if o["scan_id"] == RARE_SCAN)
+    box.add_image_scan(option)  # + > Image layer > the scan
+    added = [layer.id for layer in ctrl._layers if layer.id not in before]
+    if len(added) != 1:
+        raise RuntimeError(f"one image layer of scan {RARE_SCAN} expected, got {added}")
+    layer_id = added[0]
+    if not g.pump(lambda: not ctrl._sl_jobs and all(v._render_state is not None for v in g.views.values()), 120.0):
+        raise RuntimeError(f"the image layer of scan {RARE_SCAN} did not load")
+    box.select_row(layer_id)
+    s.settle()
+    state = str(box.register_button.cget("state"))
+    if state != "normal":
+        raise RuntimeError(f"Register... is {state}: {box.register_tip.text}")
+    box.register_button.invoke()
+    s.settle()
+    handles = right._registration
+    if not handles.on:
+        raise RuntimeError("the Register... button did not start the registration")
+
+    view = g.views["xy"]
+    x, y = turn_place(view, handles)
+    canvas = view._canvas
+    canvas.event_generate("<Motion>", x=x, y=y)
+    s.settle(0.6)
+    hints = [canvas.itemcget(item, "text") for item in canvas.find_withtag(f"{HANDLES_TAG}:hint")
+             if canvas.type(item) == "text"]
+    if hints != [reg.zone_label("turn")]:
+        raise RuntimeError(f"the hint at ({x}, {y}) reads {hints}, expected {reg.zone_label('turn')!r}")
+    check_pose(g, "at the last picture")
+    s.window("registration")
+
+    ctrl.cancel_registration()
+    ctrl.on_viewer_layer_delete(layer_id)
+    s.settle()
+    if handles.on or layer_id in ctrl._layers.ids():
+        raise RuntimeError("the registration or its layer is still there after Cancel and removal")
 
 
 def main(argv=None) -> int:

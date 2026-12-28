@@ -214,7 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
@@ -238,7 +238,7 @@ jobs:
           PYTEST_ADDOPTS: "-p slowtk"
           SLOWTK_MS: "50"
         run: |
-          xvfb-run -a python scripts/gui_test_parts.py --part ${{ matrix.part }} --parts 8 -m gui
+          xvfb-run -a python scripts/gui_test_parts.py --part ${{ matrix.part }} --parts 12 -m gui
 
   # The one name to watch: green only when every job of this stage is green.
   tests-ok:

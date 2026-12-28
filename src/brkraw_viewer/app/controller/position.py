@@ -33,8 +33,7 @@ class PositionMixin:
         if self._viewer_volume is None:
             self._position_push()
             return
-        if self._center is not None:
-            self._center_sync()
+        self._center_sync()
         if self._position_mode == "zero" and self._center is None:
             self._center_note = None  # an old reason is not said again
             self._position_zero_here()
@@ -112,8 +111,7 @@ class PositionMixin:
         if form == "number":
             st = self.state.viewer
             return int(st.x_index), int(st.y_index), int(st.z_index)
-        if self._center is not None:
-            self._center_sync()
+        self._center_sync()
         if form == "zero" and self._center is None:
             raise ValueError("position: got no zero point, expected one (set_center or position = 'zero')")
         cursor = self._position_cursor()
@@ -177,8 +175,7 @@ class PositionMixin:
         """
         try:
             if self._viewer_volume is not None:
-                if self._center is not None:
-                    self._center_sync()
+                self._center_sync()
                 if self._position_mode == "zero" and self._center is None:
                     self._position_zero_here()
             state = self._position_state()

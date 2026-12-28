@@ -116,3 +116,17 @@ def test_state_is_saved_with_the_look(gui, monkeypatch, tmp_path):  # noqa: F811
     orient.set_expanded(False)
     assert gui.ctrl.apply_viewer_preset("o")
     assert orient.expanded
+
+
+def test_header_names_a_pose_chosen_by_hand(gui):  # noqa: F811
+    orient = gui.win.orientation
+    orient.set_by_hand("Head Prone")
+    assert _header(orient).endswith("Orientation: scanner, Head Prone by hand")
+    orient.set_flip_values(True, False, False)
+    assert _header(orient).endswith("Orientation: scanner, Head Prone by hand, flip X")
+    _settle(gui)
+    header = orient.section.header
+    assert header.winfo_reqwidth() <= orient.winfo_width()  # it wraps, nothing is cut
+    assert header.winfo_reqheight() <= header.winfo_height()  # the second line is seen whole
+    orient.set_by_hand("")
+    assert _header(orient).endswith("Orientation: scanner, flip X")

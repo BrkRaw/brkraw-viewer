@@ -220,6 +220,9 @@ def test_a_cut_name_keeps_its_marks(gui):  # noqa: F811
         if shown == whole:
             assert tip == "" and iid == base
             continue
-        assert shown.endswith("..." + marks), shown
-        assert whole.startswith(shown[:len(shown) - len(marks) - 3]) and tip == whole
-    assert str(tree.set(ids[0], "name")).endswith("... [3D]")
+        assert shown.endswith(marks), shown
+        head, dots, end = shown[:len(shown) - len(marks)].partition("...")
+        name = whole[:len(whole) - len(marks)]
+        assert dots and name.startswith(head) and name.endswith(end) and tip == whole, shown
+    cut = str(tree.set(ids[0], "name"))
+    assert "..." in cut and cut.endswith(" [3D]")

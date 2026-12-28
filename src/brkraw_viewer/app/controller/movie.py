@@ -84,10 +84,12 @@ class MovieMixin:
         return self._movie_titled(frame, str(info.get("label", info["index"])))
 
     def _movie_titled(self, frame: Any, text: str) -> Any:
-        ink = text_color(WHITE_HEX if self.viewer_background() == "white" else "#000000")
+        ground = WHITE_HEX if self.viewer_background() == "white" else "#000000"
+        ink = text_color(ground)
         if isinstance(frame, mv.ScaledFrame):  # the title goes on after the border lines
-            return mv.ScaledFrame(lambda s: mv.draw_title(frame.at_scale(s), text, ink, scale=s), frame.size)
-        return mv.draw_title(frame, text, ink)
+            return mv.ScaledFrame(
+                lambda s: mv.draw_title(frame.at_scale(s), text, ink, scale=s, backing=ground), frame.size)
+        return mv.draw_title(frame, text, ink, backing=ground)
 
     @staticmethod
     def _movie_frame(base: Any, window: Any, layers: Any, crosshair: Any, color: Any) -> Any:

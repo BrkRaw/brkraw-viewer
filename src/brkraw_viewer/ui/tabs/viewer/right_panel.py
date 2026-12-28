@@ -7,6 +7,7 @@ from typing import Optional
 from brkraw_viewer.core import movie as mv
 from brkraw_viewer.core import render3d as r3d
 from brkraw_viewer.ui.components.color_bar import ColorBar
+from brkraw_viewer.ui.components.column_fit import fit_name, style_font
 from brkraw_viewer.ui import icons
 from brkraw_viewer.utils import debug_log
 from brkraw_viewer.core.roi import RoiDrag, plane_axis, roi_extent
@@ -32,6 +33,8 @@ FRAME_SLIDER_MIN = 70
 AXIS_SLIDER_MIN = 70  # narrower than this side by side: the Y, Z and X boxes take two lines
 LOAD_BOX_PAD = 8
 LOAD_LINE_GAP = 10
+NAME_FLOOR_CHARS = 12  # what a name from the data under the views is sure of, in "0" widths
+FRAME_TEXT_FLOOR_CHARS = 20  # the same for the group indices of the shown frame
 NEEDS_FULL_LOAD = "needs Full load"  # tooltip of a control that is off in preview
 POSITION_CHARS = 7  # width of a slice field that shows mm ("-123.45"): fixed, so nothing jumps
 
@@ -277,6 +280,7 @@ class ViewerRightPanel(ttk.Frame):
             vp.bind_canvas("<Motion>", lambda e, p=plane: self._on_brush_cursor(p, e))
             vp.bind_canvas("<Motion>", lambda e, p=plane: self._registration.hover(p, e))
             vp.bind_canvas("<Leave>", lambda _e, p=plane: self._views[p].clear_brush_preview())
+            vp.bind_canvas("<Leave>", lambda _e, p=plane: self._registration.leave(p))
             vp.bind_canvas("<Enter>", lambda _e, p=plane: self._focus_canvas(p))
 
         # The bar is placed in a room whose requested width does not count the load box, so the width the box is
@@ -311,6 +315,12 @@ class ViewerRightPanel(ttk.Frame):
         self._fg_label = ttk.Label(frame_inner, textvariable=self._fg_label_var)
         self._fg_visible = False
         self._extra_names: tuple = ()
+        # names from the data: whole texts, and the tooltips that say them where they are cut
+        self._frame_name = ""
+        self._fg_text = ""
+        self._frame_name_tip = Tooltip(self._frame_name_label, "")
+        self._fg_tip = Tooltip(self._fg_label, "")
+        self._extra_name_labels: list = []  # (label, tooltip) of each extra dimension slider
 
         extra_frame = ttk.Frame(bottom_bar)
         extra_frame.grid(row=0, column=1, sticky="w", padx=(10, 0))
@@ -572,9 +582,9 @@ class ViewerRightPanel(ttk.Frame):
             fps = DEFAULT_FPS
         self._fps_var = tk.IntVar(master=self, value=fps)
         self._play_axis_var = tk.StringVar(master=self, value=mv.AXIS_LABELS[mv.DEFAULT_AXIS])
-        box = ttk.Frame(parent)
+        box = ttk.Frame(parent.master)  # a child of the bar, so that it can go to a line of its own
         gap = 2 if self._dense else 4
-        box.pack(side=tk.LEFT, padx=(2 * gap, 0))
+        box.pack(side=tk.LEFT, padx=(2 * gap, 0), in_=parent)
         self._play_box = box
         self.play_button = icon_button(box, "play", "Play", self._toggle_play)
         self.play_button.pack(side=tk.LEFT, padx=(0, gap))
@@ -1012,12 +1022,12 @@ class ViewerRightPanel(ttk.Frame):
             self._flatten_var.set(bool(state.get("flatten")))
         finally:
             self._suspend_callbacks = False
-        self._fg_label_var.set(str(state.get("label") or ""))
+        self._fg_text = str(state.get("label") or "")
+        self._fg_label_var.set(self._fg_text)
         self._extra_names = tuple(str(n) for n in (state.get("names") or ()))
-        name = str(state.get("frame_name") or "")
-        text = "Frame" if not name else f"Frame ({name})"
+        self._frame_name = str(state.get("frame_name") or "")
         try:
-            self._frame_name_label.configure(text=text)
+            self._frame_name_label.configure(text=f"Frame ({self._frame_name})" if self._frame_name else "Frame")
         except Exception:
             pass
         if visible != self._fg_visible:
@@ -1031,6 +1041,7 @@ class ViewerRightPanel(ttk.Frame):
         last = getattr(self, "_last_extra", None)
         if last and last[0]:
             self.set_extra_dims(*last)  # the sliders take the axis names brkraw resolved
+        self._place_load_box()  # the names are cut to their room
 
     def _on_extra_dim(self, index: int, value: str) -> None:
         if self._suspend_callbacks:
@@ -1096,6 +1107,7 @@ class ViewerRightPanel(ttk.Frame):
             self._registration.press(plane, event)
             return
         if self._window_button(button):
+            self._registration.leave(plane)  # a window drag moves the pointer without the hint
             self._window_press(event)
             return
         if mode == "selection":
@@ -1900,53 +1912,169 @@ class ViewerRightPanel(ttk.Frame):
             total += self._leaf_need(child) + self._pack_pad_x(child)
         return total
 
+    def _play_pad(self) -> int:
+        return 2 * (2 if self._dense else 4)  # left of the playback controls, on the Frame line
+
     def _frame_line_need(self) -> int:
-        """Width the Frame line asks without the load box and with the full slider; independent of the box."""
-        total = 0
+        """Width the Frame line asks without the load box and with the full slider; independent of where the
+        load box and the playback controls are."""
+        total = self._leaf_need(self._play_box) + self._play_pad()
         for slave in self._frame_inner.pack_slaves():
-            if slave is self._load_box:
+            if slave is self._load_box or slave is self._play_box:
                 continue
             total += self._leaf_need(slave) + self._pack_pad_x(slave)
         return total
 
-    def _place_load_box(self) -> None:
-        """Left of the Frame label when the line has room, else on its own line; nothing when it is empty.
+    def _extra_need(self) -> int:
+        """Width of the extra dimension rows side by side; independent of how they are stacked."""
+        return sum(self._leaf_need(row) + 10 for row in self._extra_frame_ref.winfo_children())
 
-        Only numbers that do not depend on where the box is are used (the room's width, requested widths of
-        the parts).
+    def _bar_names(self) -> list:
+        """The labels under the views that hold a name from the data: (label, tooltip, text before the name,
+        name, text after it, the text counted in the required width, the floor in characters)."""
+        name = self._frame_name
+        parts = [(self._frame_name_label, self._frame_name_tip, "Frame (" if name else "Frame", name,
+                  ")" if name else "", "Frame", NAME_FLOOR_CHARS)]
+        if self._fg_label.winfo_manager():
+            head, equals, tail = self._fg_text.partition(" = ")
+            parts.append((self._fg_label, self._fg_tip, head + equals, tail, "", head, FRAME_TEXT_FLOOR_CHARS))
+        if self._extra_frame_ref.winfo_manager():
+            for index, (label, tip) in enumerate(self._extra_name_labels):
+                parts.append((label, tip, "", self._extra_labels[index], "", f"Dim {index + 5}", NAME_FLOOR_CHARS))
+        return parts
+
+    def _fit_bar_names(self, need: int, width: int) -> int:
+        """Cut the names under the views to their room and return ``need`` with no name counted.
+
+        The bar asks for that width, so no name widens the window. A name takes its share of what the bar has
+        beyond it (``width``), and not less than its floor: the Frame slider and the lines below give that."""
+        parts = self._bar_names()
+        font = style_font(self._frame_name_label, "TLabel", "TkDefaultFont")
+
+        def shown(label) -> str:  # a label with a textvariable has no "text" of its own
+            return self._fg_label_var.get() if label is self._fg_label else str(label.cget("text"))
+
+        bare = need
+        for label, _tip, _before, _name, _after, counted, _floor in parts:
+            bare -= font.measure(shown(label)) - font.measure(counted)
+        named = sum(1 for part in parts if part[3])
+        spare = max(0, width - bare) // max(named, 1)
+        for label, tip, before, name, after, counted, floor in parts:
+            whole = text = before + name + after
+            room = font.measure(counted) + max(font.measure("0" * floor), spare)
+            if name and font.measure(whole) > room:
+                text = fit_name(before, name, after, font, room)
+            tip.text = whole if text != whole else ""
+            if shown(label) == text:
+                continue
+            if label is self._fg_label:
+                self._fg_label_var.set(text)
+            else:
+                label.configure(text=text)
+        return bare
+
+    def _place_load_box(self) -> None:
+        """Place the parts under the views so that every control is whole.
+
+        The load box is left of the Frame label when the line has room, else on its own line. The Frame slider
+        gives what is still missing, down to ``FRAME_SLIDER_MIN``. When that is not enough, the extra
+        dimensions and Slicepack go below, then the playback controls. Only numbers that do not depend on
+        where the parts are now are used (the room's width, requested widths of the parts).
         """
-        box, bar, scale = self._load_box, self._bottom_bar, self._frame_scale
-        inner = self._frame_line_need()
-        extra = self._leaf_need(self._extra_frame_ref) if self._extra_frame_ref.winfo_manager() else 0
-        pack = self._leaf_need(self._slicepack_ref) if self._slicepack_ref.winfo_manager() else 0
-        shown = bool(self._extra_frame_ref.winfo_manager() or self._slicepack_ref.winfo_manager())
-        need = inner + extra + pack + (LOAD_LINE_GAP if shown else 0)
-        notice = int(self._load_notice.winfo_reqwidth()) if str(self._load_notice.cget("text")) else 0
-        self._bar_room.configure(width=max(need, notice))
-        width = int(self._bar_room.winfo_width())
+        box, scale = self._load_box, self._frame_scale
         content = self._load_box_has_content()
-        length, wrap = FRAME_SLIDER_FULL, False
-        if content and width > 1:
-            missing = need + self._leaf_need(box) + (LOAD_BOX_PAD // 2 if self._dense else LOAD_BOX_PAD) - width
-            if missing > 0:
-                if FRAME_SLIDER_FULL - missing >= FRAME_SLIDER_MIN:
-                    length = FRAME_SLIDER_FULL - missing
-                else:
+        box_need = self._leaf_need(box) + (LOAD_BOX_PAD // 2 if self._dense else LOAD_BOX_PAD) if content else 0
+        has_extra = bool(self._extra_frame_ref.winfo_manager())
+        has_pack = bool(self._slicepack_ref.winfo_manager())
+        extra = self._extra_need() if has_extra else 0
+        pack = self._leaf_need(self._slicepack_ref) if has_pack else 0
+        side = extra + pack + (LOAD_LINE_GAP if has_extra or has_pack else 0)
+        need = self._frame_line_need() + side
+        width = int(self._bar_room.winfo_width())
+        bare = self._fit_bar_names(need, width - box_need)
+        extra = self._extra_need() if has_extra else 0  # with the names as they are now
+        side = extra + pack + (LOAD_LINE_GAP if has_extra or has_pack else 0)
+        need = self._frame_line_need() + side
+        notice = int(self._load_notice.winfo_reqwidth()) if str(self._load_notice.cget("text")) else 0
+        self._bar_room.configure(width=max(bare, notice))
+        width = int(self._bar_room.winfo_width())
+        give = FRAME_SLIDER_FULL - FRAME_SLIDER_MIN
+        missing, wrap, side_below, play_below = 0, False, False, False
+        if width > 1:
+            missing = need - width
+            if content:
+                with_box = missing + box_need
+                if with_box > give:
                     wrap = True
+                else:
+                    missing = with_box
+            if missing > give and side:
+                side_below = True
+                missing -= side
+            if missing > give and self._frame_row.winfo_manager() == "pack":
+                play_below = True
+                missing -= self._leaf_need(self._play_box) + self._play_pad()
+        length = FRAME_SLIDER_FULL - max(0, min(missing, give))
         if int(scale.cget("length")) != length:
             scale.configure(length=length)
         self._load_wrapped = wrap
+        self._place_play_box(play_below)
+        self._place_side_boxes(side_below, width, extra, pack)
         if not content:
             box.pack_forget()
             box.grid_forget()
         elif wrap:
             if box.winfo_manager() != "grid":
                 box.pack_forget()
-                box.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0), in_=bar)
+                box.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0), in_=self._bottom_bar)
         elif box.winfo_manager() != "pack":
             box.grid_forget()
             ref = self._frame_row if self._frame_row.winfo_manager() == "pack" else self._play_box
             box.pack(side=tk.LEFT, padx=(0, 4 if self._dense else 8), before=ref)
+
+    def _place_play_box(self, below: bool) -> None:
+        """The playback controls on the Frame line, or on the line under it."""
+        play = self._play_box
+        if below:
+            if play.winfo_manager() != "grid":
+                play.pack_forget()
+                play.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0), in_=self._bottom_bar)
+        elif play.winfo_manager() != "pack":
+            play.grid_forget()
+            # before the frame group toggle and label, which follow the playback controls
+            after = [w for w in self._frame_inner.pack_slaves() if w in (self._flatten_check, self._fg_label)]
+            where = {"before": after[0]} if after else {"in_": self._frame_inner}
+            play.pack(side=tk.LEFT, padx=(self._play_pad(), 0), **where)
+
+    def _place_side_boxes(self, below: bool, width: int, extra: int, pack: int) -> None:
+        """Extra dimensions and Slicepack right of the Frame line, or under it (side by side when they fit)."""
+        rows = self._extra_frame_ref.winfo_children()
+        stacked = below and len(rows) > 1 and extra > width
+        for index, row in enumerate(rows):
+            self._regrid(row, row=index if stacked else 0, column=0 if stacked else index)
+        if self._extra_frame_ref.winfo_manager():
+            if below:
+                self._regrid(self._extra_frame_ref, row=3, column=0, columnspan=4, padx=0, pady=(4, 0))
+            else:
+                self._regrid(self._extra_frame_ref, row=0, column=1, columnspan=1, padx=(10, 0), pady=0)
+        if not self._slicepack_ref.winfo_manager():
+            return
+        if not below:
+            self._regrid(self._slicepack_ref, row=0, column=2, columnspan=1, sticky="e", pady=0)
+        elif not extra:
+            self._regrid(self._slicepack_ref, row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        elif extra + pack + LOAD_LINE_GAP <= width:
+            self._regrid(self._slicepack_ref, row=3, column=0, columnspan=4, sticky="e", pady=(4, 0))
+        else:
+            self._regrid(self._slicepack_ref, row=4, column=0, columnspan=4, sticky="w", pady=(4, 0))
+
+    @staticmethod
+    def _regrid(widget, **options) -> None:
+        """Grid ``widget`` again only when its cell changes (no layout work, no loop)."""
+        info = widget.grid_info()
+        if any(str(info.get(key)) != str(options[key]) for key in ("row", "column", "columnspan", "sticky")
+               if key in options):
+            widget.grid(**options)
 
     def set_load_state(self, state: dict) -> None:
         """``mode`` none / preview / loading; ``frames`` N; ``percent`` of a running Full load; ``notice``."""
@@ -1975,7 +2103,7 @@ class ViewerRightPanel(ttk.Frame):
         notice = str(state.get("notice", "") or "")
         self._load_notice.configure(text=notice)
         if notice:
-            self._load_notice.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+            self._load_notice.grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
         else:
             self._load_notice.grid_forget()
         self._load_mode = mode
@@ -1994,7 +2122,8 @@ class ViewerRightPanel(ttk.Frame):
         if self._frames_count <= 1:
             self._frame_row.pack_forget()  # the playback controls stay: they can step a slice axis
         else:
-            self._frame_row.pack(side=tk.LEFT, before=self._play_box)
+            after = [w for w in self._frame_inner.pack_slaves() if w not in (self._load_box, self._frame_row)]
+            self._frame_row.pack(side=tk.LEFT, **({"before": after[0]} if after else {}))
         self._frame_box.grid()
         self._sync_load_gate()
         if self._slicepacks_count <= 1:
@@ -2012,6 +2141,7 @@ class ViewerRightPanel(ttk.Frame):
                 widget.destroy()
             self._extra_dim_vars = []
             self._extra_dim_scales = []
+            self._extra_name_labels = []
             self._extra_frame.grid_remove()
             self._place_load_box()
             return
@@ -2022,6 +2152,7 @@ class ViewerRightPanel(ttk.Frame):
                 widget.destroy()
             self._extra_dim_vars = []
             self._extra_dim_scales = []
+            self._extra_name_labels = []
             for idx, size in enumerate(sizes):
                 var = tk.IntVar(master=self, value=0)
                 row, scale = self._create_slider_row(
@@ -2029,6 +2160,8 @@ class ViewerRightPanel(ttk.Frame):
                     lambda v, i=idx: self._on_extra_dim(i, v), length=160
                 )
                 row.grid(row=0, column=idx, sticky="w", padx=(0, 10))
+                name_label = row.winfo_children()[0]
+                self._extra_name_labels.append((name_label, Tooltip(name_label, "")))
                 self._extra_dim_vars.append(var)
                 self._extra_dim_scales.append(scale)
         for idx, size in enumerate(sizes):

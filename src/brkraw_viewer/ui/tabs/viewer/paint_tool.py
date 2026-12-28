@@ -17,7 +17,7 @@ from tkinter import font as tkfont
 from typing import Callable, Optional
 
 from brkraw_viewer.ui.components import color_picker
-from brkraw_viewer.ui.components.column_fit import ellipsize
+from brkraw_viewer.ui.components.column_fit import fit_name
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row
 from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, ROW_GAP, empty_hint_style, scaled, two_columns
@@ -623,6 +623,7 @@ class PaintTool:
         # the layer the table, Undo, Save and Plot work on (also while another row is selected in Layers)
         self.layer_label = ttk.Label(box, text="", width=1, anchor="w")
         self.layer_label.grid(row=0, column=0, sticky="ew")
+        self.layer_tip = Tooltip(self.layer_label, "")
         self.layer_label.bind("<Configure>", lambda _e: self._show_layer_name(), add="+")
         cols = ("index", "name", "voxels", "visible")
         self.table = ttk.Treeview(box, columns=cols, show="tree headings", height=5, selectmode="browse")
@@ -658,13 +659,15 @@ class PaintTool:
         icon_row(self.bar, row)
 
     def _show_layer_name(self) -> None:
-        """The name of the layer above the table, cut with "..." when the line is too short."""
+        """The name of the layer above the table, cut in its middle when the line is too short."""
         try:
-            text = f"Layer: {self._layer_name}" if self._layer_name else ""
+            whole = text = f"Layer: {self._layer_name}" if self._layer_name else ""
             width = int(self.layer_label.winfo_width())
             if text and width > 1:
                 name = str(self.layer_label.cget("font") or "TkDefaultFont")
-                text = ellipsize(text, tkfont.Font(root=self.layer_label, name=name, exists=True), width - 4)
+                font = tkfont.Font(root=self.layer_label, name=name, exists=True)
+                text = fit_name("Layer: ", self._layer_name, "", font, width - 4)
+            self.layer_tip.text = self._layer_name if text != whole else ""
             self.layer_label.configure(text=text)
         except tk.TclError:
             pass

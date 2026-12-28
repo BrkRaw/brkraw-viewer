@@ -223,6 +223,9 @@ class ViewportCanvas(ttk.Frame):
         self._lasso_outline: Optional[tuple] = None  # (points, closed, color) of the lasso / polygon drawn
         self.handle_painter: Optional[Callable[[], None]] = None  # draws the registration frame after the image
         self._draft: Optional[dict] = None  # what a drag keeps (draft_draw)
+        # colors a part of the screen picture before Tk gets it; set only during a turn drag
+        self.picture_tint: Optional[Callable[[Image.Image], Image.Image]] = None
+        self._picture: Optional[Image.Image] = None  # the screen picture, without the tint
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
         self._focus_rc: Optional[Tuple[int, int]] = None
@@ -349,9 +352,16 @@ class ViewportCanvas(ttk.Frame):
         resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
         pic = Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample)
         pic = self._with_borders(pic, (img_h, img_w))
-        out = Image.new("RGB", (cw, ch), (255, 255, 255) if self._background == WHITE_HEX else (0, 0, 0))
+        ground = (255, 255, 255) if self._background == WHITE_HEX else (0, 0, 0)
+        out = Image.new("RGB", (cw, ch), ground)
         out.paste(pic, (int(ox), int(oy)))
         draw = ImageDraw.Draw(out)
+        if title and self._last_title:  # the backing of the title: under the ROI outlines
+            mask = Image.new("L", out.size)
+            ImageDraw.Draw(mask).text(self._title_xy, self._last_title, fill=255)
+            box = mask.getbbox()
+            if box:
+                draw.rectangle((box[0] - 2, box[1] - 2, box[2] + 1, box[3] + 1), fill=ground)
         for shape, r0, r1, c0, c1, color, label in self._roi_shapes:  # the persistent ROI outlines, not a preview
             x0, x1 = ox + c0 * tw / img_w, ox + c1 * tw / img_w
             y0, y1 = oy + (img_h - r1) * th / img_h, oy + (img_h - r0) * th / img_h
@@ -409,7 +419,8 @@ class ViewportCanvas(ttk.Frame):
 
         picture = np.flipud(base_rgb)
         if self.capture_title:
-            picture = draw_title(np.array(picture), self.capture_title, text_color(self._background))
+            picture = draw_title(np.array(picture), self.capture_title, text_color(self._background),
+                                 backing=self._background)
         pil_img = Image.fromarray(picture, mode="RGB")
         out_path = Path(path)
         try:
@@ -812,6 +823,17 @@ class ViewportCanvas(ttk.Frame):
         x, y = self._canvas.coords(self._title_id)
         self._title_xy = (int(x), int(y))
 
+    def _draw_title_backing(self) -> None:
+        """A rectangle in the background color directly under the title, where the title now is: everything
+        drawn later (crosshair, ROI outlines, registration marks) lies above both."""
+        if self._title_id is None:
+            return
+        box = self._canvas.bbox(self._title_id)
+        if box:
+            rect = self._canvas.create_rectangle(box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2,
+                                                 fill=str(self._canvas.cget("background")), outline="")
+            self._canvas.tag_lower(rect, self._title_id)
+
     def _raise_direction_labels(self) -> None:
         """Keep the labels (rectangle under text) above the crosshair, ROI outlines and image."""
         if not self._dir_label_ids:
@@ -1129,6 +1151,7 @@ class ViewportCanvas(ttk.Frame):
 
         self._rendered_size = self._render_key()
         self._draft = None
+        self._picture = None
         self._canvas.delete("all")
         # After delete("all"), all canvas items are gone - reset stored ids so layers recreate.
         self._img_id = None
@@ -1233,13 +1256,14 @@ class ViewportCanvas(ttk.Frame):
         pil_img = pil_img.resize((tw, th), resample)
         pil_img = self._with_borders(pil_img, base.shape[:2])
 
-        self._tk_img = ImageTk.PhotoImage(pil_img, master=self._canvas)
         ox = base_ox
         oy = base_oy
         ox = int(round(float(ox) + self._pan_offset[0]))
         oy = int(round(float(oy) + self._pan_offset[1]))
         self._render_state = (int(base.shape[0]), int(base.shape[1]), int(ox), int(oy), int(tw), int(th))
         self._rendered_size = used_key
+        self._picture = pil_img
+        self._tk_img = ImageTk.PhotoImage(self._tinted(pil_img), master=self._canvas)
 
         self._img_id = self._canvas.create_image(ox, oy, anchor="nw", image=self._tk_img)
 
@@ -1255,6 +1279,7 @@ class ViewportCanvas(ttk.Frame):
             )
         self._draw_direction_labels(cw, ch)
         self._move_title_off_labels()
+        self._draw_title_backing()
 
         if self._show_crosshair and self._crosshair_rc is not None:
             self._draw_crosshair(self._crosshair_rc[0], self._crosshair_rc[1])
@@ -1324,7 +1349,16 @@ class ViewportCanvas(ttk.Frame):
             for where, colors, under_borders in cache["lines_over"]:
                 if under_borders == outlines:
                     out[where] = colors
-        self._tk_img.paste(Image.fromarray(out, mode="RGB"))
+        self._picture = Image.fromarray(out, mode="RGB")
+        self.repaint_picture()
+
+    def _tinted(self, picture: Image.Image) -> Image.Image:
+        return picture if self.picture_tint is None else self.picture_tint(picture)
+
+    def repaint_picture(self) -> None:
+        """Hand the screen picture to Tk again, with ``picture_tint`` as it is now."""
+        if self._picture is not None and self._tk_img is not None:
+            self._tk_img.paste(self._tinted(self._picture))
 
     def _draft_prepare(self, state: tuple, parts: list, under: list, over: list) -> dict:
         """What stays during a drag, at the size on the screen (top row first)."""

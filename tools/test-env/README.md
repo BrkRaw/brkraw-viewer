@@ -90,7 +90,7 @@ when its base is `main` or it has the label `release`; a run by hand is `full`. 
 | --- | --- | --- |
 | `pytest` | `pytest -q -m "not gui"` in one (`small`: Python 3.12, pytest 8), two (`middle`) or eight (`full`) environments | all |
 | `gui` | `-m gui` in four parts (`scripts/gui_test_parts.py`), balanced by `scripts/gui_seconds.json` | all |
-| `gui-slow` | `-m gui` in eight parts, with every Tk callback 50 ms late | `full` only |
+| `gui-slow` | `-m gui` in twelve parts, with every Tk callback 50 ms late | `full` only |
 
 The sessions here run the whole suite each, so they cover more than the CI jobs of the same name. The stage
 does not apply here: you name the sessions to run.

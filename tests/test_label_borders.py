@@ -105,6 +105,7 @@ def test_label_rgba_lookup_gives_the_colors_of_the_loop(keys):
     np.testing.assert_array_equal(a, np.where(mask, 0.5, 0.0).astype(np.float32))
 
 
+@pytest.mark.speed
 def test_borders_of_a_large_plane_with_many_labels_are_fast():
     ids = np.arange(1, 1201).reshape(30, 40)
     lab = np.kron(ids, np.ones((18, 13), np.int64))[:512, :512]
@@ -278,7 +279,11 @@ def test_saved_mosaic_frame_shows_the_distance_text_and_the_borders(ctrl, tmp_pa
     from PIL import Image
 
     ctrl.state.viewer.show_crosshair = False
-    _with_label(ctrl, borders=True, border_color="#00ff00")
+    # large slices: the backing of the text covers only a corner of the tile, the border lines stay in the frame
+    load(ctrl, np.random.default_rng(3).integers(0, 1000, size=(64, 64, 5)).astype(np.float32))
+    grid = ctrl._display_grid()
+    ctrl._add_array_layer(_label_volume(grid.shape), grid.affine, name="atlas", kind="label", borders=True,
+                          border_color="#00ff00")
     ctrl.viewer_api.view.set_center(*(ctrl._display_grid().affine @ [0.0, 0.0, 1.0, 1.0])[:3])
     tiles = ctrl.viewer_mosaic_tiles("z", [1, 2])
     assert all(t["label"].endswith("mm") for t in tiles)
@@ -289,7 +294,7 @@ def test_saved_mosaic_frame_shows_the_distance_text_and_the_borders(ctrl, tmp_pa
     width = saved.shape[1] // 2
     for i, tile in enumerate(tiles):
         lines = mv.plane_rgb(tile["base"], tile["window"], tile["layers"], scale=6)
-        expect = mv.draw_title(lines, tile["label"], ink, scale=6)
+        expect = mv.draw_title(lines, tile["label"], ink, scale=6, backing="#000000")
         np.testing.assert_array_equal(saved[:, i * width:(i + 1) * width], expect)
         assert (expect == (0, 255, 0)).all(axis=2).any()  # borders
         assert not np.array_equal(expect, lines)  # the distance text

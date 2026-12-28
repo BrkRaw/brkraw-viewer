@@ -269,8 +269,8 @@ def test_u5_without_underlay_the_array_is_drawn_as_it_is(ctrl):
         np.testing.assert_array_equal(a, array[..., 3])
 
 
-@pytest.mark.parametrize("kind", ["param-linear", "rgba-linear", "rgba-nearest"])
-def test_u5_cost_of_one_overlay_over_an_underlay_at_256(ctrl, capsys, kind):
+def _overlay_over_underlay(ctrl, kind):
+    """One overlay over a 256 x 256 underlay; returns the time of each of 15 compositions."""
     shape = (128, 128, 8)
     _scan(ctrl, shape)
     _underlay(ctrl, FINE, (256, 256, 16))
@@ -290,7 +290,21 @@ def test_u5_cost_of_one_overlay_over_an_underlay_at_256(ctrl, capsys, kind):
         composite_over(base, layers)
         times.append(time.perf_counter() - start)
     assert layers
-    ms = 1000.0 * float(np.median(times))
+    return times
+
+
+U5_KINDS = ["param-linear", "rgba-linear", "rgba-nearest"]
+
+
+@pytest.mark.parametrize("kind", U5_KINDS)
+def test_u5_one_overlay_is_composed_over_an_underlay_at_256(ctrl, kind):
+    _overlay_over_underlay(ctrl, kind)
+
+
+@pytest.mark.speed
+@pytest.mark.parametrize("kind", U5_KINDS)
+def test_u5_cost_of_one_overlay_over_an_underlay_at_256(ctrl, capsys, kind):
+    ms = 1000.0 * float(np.median(_overlay_over_underlay(ctrl, kind)))
     with capsys.disabled():  # the number belongs in the check log
         print(f"\noverlay over underlay, 256 x 256, {kind}: {ms:.2f} ms per view")
     assert ms <= 15.0

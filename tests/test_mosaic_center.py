@@ -264,7 +264,8 @@ def test_movie_tile_carries_the_text():
     plain = ctrl.viewer_movie_tile(info)
     labeled = ctrl.viewer_movie_tile(dict(info, label="+1.0 mm"))
     ink = text_color("#000000")  # the default view background is black
-    assert np.array_equal(labeled, mv.draw_title(np.zeros_like(plain), "+1.0 mm", ink))
+    assert np.array_equal(labeled, mv.draw_title(np.zeros_like(plain), "+1.0 mm", ink,
+                                                  backing="#000000"))
     assert plain.any() and not np.array_equal(plain, labeled)
 
 

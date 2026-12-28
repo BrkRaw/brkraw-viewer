@@ -18,11 +18,13 @@ from .nifti_navigator import NiftiNavigator
 from .orientation import OrientationSection
 from .tabs import TabsArea
 from .status import StatusBar
+from .work_bar import WorkBar
 from brkraw_viewer.ui.windows.task_progress import TaskProgressWindow
 from brkraw_viewer.ui.windows.worker_log import WorkerLogWindow
 from brkraw_viewer.ui.windows.study_info import StudyInfoWindow
 from brkraw_viewer.ui.windows.registry_window import RegistryWindow
 from brkraw_viewer.ui.windows.pv_session import PvSessionWindow
+from brkraw_viewer.ui.windows.kept_work import KeptWorkWindow
 
 
 def _cancel_delayed_calls(interp: Any) -> None:
@@ -53,6 +55,7 @@ class MainWindow(ttk.Frame):
         self._task_window: Optional[TaskProgressWindow] = None
         self._worker_log_window: Optional[WorkerLogWindow] = None
         self._pv_window: Optional[PvSessionWindow] = None
+        self.kept_work_window: Optional[KeptWorkWindow] = None
 
         self._build()
         self.pack(fill="both", expand=True)
@@ -77,6 +80,8 @@ class MainWindow(ttk.Frame):
             on_open_nifti_file=getattr(self._cb, "on_open_nifti_file", None),
             on_open_pv_session=getattr(self._cb, "on_open_pv_session", None),
             preset_callbacks=self._cb if hasattr(self._cb, "viewer_preset_names") else None,
+            on_open_kept_work=getattr(self._cb, "on_open_kept_work", None),
+            kept_work_enabled=getattr(self._cb, "kept_work_enabled", None),
         )
         self.top.pack(side="top", fill="x")
 
@@ -98,6 +103,9 @@ class MainWindow(ttk.Frame):
         # Status bar: packed before the body so it is never the widget that loses space.
         self.status = StatusBar(self, status_var=self._status_var, on_open_worker_log=self._open_worker_log)
         self.status.pack(side="bottom", fill="x")
+        # The note about the kept work: a line above the status bar, packed only while it says something.
+        self.work_bar = WorkBar(self, on_start_fresh=getattr(self._cb, "on_start_fresh", None),
+                                on_earlier=getattr(self._cb, "on_open_kept_work", None))
 
         # Body: left sidebar + right tabs
         body = ttk.Frame(self, padding=(10, 4, 10, 10))
@@ -360,7 +368,11 @@ class MainWindow(ttk.Frame):
         _cancel_delayed_calls(interp)
 
     def _required_width(self) -> int:
-        """Width at which the side panel and a minimum viewport width fit (0 when unknown)."""
+        """Width at which the side panel with a minimum viewport and the subject bar fit (0 when unknown)."""
+        try:
+            bar_w = int(self.subject.min_width())
+        except Exception:
+            bar_w = 0
         try:
             top = self.tabs.get_tab("Viewer")._tab_instance.top  # type: ignore[attr-defined]
             box_w = int(top.required_width())
@@ -368,9 +380,9 @@ class MainWindow(ttk.Frame):
             chrome = int(self.winfo_toplevel().winfo_width()) - tab_w
             if tab_w <= 1 or chrome < 0:
                 chrome = int(self._left.winfo_reqwidth()) + 60
-            return box_w + chrome
+            return max(box_w + chrome, bar_w)
         except Exception:
-            return 0
+            return bar_w
 
     def _finalize_geometry(self) -> None:
         # Make the initial toplevel big enough for the side panel, a minimum view width and all children, but never larger
@@ -614,6 +626,29 @@ class MainWindow(ttk.Frame):
 
     def set_status(self, text: str) -> None:
         self._status_var.set(text)
+
+    def status_text(self) -> str:
+        """The message the status bar shows now."""
+        return str(self._status_var.get())
+
+    # -- the kept work of the study
+    def set_work_note(self, text: str, *, fresh: Optional[str] = None, earlier: bool = False) -> None:
+        """The line above the status bar ("" hides it). ``fresh``: None without the button Start fresh, "" with
+        it, else why it is disabled; ``earlier``: with the button Earlier work..."""
+        self.work_bar.show(text, fresh=fresh, earlier=earlier)
+
+    def set_work_fresh(self, why: str) -> None:
+        """The button Start fresh of that line: enabled (""), else disabled for ``why``."""
+        self.work_bar.set_fresh(why)
+
+    def open_kept_work(self, **kw: Any) -> None:
+        self.close_kept_work()
+        self.kept_work_window = KeptWorkWindow(self.winfo_toplevel(), **kw)
+
+    def close_kept_work(self) -> None:
+        window, self.kept_work_window = self.kept_work_window, None
+        if window is not None:
+            window.destroy()
 
     def set_subject_summary(self, *, study_id: str, subject_id: str, study_date: str) -> None:
         self._study_id_var.set(study_id)
@@ -970,6 +1005,9 @@ class MainWindow(ttk.Frame):
         target = getattr(tab, "_tab_instance", None)
         if target is not None and hasattr(target, "set_status"):
             target.set_status(text)
+
+    def set_viewer_pose_by_hand(self, pose: str) -> None:
+        self.orientation.set_by_hand(pose)
 
     def set_viewer_subject_values(self, subject_type: str, pose_primary: str, pose_secondary: str) -> None:
         self.orientation.set_subject_values(subject_type, pose_primary, pose_secondary)

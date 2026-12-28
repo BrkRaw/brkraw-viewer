@@ -69,9 +69,30 @@ def test_real_window(gui_gate):
     pass
 """
 
+SPEED = """
+import pytest
+
+
+@pytest.mark.speed
+def test_speed_plain():
+    pass
+
+
+@pytest.mark.speed
+def test_speed_window(gui_gate):
+    pass
+
+
+@pytest.mark.speed
+@pytest.mark.realdata
+def test_speed_real():
+    pass
+"""
+
 GUI = {"test_direct", "test_shared_roots", "test_through_two_fixtures", "test_usefixtures"}
 NOT_GUI = {"test_plain", "test_strict_gate"}
 REAL = {"test_real_plain", "test_real_window"}
+FAST = {"test_speed_plain", "test_speed_window"}
 
 
 @pytest.fixture(scope="module")
@@ -84,6 +105,7 @@ def project(tmp_path_factory):
         shutil.copy(TESTS / name, tests / name)
     (tests / "test_sample.py").write_text(SAMPLE, encoding="ascii")
     (tests / "test_sample_real.py").write_text(REALDATA, encoding="ascii")
+    (tests / "test_sample_speed.py").write_text(SPEED, encoding="ascii")
     return root
 
 
@@ -123,4 +145,18 @@ def test_the_two_stages_are_the_plain_run(project):
     ],
 )
 def test_an_expression_that_names_realdata_decides(project, expression, expected):
+    assert set(_collect(project, "-m", expression)) == expected
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("speed", FAST),
+        ("speed and gui", {"test_speed_window"}),
+        ("speed and realdata", {"test_speed_real"}),
+        ("not speed", GUI | NOT_GUI),
+    ],
+)
+def test_an_expression_that_names_speed_decides(project, expression, expected):
+    """The plain run and the two stages hold no speed test (the tests above); ``-m speed`` holds only them."""
     assert set(_collect(project, "-m", expression)) == expected

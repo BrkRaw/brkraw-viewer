@@ -75,12 +75,12 @@ by extensions; they are not a versioned API:
   the ROIs. The overlay follows the controller, so a ROI set from Python is drawn on the view of
   its axis too.
 
-  ROIs are never saved. A ROI belongs to the grid it was drawn on (matrix size and position in
+  ROIs are kept with the study (see [Kept work](#kept-work-of-a-study)). A ROI belongs to the grid it was drawn on (matrix size and position in
   the scanner; ROIs of scans and of external images or NIfTI files are kept apart). On another scan
   or reco with that grid it is shown and computed again from the new data. While another grid is
   shown (also after a change of flip, slicepack, converter hook or Space) it waits: `app.rois()`
-  does not list it. All ROIs are deleted when the dataset is closed or a dataset is opened in its place, also the same one (on close,
-  the ROIs shown on a NIfTI file that stays on screen are kept; see
+  does not list it. All ROIs leave the session when the dataset is closed or a dataset is opened in its place, also the same one (on close,
+  the ROIs shown on a NIfTI file that stays on screen remain; kept ROIs come back when the study is opened again; see
   [the user guide](../user/viewer.md#looking-at-something-else-and-coming-back)); an answer for an
   earlier ROI or state is dropped.
 - Layers (**provisional**; may change until its tests have run in real use):
@@ -122,7 +122,8 @@ by extensions; they are not a versioned API:
     overlays wait: they are not listed, `get_overlay_array` raises for their ids, a new overlay
     does not take such an id, and they return with the scan. Closing the dataset or opening another one removes all
     listed and waiting overlays (a NIfTI file that stays on screen at close keeps its own); opening the same
-    dataset again keeps the listed ones.
+    dataset again keeps the listed ones. Which of them come back when the study is opened again is under
+    [Kept work](#kept-work-of-a-study).
   - Out of scope: registration or resampling, and voxel editing through the handle.
   - Errors read `<field>: got ..., expected ...` (for example `shape: got ..., expected ...`).
 
@@ -165,3 +166,14 @@ box applies the scan's *converter* hook, which is a different mechanism.
 Some existing extensions define `on_dataset_loaded`, `on_scan_selected` and
 `can_handle`, but the current host does not call them. Do not rely on them
 until host dispatch is implemented and covered by tests.
+
+## Kept work of a study
+
+The viewer keeps the work of a study in `viewer/work/<key>/` of the BrkRaw config folder and puts it back when the study
+is opened again ([user guide](../user/viewer.md#your-work-comes-back)). Its `work.json` carries a `version` number
+(1 now); a viewer that finds a higher one neither shows nor changes that work. The folder is the viewer's own: an
+extension does not read or write it. For an extension's layer to be kept, it needs a file or a scan as its source, for
+example `app.layers_api.load_overlay(path)`, and the file must stay unchanged; an editable label layer, or one with
+unsaved edits, is kept with its voxels instead. Any other layer, such as a computed image added with `add_overlay`, is
+not kept, and the viewer names it at the next opening; `set_overlay` with no fields, after you changed the array, also
+drops the file or scan as the source.

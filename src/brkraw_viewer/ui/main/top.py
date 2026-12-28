@@ -25,6 +25,8 @@ class TopBar(ttk.Frame):
         on_open_nifti_file: Optional[Command] = None,
         on_open_pv_session: Optional[Command] = None,
         preset_callbacks: Any = None,
+        on_open_kept_work: Optional[Command] = None,
+        kept_work_enabled: Optional[Any] = None,
     ) -> None:
         super().__init__(master, padding=(10, 10, 10, 6))
 
@@ -51,6 +53,13 @@ class TopBar(ttk.Frame):
         if on_open_nifti_file is not None:
             load_menu.add_command(label="File (NIfTI: .nii, .nii.gz)...", command=on_open_nifti_file)
         self.load_menu = load_menu
+        self._kept_enabled = kept_work_enabled
+        self.kept_work_index: Optional[int] = None
+        if on_open_kept_work is not None:
+            load_menu.add_separator()
+            load_menu.add_command(label="Work of this study...", command=on_open_kept_work, state="disabled")
+            self.kept_work_index = load_menu.index("end")
+            load_menu.configure(postcommand=self.refresh_load_menu)
         load_button.configure(menu=load_menu)
         load_button.pack(side="left", padx=(0, 6))
 
@@ -63,3 +72,10 @@ class TopBar(ttk.Frame):
         ttk.Label(self, text="Path:").pack(side="left", padx=(12, 6))
         entry = ttk.Entry(self, textvariable=path_var, width=70, state="readonly")
         entry.pack(side="left", fill="x", expand=True)
+
+    def refresh_load_menu(self) -> None:
+        """Enable "Work of this study..." while a study is open and work of it is kept."""
+        if self.kept_work_index is None:
+            return
+        enabled = bool(callable(self._kept_enabled) and self._kept_enabled())
+        self.load_menu.entryconfigure(self.kept_work_index, state="normal" if enabled else "disabled")

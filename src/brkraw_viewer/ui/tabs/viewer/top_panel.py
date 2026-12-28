@@ -862,7 +862,7 @@ class ViewerTopPanel(ttk.Frame):
                 self.layers_box._refresh_opacity()  # the Opacity field follows the layer, not this switch
                 _recursive_set(self.layers_box.colormap_card)
                 if enabled:
-                    self.layers_box.colormap_card.sync_states()  # the negative row follows its switch
+                    self.layers_box.sync_states()  # the fields of the Layer box follow the chosen row
             except Exception:
                 pass
 

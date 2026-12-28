@@ -6,12 +6,16 @@ from tkinter import ttk
 from typing import Any, Optional
 
 from ..sharedtypes import Command
+from brkraw_viewer.ui.components.column_fit import style_font
+from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_check
 from brkraw_viewer.ui.windows.hook_options import refresh_open_dialog, show_hook_options
 
 NO_HOOK_NAME = "none"
 HOOK_GAP_PX = 24
 HOOK_SLOT_CHARS = 24
+MIN_CHARS = 8  # the Hook name slot and the three entries give way down to this many characters
+_END_GAP_PX = 6  # kept before Study Info when the bar is full
 _GRAY = "#8a8a8a"
 
 
@@ -36,34 +40,37 @@ class SubjectBar(ttk.Frame):
             self, 
             text="Study ID"
         ).pack(side="left")
-        ttk.Entry(
+        study_id_entry = ttk.Entry(
             self, 
             textvariable=study_id_var, 
             width=14, 
             state="readonly"
-        ).pack(side="left", padx=(6, 12))
+        )
+        study_id_entry.pack(side="left", padx=(6, 12))
 
         ttk.Label(
             self, 
             text="Subject ID"
         ).pack(side="left")
-        ttk.Entry(
+        subject_id_entry = ttk.Entry(
             self, 
             textvariable=subject_id_var, 
             width=14, 
             state="readonly"
-        ).pack(side="left", padx=(6, 12))
+        )
+        subject_id_entry.pack(side="left", padx=(6, 12))
 
         ttk.Label(
             self, 
             text="Study Date"
         ).pack(side="left")
-        ttk.Entry(
+        study_date_entry = ttk.Entry(
             self, 
             textvariable=study_date_var, 
             width=18, 
             state="readonly"
-        ).pack(side="left", padx=(6, 12))
+        )
+        study_date_entry.pack(side="left", padx=(6, 12))
 
         # One hook state for the scan, shared with the Convert tab: Hook [name] [play] [gear]
         self.hook_separator = ttk.Separator(self, orient="vertical")
@@ -110,11 +117,103 @@ class SubjectBar(ttk.Frame):
         self.extensions_menu = tk.Menu(self.extensions_button, tearoff=False, postcommand=self.refresh_extensions_menu)
         self.extensions_button.configure(menu=self.extensions_menu)
 
-        ttk.Button(
-            self, 
-            text="Study Info", 
+        self.study_info_button = ttk.Button(
+            self,
+            text="Study Info",
             command=on_open_study_info
-        ).pack(side="right")
+        )
+        self.study_info_button.pack(side="right", padx=(_END_GAP_PX, 0))  # moves nothing while there is room
+
+        # What gives way in a narrow window: (entry, its variable, its full width in characters, its tooltip)
+        self._entries = [
+            (entry, var, int(str(entry.cget("width"))), Tooltip(entry, ""))
+            for entry, var in (
+                (study_id_entry, study_id_var),
+                (subject_id_entry, subject_id_var),
+                (study_date_entry, study_date_var),
+            )
+        ]
+        self._hook_slot_full = self._hook_slot_width
+        self._arranged_for = (0, 0)  # (width of the bar, width its parts ask for)
+        for _entry, var, _chars, _tip in self._entries:
+            var.trace_add("write", lambda *_args: self._update_entry_tips())
+        self.bind("<Configure>", self._on_configure, add="+")
+
+    # ---- room in the bar ------------------------------------------------------------------
+
+    def _pad_x(self, widget: tk.Misc) -> int:
+        value = widget.pack_info().get("padx", 0)  # type: ignore[attr-defined]
+        parts = value if isinstance(value, tuple) else self.tk.splitlist(str(value))
+        pixels = [self.winfo_pixels(str(part)) for part in parts]
+        return sum(pixels) * (2 if len(pixels) == 1 else 1)
+
+    def _char_px(self, entry: ttk.Entry) -> int:
+        return max(style_font(entry, "TEntry", "TkTextFont").measure("0"), 1)
+
+    def _slot_floor(self) -> int:
+        font = tkfont.Font(root=self, font=self._hook_name_label.cget("font"))
+        return min(font.measure("0" * MIN_CHARS) + 2, self._hook_slot_full)
+
+    def _needed_width(self, slot: int, chars: list) -> int:
+        """Width of the bar with a Hook name slot of ``slot`` px and entries of ``chars`` characters."""
+        entries = {str(e[0]): (e[0], n) for e, n in zip(self._entries, chars)}
+        total = 2 * 10  # the frame's own padding
+        for widget in self.pack_slaves():
+            total += self._pad_x(widget)
+            if widget is self.hook_frame:
+                for child in self.hook_frame.pack_slaves():
+                    total += self._pad_x(child)
+                    total += slot if child is self._hook_slot else child.winfo_reqwidth()
+                continue
+            total += widget.winfo_reqwidth()
+            if str(widget) in entries:
+                entry, wanted = entries[str(widget)]
+                total += (wanted - int(str(entry.cget("width")))) * self._char_px(entry)
+        return total
+
+    def min_width(self) -> int:
+        """Narrowest width at which every button of the bar is whole."""
+        return self._needed_width(self._slot_floor(), [min(MIN_CHARS, e[2]) for e in self._entries])
+
+    def _on_configure(self, event: Any) -> None:
+        width = int(event.width)
+        asked = self._needed_width(self._hook_slot_full, [e[2] for e in self._entries])  # changes with the fonts
+        if (width, asked) != self._arranged_for:  # one change of width, at most one new layout
+            self._arranged_for = (width, asked)
+            self._arrange(width)
+
+    def _arrange(self, width: int) -> None:
+        """Give way for ``width`` px: the empty room, then the Hook name slot, then the entries."""
+        chars = [e[2] for e in self._entries]
+        over = self._needed_width(self._hook_slot_full, chars) - width
+        slot = max(self._hook_slot_full - max(over, 0), self._slot_floor())
+        over -= self._hook_slot_full - slot
+        while over > 0:
+            widest = max(range(len(chars)), key=lambda i: chars[i])
+            if chars[widest] <= MIN_CHARS:
+                break
+            chars[widest] -= 1
+            over -= self._char_px(self._entries[widest][0])
+        for (entry, _var, _full, _tip), wanted in zip(self._entries, chars):
+            if int(str(entry.cget("width"))) != wanted:
+                entry.configure(width=wanted)
+                entry.xview_moveto(0)
+        if slot != self._hook_slot_width:
+            self._hook_slot_width = slot
+            self._hook_slot.configure(width=slot)
+            self._hook_display_var.set(self._fit_hook_name(self._hook_name_var.get()))
+            self._hide_hook_tip()
+        self._update_entry_tips()
+
+    def _update_entry_tips(self) -> None:
+        """An entry that cuts its text has the whole text as its tooltip."""
+        try:
+            for entry, var, _full, tip in self._entries:
+                text = str(var.get())
+                room = int(str(entry.cget("width"))) * self._char_px(entry)
+                tip.text = text if style_font(entry, "TEntry", "TkTextFont").measure(text) > room else ""
+        except tk.TclError:
+            pass  # the bar is being closed
 
     # ---- extensions menu ------------------------------------------------------------------
 

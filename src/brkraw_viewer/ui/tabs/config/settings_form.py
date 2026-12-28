@@ -32,7 +32,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from brkraw.core import config as config_core
-from brkraw_viewer.app.services.viewer_config import default_viewer_config
+from brkraw_viewer.app.services.viewer_config import default_viewer_config, yes_or_no
 from brkraw_viewer.ui.components.tooltip import Tooltip
 
 logger = logging.getLogger("brkraw.viewer")
@@ -42,7 +42,7 @@ REMOVED_KEYS = frozenset({"viewer.cache.enabled", "viewer.cache.max_items"})
 UNDOCUMENTED = "Not documented"
 OTHER_SECTION = "Other"
 SECTIONS: List[str] = [
-    "General", "Output", "Viewer > Display", "Viewer > 3D view", "Viewer > Scan list", "Viewer > Cache", "Registry", "Packages",
+    "General", "Output", "Viewer > Display", "Viewer > 3D view", "Viewer > Scan list", "Viewer > Cache", "Viewer > Work", "Registry", "Packages",
 ]
 # Longest matching prefix decides the section of a key with no definition.
 SECTION_PREFIXES: Dict[str, str] = {
@@ -52,6 +52,7 @@ SECTION_PREFIXES: Dict[str, str] = {
     "viewer.view3d": "Viewer > 3D view",
     "viewer.scan_list": "Viewer > Scan list",
     "viewer.cache": "Viewer > Cache",
+    "viewer.work": "Viewer > Work",
     "viewer.registry": "Registry", "registry": "Registry",
 }
 
@@ -96,6 +97,7 @@ def builtin_fields() -> List[Field]:
         _f("viewer.view3d.background", "choice", "Viewer > 3D view", "Background color of the 3D view while the Control box is on Black (White there wins).", choices=["black", "gray", "white"], default="black"),
         _f("viewer.cache.memory_limit_mb", "str", "Viewer > Cache", "Ask before a load larger than this (MB; \"auto\" = 16 % of memory; 0 = never ask)."),
         _f("viewer.cache.hook_memory_percent", "int", "Viewer > Cache", "Ask when a hook's peak passes this percent of memory (0 = off).", range=(0, 100)),
+        _f("viewer.work.keep", "bool", "Viewer > Work", "Keep ROIs, labels and layers of each study and put them back when it is opened again"),
         _f("viewer.registry.path", "str", "Registry", "Registry file (relative to the config folder)."),
         _f("viewer.registry.columns", "table", "Registry", "Registry columns.", columns=["key", "title", "width"]),
     ]
@@ -504,6 +506,8 @@ class SettingsForm(ttk.Frame):
         self._current: Dict[str, Any] = {}
         for fld in self._fields:
             v = get_path(self._values, fld.key, None)
+            if fld.type == "bool" and isinstance(v, str):  # "no" is not a true value
+                v = yes_or_no(v)
             self._current[fld.key] = copy.deepcopy(fld.default if v is None else v)
         self._section_list.delete(0, tk.END)
         secs = sections_of(self._fields)

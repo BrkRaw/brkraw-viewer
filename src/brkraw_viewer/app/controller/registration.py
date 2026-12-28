@@ -16,6 +16,8 @@ from brkraw_viewer.core import registration as reg
 from brkraw_viewer.core.labelio import save_label_nifti
 from brkraw_viewer.core.resample import Grid, grid_matrix
 
+from .underlay import UNDERLAY_ROW_ID
+
 logger = logging.getLogger("brkraw.viewer")
 
 #: (row axis, column axis, fixed axis) of the display grid for every slice view.
@@ -32,7 +34,7 @@ class RegistrationMixin:
     def registration_refusal(self, layer_id: Optional[str]) -> Optional[str]:
         """Why this layer cannot be registered; None when it can."""
         base = self._layers.base
-        if layer_id == "underlay":
+        if layer_id in ("underlay", UNDERLAY_ROW_ID):  # the second: the row of the Layers list
             return "the underlay stays where it is"
         if layer_id is None or layer_id not in self._layers.ids():
             return "not a layer"
@@ -166,6 +168,7 @@ class RegistrationMixin:
         state, self._reg = self._reg, None
         if state is None:
             raise ValueError("registration: got no registration mode, expected one (enter it first)")
+        self._keep_mark()  # applied or put back
         layer_id = state["layer"]
         transform = None
         if layer_id in self._layers.ids():

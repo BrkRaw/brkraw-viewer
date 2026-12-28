@@ -161,16 +161,45 @@ def sample_linear(volume: np.ndarray, coords: np.ndarray, fill: float = np.nan) 
     return np.where(valid, acc, fill)
 
 
-def _fast_slice(volume: np.ndarray, rt: Tuple[np.ndarray, np.ndarray], grid: np.ndarray,
+def _fast_slice(volume: np.ndarray, rt: Tuple[np.ndarray, np.ndarray],
+                display_shape: Sequence[int], axis: int, index: int,
                 fill: object, dtype: np.dtype) -> np.ndarray:
+    """One display slice for a signed permutation: each layer axis follows one display axis,
+    so the voxels inside the layer are a view of the volume, copied into a filled plane."""
+    if axis not in (0, 1, 2):
+        raise ValueError(f"axis must be 0, 1 or 2, got {axis!r}")
     r, t = rt
-    d = grid.astype(np.int64)
-    idx = d @ r.T + t
-    n = np.asarray(volume.shape[:3])
-    valid = np.all((idx >= 0) & (idx <= n - 1), axis=-1)
-    safe = np.where(valid[..., None], idx, 0)
-    out = np.asarray(volume)[safe[..., 0], safe[..., 1], safe[..., 2]].astype(dtype, copy=False)
-    return np.where(valid, out, np.asarray(fill).astype(dtype))
+    others = [d for d in range(3) if d != axis]
+    a, b = (int(display_shape[d]) for d in others)
+    along = {others[0]: np.arange(a), others[1]: np.arange(b),
+             axis: np.array([int(float(index))])}
+    out = np.full((a, b), np.asarray(fill).astype(dtype), dtype=dtype.newbyteorder("="))
+    key: list = [None, None, None]  # per layer axis: an integer or a slice of the volume
+    region = {}  # per display axis of the plane: the positions inside the layer
+    order = []  # display axes of the plane, in the order of the layer axes
+    for i in range(3):
+        j = int(np.flatnonzero(r[i])[0])
+        step = int(r[i, j])
+        idx = step * along[j] + int(t[i])
+        valid = (idx >= 0) & (idx < volume.shape[i])
+        hit = np.flatnonzero(valid)  # one run: idx changes by 1 from position to position
+        if hit.size == 0:
+            return out
+        first, last = int(hit[0]), int(hit[-1])
+        if j == axis:
+            key[i] = int(idx[first])
+            continue
+        stop = int(idx[last]) + step
+        key[i] = slice(int(idx[first]), stop if stop >= 0 else None, step)
+        region[j] = slice(first, last + 1)
+        order.append(j)
+    plane = volume[tuple(key)]
+    p = plane if order == others else plane.T
+    if abs(p.strides[0]) < abs(p.strides[1]):
+        # out is written row by row; a source that lies the other way is slow to read so.
+        p = p.copy(order="K")
+    out[region[others[0]], region[others[1]]] = p
+    return out
 
 
 def sample_slice(
@@ -198,15 +227,14 @@ def sample_slice(
         raise ValueError(f"interpolation must be one of {INTERPOLATIONS}, got {interpolation!r}")
     if fill is None:
         fill = np.nan if interpolation == "linear" else 0
-    grid = slice_index_grid(display_shape, axis, index)
     rt = signed_permutation(matrix) if fast else None
     if rt is not None:
         if interpolation == "linear":
             dtype = np.dtype(np.float64)
         else:
             dtype = _fill_dtype(vol, fill)
-        return _fast_slice(vol, rt, grid, fill, dtype)
-    coords = map_indices(matrix, grid)
+        return _fast_slice(vol, rt, display_shape, axis, index, fill, dtype)
+    coords = map_indices(matrix, slice_index_grid(display_shape, axis, index))
     if interpolation == "nearest":
         return sample_nearest(vol, coords, fill)
     return sample_linear(vol, coords, fill=float(fill))

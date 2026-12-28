@@ -1,7 +1,8 @@
 """The "Layers" box of the Viewer tab's top row.
 
 Lists the layers in draw order (top row is drawn last, the base layer is the last row) with a
-visibility toggle, and holds one row of icon buttons (Add menu, Up, Down, Delete). The Add (+) menu offers a new label layer, an underlay and image layers
+visibility toggle, and holds one button row: Register... (registration by hand of the chosen
+row) and icon buttons (Add menu, Up, Down, Delete). The Add (+) menu offers a new label layer, an underlay and image layers
 (scans of the study, NIfTI files); the underlay is one row at the bottom. Selecting an editable
 label layer makes it the paint target; for a non-base image layer the box also sets the colormap and
 the display range. The widgets are thin: every change goes through the controller callbacks, and the
@@ -23,7 +24,15 @@ from brkraw_viewer.core.layers import BELOW
 
 from brkraw_viewer.core.window import WINDOW_PRESETS
 from brkraw_viewer.core import render3d as r3d
-from brkraw_viewer.ui.components.column_fit import CELL_PAD, ellipsize, style_font
+from brkraw_viewer.ui.components.column_fit import (
+    CELL_PAD,
+    SummedFont,
+    ellipsize,
+    fit_name,
+    font_key,
+    middle_ellipsize_all,
+    style_font,
+)
 from brkraw_viewer.ui.components.label_checklist import LabelChecklist
 from brkraw_viewer.ui.components.opacity_curve import OpacityCurve
 from brkraw_viewer.ui.components.popup import place_popup
@@ -49,6 +58,8 @@ _KINDS = ("image", "label", "rgb", "underlay")
 _WIDEST_NUMBER = "-1.234e+05"  # the longest text of a value with 4 significant digits
 _BASE_MARK, _MARK_3D = " (base)", " [3D]"  # after the name in the list
 _AUTO_GRAY = "#767676"  # Min and Max that show the automatic range
+_ICON_GAP = 1  # px between the icon buttons of the Layers box
+_ROW_SPARE = 4  # px: with less room than this left over, the icon buttons get narrower
 
 
 def check_column_width(image_width: int = _BOX) -> int:
@@ -123,6 +134,48 @@ def _fmt(value: float) -> str:
     return f"{float(value):g}"
 
 
+class _FrameTitle:
+    """The title of a LabelFrame that asks for no width: a long name is cut to the width the frame has.
+
+    A short stand-in is the frame's ``labelwidget`` (it gives the height) and the title is placed over it, so
+    that its text never reaches the frame's requested size. The frame's ``text`` holds the shown title too.
+    """
+
+    def __init__(self, frame: ttk.LabelFrame, title: str) -> None:
+        self.frame = frame
+        self.spacer = ttk.Label(frame, text=" ", width=1, style="TLabelframe.Label")
+        frame.configure(labelwidget=self.spacer)
+        self.label = ttk.Label(frame, style="TLabelframe.Label")
+        self.label.place(in_=self.spacer, x=0, y=0, bordermode="outside")
+        self.tip = Tooltip(self.label, "")
+        self._parts = (title, "", "")
+        for widget in (frame, self.spacer):  # a new width, or a new font (a new height)
+            widget.bind("<Configure>", self.fit, add="+")
+        self.fit()
+
+    def set(self, prefix: str, name: str = "", suffix: str = "") -> None:
+        self._parts = (prefix, name, suffix)
+        self.fit()
+
+    def fit(self, _event: object = None) -> None:
+        try:
+            prefix, name, suffix = self._parts
+            whole = shown = prefix + name + suffix
+            width = int(self.frame.winfo_width())
+            if name and width > 1:
+                font = style_font(self.label, "TLabelframe.Label", "TkDefaultFont")
+                room = width - 2 * max(int(self.spacer.winfo_x()), 4) - 4
+                shown = fit_name(prefix, name, suffix, font, room)
+            self.tip.text = name + suffix if shown != whole else ""
+            if str(self.label.cget("text")) != shown:
+                self.label.configure(text=shown)
+                self.frame.configure(text=shown)
+            elif str(self.frame.cget("text")) != shown:
+                self.frame.configure(text=shown)
+        except tk.TclError:
+            pass
+
+
 class LayersBox(ttk.LabelFrame):
     def __init__(
         self, parent: tk.Misc, *, callbacks, on_changed: Optional[Callable[[], None]] = None,
@@ -137,6 +190,8 @@ class LayersBox(ttk.LabelFrame):
         self._rows: list[dict] = []
         self._selected: Optional[str] = None
         self._synced: Optional[tuple] = None
+        self._cut_cache: Optional[tuple] = None  # (what the names were cut from, the cut names)
+        self._value_cuts: dict = {}  # (label value, font, room) -> the cut label value
         self._busy = False
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)  # a taller Layers box gives the list the extra height
@@ -205,7 +260,7 @@ class LayersBox(ttk.LabelFrame):
 
         buttons = ttk.Frame(self)
         buttons.grid(row=1, column=0, sticky="ew", pady=(ROW_GAP, 0))
-        buttons.columnconfigure(0, weight=1)  # the one button row is right-aligned
+        buttons.columnconfigure(0, weight=1)  # Register... at the left end, the icon buttons at the right
         self._icons = {
             name: (_make_icon(self, name, "#222222"), _make_icon(self, name, "#a0a0a0"))
             for name in ("plus", "up", "down", "minus")
@@ -214,8 +269,20 @@ class LayersBox(ttk.LabelFrame):
         self.up_button = self._icon_button(buttons, "up", "Up", lambda: self.move("up"))
         self.down_button = self._icon_button(buttons, "down", "Down", lambda: self.move("down"))
         self.delete_button = self._icon_button(buttons, "minus", "Delete", self.delete)
-        for idx, btn in enumerate((self.new_button, self.up_button, self.down_button, self.delete_button)):
-            btn.grid(row=0, column=idx + 1, padx=(0, 2), sticky="ns")
+        self._icon_row = (self.new_button, self.up_button, self.down_button, self.delete_button)
+        for idx, btn in enumerate(self._icon_row):
+            gap_after = 0 if btn is self.delete_button else _ICON_GAP
+            btn.grid(row=0, column=idx + 1, padx=(0, gap_after), sticky="ns")
+        # text, not an icon: it must be found by reading (width 0: as wide as the text)
+        ttk.Style(self).configure("Register.TButton", padding=(1, 1))  # narrow sides: five buttons
+        ttk.Style(self).configure("LayerIcon.TButton", padding=(1, 1))  # only where the row is short of room
+        self._row_narrow = False
+        self._row_need = 0  # px the row asks for with the icon buttons at their usual width
+        self.register_button = ttk.Button(
+            buttons, text="Register...", style="Register.TButton", width=0, command=self._start_registration)
+        self.register_button.grid(row=0, column=0, sticky="w")
+        self.register_tip = Tooltip(self.register_button, "")
+        buttons.bind("<Configure>", lambda e: self._fit_button_row(int(e.width)))
         self.add_menu: Optional[tk.Menu] = None
         #: why the selected label layer cannot be painted: it has a transform
         self.moved_note = ttk.Label(self, text="Has a transform: painting is off.", width=1, anchor="w")
@@ -226,6 +293,9 @@ class LayersBox(ttk.LabelFrame):
             style_parent = ttk.Frame(self)
             style_parent.grid(row=2, column=0, sticky="ew", pady=(ROW_GAP, 0))
         self._style_parent = style_parent
+        self._layer_title = (
+            _FrameTitle(style_parent, "Layer") if isinstance(style_parent, ttk.LabelFrame) else None
+        )
         style_parent.columnconfigure(0, weight=1)
         # Underlay row: its Source (a scan of the study or none) sits above the style controls.
         self.source_frame = ttk.Frame(style_parent)
@@ -547,10 +617,11 @@ class LayersBox(ttk.LabelFrame):
         holder.grid(row=4 if card_parent is None else 0, column=0, sticky="ew", pady=(gap, 0))
         holder.columnconfigure(0, weight=1)
         self.colormap_holder = holder
-        self._colormap_name = ""
+        self._colormap_name = ("", "")  # the layer's name and its marks
         # Both labels ask for one character only: a long name never makes the side panel wider.
         self.colormap_layer_label = ttk.Label(holder, width=1, anchor="w", padding=(4, 0))
         self.colormap_layer_label.grid(row=0, column=0, sticky="ew")
+        self.colormap_name_tip = Tooltip(self.colormap_layer_label, "")
         self.colormap_layer_label.bind("<Configure>", lambda _e: self._fit_colormap_name(), add="+")
         self.colormap_alone = ttk.Frame(holder)
         self.colormap_alone.grid(row=1, column=0, sticky="new")
@@ -582,11 +653,12 @@ class LayersBox(ttk.LabelFrame):
 
     def _fit_colormap_name(self) -> None:
         label = self.colormap_layer_label
+        name, marks = self._colormap_name
         room = int(label.winfo_width()) - 8
-        if room > 1:
-            text = ellipsize(self._colormap_name, style_font(label, "TLabel", "TkDefaultFont"), room)
-        else:
-            text = self._colormap_name
+        whole = text = f"Layer: {name}{marks}" if name else ""
+        if name and room > 1:
+            text = fit_name("Layer: ", name, marks, style_font(label, "TLabel", "TkDefaultFont"), room)
+        self.colormap_name_tip.text = name + marks if text != whole else ""
         label.configure(text=text)
 
     def _hold_card_height(self) -> None:
@@ -620,6 +692,21 @@ class LayersBox(ttk.LabelFrame):
         )
         Tooltip(btn, tip)
         return btn
+
+    def _fit_button_row(self, width: int) -> None:
+        """Narrow sides of the icon buttons only while a row of ``width`` pixels is short of room.
+
+        The room is compared with what the usual widths ask for, so the two states cannot take turns."""
+        if width <= 1:
+            return
+        if not self._row_narrow:
+            gaps = _ICON_GAP * (len(self._icon_row) - 1)
+            self._row_need = gaps + sum(b.winfo_reqwidth() for b in (self.register_button, *self._icon_row))
+        narrow = width < self._row_need + _ROW_SPARE
+        if narrow != self._row_narrow:
+            self._row_narrow = narrow
+            for btn in self._icon_row:
+                btn.configure(style="LayerIcon.TButton" if narrow else "TButton")
 
     def _wrap_source_label(self, event: tk.Event) -> None:
         """Wrap at the label's own width (the height follows, the width does not: no layout loop)."""
@@ -666,12 +753,8 @@ class LayersBox(ttk.LabelFrame):
         if self.layer_menu is not None:
             self.layer_menu.destroy()
         menu = self.layer_menu = tk.Menu(self, tearoff=0)
-        refusal = getattr(self._callbacks, "registration_refusal", None)
-        reason = refusal(layer_id) if callable(refusal) else "not available"
-        busy = getattr(self._callbacks, "registration_layer", None)
-        current = busy() if callable(busy) else None
+        reason, off = self._register_reasons(layer_id)
         register = "Register to the scan..."
-        off = reason or (None if current is None else "registration is on: Apply or Cancel first")
         menu.add_command(
             label=register if off is None else f"{register} ({off})", state="normal" if off is None else "disabled",
             command=lambda: self._registration_call("enter_registration", layer_id))
@@ -687,6 +770,34 @@ class LayersBox(ttk.LabelFrame):
         menu.add_command(label="Clear transform", state="normal" if moved else "disabled",
                          command=lambda: self._registration_call("set_layer_transform", layer_id, None))
         return menu
+
+    def _register_reasons(self, layer_id: Optional[str]) -> tuple:
+        """``(why the layer cannot be registered, why Register is off for it)``; None where nothing stands against it.
+
+        The menu entry and the Register... button both ask here."""
+        refusal = getattr(self._callbacks, "registration_refusal", None)
+        reason = refusal(layer_id) if callable(refusal) else "not available"
+        busy = getattr(self._callbacks, "registration_layer", None)
+        if callable(busy) and busy() is not None:
+            return reason, "registration is on: Apply or Cancel first"
+        return reason, reason
+
+    def _start_registration(self) -> None:
+        if self._selected is not None:
+            self._registration_call("enter_registration", self._selected)
+
+    def _refresh_register(self) -> None:
+        reason, off = self._register_reasons(self._selected)
+        if off is None:
+            tip = "Move, turn and stretch this layer by hand to fit it to the scan"
+        elif off != reason or not callable(getattr(self._callbacks, "registration_refusal", None)):
+            tip = off  # a registration is on, or there is no registration here
+        elif self._selected is None:
+            tip = "Select an added image or label layer first"
+        else:
+            tip = f"{off}; add an image or label layer with + and select it"
+        self.register_button.configure(state="normal" if off is None else "disabled")
+        self.register_tip.text = tip
 
     def _registration_call(self, name: str, *args) -> None:
         try:
@@ -770,19 +881,51 @@ class LayersBox(ttk.LabelFrame):
     def _display_name(cls, row: dict) -> str:
         return f"{row['name']}{cls._marks(row)}"
 
-    def _cut_name(self, row: dict, font, room: int) -> str:
-        """The name for ``room`` px, the first that fits: the whole name; the name part cut with "..." before the
-        marks, down to the dots alone; the marks alone; the last mark alone."""
-        full = self._display_name(row)
-        if font.measure(full) <= room:
-            return full
-        name, marks = str(row["name"]), self._marks(row)
-        left = room - font.measure(marks)
-        if not marks or font.measure("...") <= left:
-            return ellipsize(name, font, left) + marks
-        if font.measure(marks.lstrip()) <= room:
-            return marks.lstrip()
-        return (_MARK_3D if row.get("in3d") else marks).lstrip()
+    def _cut_names(self, font, room: int) -> list:
+        """The text of every row's name for ``room`` px, the first that fits: the whole name; the name part cut
+        in its middle before the marks, down to the dots alone; the marks alone; the last mark alone. Names that
+        differ are cut so that they can be told apart."""
+        summed = SummedFont(font)
+        texts: list = [""] * len(self._rows)
+        places, names, widths, suffixes = [], [], [], []
+        for i, row in enumerate(self._rows):
+            marks = self._marks(row)
+            left = room - summed.measure(marks)
+            full = self._display_name(row)
+            if not marks or summed.measure("...") <= left or summed.measure(full) <= room:
+                places.append(i)
+                names.append(str(row["name"]))
+                widths.append(left)
+                suffixes.append(marks)
+            elif summed.measure(marks.lstrip()) <= room:
+                texts[i] = marks.lstrip()
+            else:
+                texts[i] = (_MARK_3D if row.get("in3d") else marks).lstrip()
+        for i, text in zip(places, middle_ellipsize_all(names, font, widths, suffixes)):
+            texts[i] = text
+        return texts
+
+    def _cut_texts(self, font, name_room: int, value_room: int) -> tuple:
+        """The cut names of all rows and the cut label values (None for another row). The names are kept until
+        a name, a mark, the font or the room changes, and each label value by its text, the font and the room:
+        a value that changes at a move of the crosshair cuts no name again."""
+        drawn = font_key(font)
+        names_key = (drawn, name_room, tuple((str(row["name"]), self._marks(row)) for row in self._rows))
+        if self._cut_cache is None or self._cut_cache[0] != names_key:
+            self._cut_cache = (names_key, self._cut_names(font, name_room))
+        kept, values = {}, []
+        for row in self._rows:
+            if row["kind"] != "label":
+                values.append(None)
+                continue
+            key = (str(row.get("value", "")), drawn, value_room)
+            cut = self._value_cuts.get(key)
+            if cut is None:
+                cut = ellipsize(key[0], font, value_room)
+            kept[key] = cut
+            values.append(cut)
+        self._value_cuts = kept  # only what is shown now
+        return self._cut_cache[1], values
 
     def _row(self, layer_id: Optional[str]) -> Optional[dict]:
         for row in self._rows:
@@ -887,17 +1030,17 @@ class LayersBox(ttk.LabelFrame):
         self.tree.column("name", width=max(name, _NAME_MIN))
 
     def _show_values(self) -> None:
-        """A layer name or a label name too long for its column ends in "..."."""
+        """A layer name too long for its column is cut in its middle, a label name ends in "..."."""
         try:
             font = style_font(self.tree, "Treeview", "TkDefaultFont")
             name_room = int(self.tree.column("name", "width")) - CELL_PAD
             value_room = int(self.tree.column("value", "width")) - CELL_PAD
-            for row in self._rows:
+            for row, name, value in zip(self._rows, *self._cut_texts(font, name_room, value_room)):
                 if not self.tree.exists(row["id"]):
                     continue
-                self.tree.set(row["id"], "name", self._cut_name(row, font, name_room))
-                if row["kind"] == "label":
-                    self.tree.set(row["id"], "value", ellipsize(str(row.get("value", "")), font, value_room))
+                self.tree.set(row["id"], "name", name)
+                if value is not None:
+                    self.tree.set(row["id"], "value", value)
         except tk.TclError:
             pass  # the box was closed before the idle call ran
 
@@ -1029,6 +1172,12 @@ class LayersBox(ttk.LabelFrame):
         self.up_button.configure(state="normal" if row and row["can_up"] else "disabled")
         self.down_button.configure(state="normal" if row and row["can_down"] else "disabled")
         self.delete_button.configure(state="normal" if row and row["can_delete"] else "disabled")
+        self._refresh_register()
+
+    def sync_states(self) -> None:
+        """Put each field back to the chosen row after all controls of the panel were switched on."""
+        self._refresh_style()
+        self.colormap_card.sync_states()  # the negative row follows its switch
 
     def _refresh_opacity(self) -> None:
         row = self._row(self._selected)
@@ -1142,7 +1291,7 @@ class LayersBox(ttk.LabelFrame):
         """The Colormap section and the color bar of the selected row (the bar falls back to the base row)."""
         row = self._row(self._selected)
         info = self._card_query("viewer_colormap_info", row)
-        self._colormap_name = "Layer: none" if row is None else f"Layer: {self._display_name(row)}"
+        self._colormap_name = ("none", "") if row is None else (str(row["name"]), self._marks(row))
         self._fit_colormap_name()
         self._hold_card_height()
         if info is None:
@@ -1205,9 +1354,11 @@ class LayersBox(ttk.LabelFrame):
         self._refresh_opacity()
         self._refresh_card()
         row = self._row(self._selected)
-        parent = self._style_parent
-        if isinstance(parent, ttk.LabelFrame):
-            parent.configure(text="Layer" if row is None else f"Layer: {self._display_name(row)}")
+        if self._layer_title is not None:
+            if row is None:
+                self._layer_title.set("Layer")
+            else:
+                self._layer_title.set("Layer: ", str(row["name"]), self._marks(row))
         info = None
         if row is not None and row["can_style"]:
             getter = getattr(self._callbacks, "viewer_style_info", None)
@@ -1226,6 +1377,7 @@ class LayersBox(ttk.LabelFrame):
             self._synced = None
             self._auto = None
             self.cmap_var.set("gray")
+            self.preset_var.set(next(iter(WINDOW_PRESETS)))
             self.min_var.set("")
             self.max_var.set("")
             self.cmap_combo.configure(state="disabled")

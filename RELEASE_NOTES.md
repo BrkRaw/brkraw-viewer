@@ -1,3 +1,77 @@
+# Release v0.6.1rc2
+
+Date: 2026-12-27
+
+This is a release candidate of 0.6.1.
+
+Requires brkraw >=0.6.2,<0.7
+
+Changes since 0.6.1rc1
+
+Summary
+
+- A study opens again with your work: ROIs, painted labels, added layers, the underlay, the zero point and the
+  scan shown last, also after a crash.
+- Start fresh, or go back to earlier work; nothing is deleted.
+- The Crosshair card shows the source above the value.
+- Registration by hand has a **Register...** button, and a circle that moves the layer.
+- A pose chosen by hand holds from scan to scan.
+- Fixes for narrow windows, long layer names and painting speed.
+
+What you see
+
+Your work comes back
+- ROIs, painted labels, added layers with their transform, the underlay, the zero point and the scan and
+  reconstruction shown last are there again when you open the study, also after a crash; an underlay or the scan
+  shown last alone starts no kept work. While they cannot be saved, the bar says so and the viewer tries again.
+- A subject type and pose that you chose by hand are kept too, and hold for all scans of the study until RESET;
+  Start fresh keeps them too.
+- A bar above the status bar says what was put back, with the buttons Earlier work... and Start fresh.
+- Earlier work is also in the Load menu ("Work of this study..."). Choose a state and press Go back to this.
+- The setting viewer.work.keep turns this off, from the next opening of a study on (Config tab, Viewer > Work).
+- The question about unsaved labels offers Keep for next time when you close or open a study.
+- Keeping never writes into the study.
+
+Registration by hand
+- A **Register...** button in the Layers box starts it for the selected layer.
+- Drag inside the circle to move the layer and outside it to turn it; the squares stretch it.
+- The zone under the pointer is filled with a transparent color, and a hint says what a drag does and by how much.
+
+Crosshair and views
+- The Crosshair card shows, for each visible label layer, the layer's name above the label at the crosshair.
+- In a narrow window, the buttons of the bar under Path stay whole, and the row under the views (Frame, play,
+  Save movie) shows all its controls.
+- Painting and moving the crosshair over a large label on the grid of the scan draw faster.
+- Slices of a large volume whose axes are turned against the display (an atlas, for example) draw faster.
+- The position text of a view and the numbers of the mosaic, also in saved pictures and movies, have a backing, so they
+  are readable over bright voxels.
+
+For extensions
+
+- A layer is kept with the study when it has a file or a scan as its source, or is a label layer that can be
+  edited or has unsaved edits. See "Kept work of a study" in the developer guide.
+
+Fixed
+
+- The fields of the Layer box are off while no layer is chosen; after a 4D scan was read they were on and empty.
+- A pose chosen by hand went back to the recorded one when another scan was shown; registered layers then no longer
+  lay on the image. It holds now.
+- A long layer name made the side panel wider than its place and cut its fields. Names are cut in the middle now,
+  keeping their start and end, and the tooltip has the whole name.
+- The status bar still said "Loading image layer" after the layer was loaded. It says that the layer is loaded now.
+
+Known limits
+
+- Images computed by an extension are not kept; the viewer names them.
+- The viewer never deletes earlier states, and they take disk space. The window "Work of this study" shows how
+  much and where.
+- One window at a time keeps a study. Changes in a second window on the same study are not kept.
+- The viewer does not reopen a study by itself.
+- The ParaVision repair was tested with a stand-in for ParaVision, not yet at a console.
+- Region borders, thresholds and outlines are not drawn in 3D.
+- A flip changes the sign of positions from the zero point along the flipped axis.
+- Kept ROIs and layers stay at the same scanner position, so they are off if the animal moved between scans.
+
 # Release v0.6.1rc1
 
 Date: 2026-12-26

@@ -1,7 +1,6 @@
 # Config
 
-The Config tab is a settings form for the BrkRaw `config.yaml`. A list of sections (General, Output, Viewer > Display,
-Viewer > Scan list, Viewer > Cache, Registry, Packages, and one section for each extension that declares settings) sits on the left; the
+The Config tab is a settings form for the BrkRaw `config.yaml`. A list of sections (General, Output, Viewer > Display, Viewer > Scan list, Viewer > Cache, Viewer > Work, Registry, Packages, and one section for each extension that declares settings) sits on the left; the
 typed fields of the chosen section are on the right (check boxes, number entries with their range, drop-downs and tables).
 A modified field is marked, and **Search** filters the fields by name or description. **Save** writes the modified values
 (comments and unknown keys are kept), **Backup** writes a time-stamped `.bak` copy next to the file, **Reset** (**All** or **This section**) returns fields to the BrkRaw defaults,
@@ -19,6 +18,8 @@ viewer:
     max_gb: 20              # size bound of the scan cache folder used by Full load; 0 = no bound
     hook_memory_percent: 25 # with a converter hook on: ask when its peak passes this % of the installed memory; 0 = off
     # path: cache           # optional, see "Disk cache" below
+  work:
+    keep: true              # keep ROIs, labels and layers of each study; false = off
   hook:
     auto_apply: false       # true = turn the Hook Apply button on when a scan with a usable hook is opened
   plugins:
@@ -41,6 +42,10 @@ viewer:
   pass the bound, the least recently used entries are removed first. `brkraw cache info`
   shows the folder and `brkraw cache clear` removes it.
 - `viewer.cache.hook_memory_percent`: the hook notice ("Converter hook peak" below).
+- `viewer.work.keep`: default `true` (on). The viewer keeps the ROIs, labels and layers of each study and puts them back
+  when it is opened again, see [Your work comes back](viewer.md#your-work-comes-back). A change applies from the next
+  opening of a study; `false` reads and writes nothing from then on and deletes nothing. It is in the Config tab under
+  **Viewer > Work**.
 - `viewer.hook.auto_apply`: default `false`: the **Apply** button of the converter hook starts off for every scan you
   open. `true` restores the earlier behavior (on when the scan has a usable hook). It is in the Config tab under
   **Viewer > Display**. See [Controls](viewer.md#controls).

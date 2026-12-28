@@ -1,7 +1,9 @@
 """T1 resampling tests for the layer core. Tk-free."""
 from __future__ import annotations
 
+import itertools
 import math
+import time
 
 import numpy as np
 import pytest
@@ -301,3 +303,191 @@ def test_sample_slice_rejects_bad_input():
         rs.sample_slice(np.zeros((2, 2, 2)), np.eye(4), (2, 2, 2), 0, 0, interpolation="cubic")
     with pytest.raises(ValueError):
         rs.slice_index_grid((2, 2, 2), 3, 0)
+
+
+# ---- fast path: one index vector per axis ---------------------------------------------
+
+SIGNED_PERMUTATIONS = [(p, s) for p in itertools.permutations(range(3))
+                       for s in itertools.product((1, -1), repeat=3)]
+FAST_DTYPES = (np.bool_, np.uint8, np.int16, ">i2", np.int32, np.float32, np.float64)
+
+
+def _perm_matrix(perm, signs, offset) -> np.ndarray:
+    """Layer axis i follows display axis perm[i] with sign signs[i]."""
+    m = np.zeros((4, 4))
+    for i in range(3):
+        m[i, perm[i]] = signs[i]
+        m[i, 3] = offset[i]
+    m[3, 3] = 1
+    return m
+
+
+def _layouts(base):
+    wide = np.zeros(tuple(2 * n for n in base.shape), dtype=base.dtype)
+    wide[::2, ::2, ::2] = base
+    return np.ascontiguousarray(base), np.asfortranarray(base), wide[::2, ::2, ::2]
+
+
+def _same_as_general(vol, m, shape, axis, index, interpolation, fill=None):
+    kw = dict(interpolation=interpolation, fill=fill)
+    out = rs.sample_slice(vol, m, shape, axis, index, fast=True, **kw)
+    ref = rs.sample_slice(vol, m, shape, axis, index, fast=False, **kw)
+    if interpolation == "linear":
+        dtype = np.dtype(np.float64)
+    elif fill is not None and np.isnan(fill) and vol.dtype.kind not in "fc":
+        dtype = np.dtype(np.float64)
+    else:
+        dtype = vol.dtype.newbyteorder("=")
+    assert out.dtype == dtype and ref.dtype == dtype
+    assert out.shape == tuple(n for d, n in enumerate(shape) if d != axis)
+    np.testing.assert_array_equal(out, ref)
+    assert out.flags.writeable and not np.shares_memory(out, vol)
+    return out
+
+
+def test_there_are_48_signed_permutations():
+    matrices = {_perm_matrix(p, s, (0, 0, 0)).tobytes() for p, s in SIGNED_PERMUTATIONS}
+    assert len(matrices) == 48
+
+
+@pytest.mark.parametrize("perm,signs", SIGNED_PERMUTATIONS)
+def test_fast_slice_equals_general_path_for_every_signed_permutation(perm, signs):
+    rng = np.random.default_rng(7)
+    for n in ((3, 4, 5), (4, 1, 3)):  # unequal axes; an axis of length 1
+        shape = [0, 0, 0]
+        for i in range(3):
+            shape[perm[i]] = n[i]
+        aligned = [0 if signs[i] > 0 else n[i] - 1 for i in range(3)]
+        cases = (
+            (aligned, shape),  # not at all outside
+            ([aligned[0] + 2, aligned[1] - 1, aligned[2] + 1], shape),  # partly outside
+            (aligned, [k + 3 for k in shape]),  # runs past one end of the layer
+            ([aligned[0] + 100, aligned[1], aligned[2]], shape),  # wholly outside
+            ([aligned[0], aligned[1], aligned[2] - 100], shape),
+        )
+        for dtype in FAST_DTYPES:
+            base = rng.integers(0, 2 if dtype is np.bool_ else 200, size=n).astype(dtype)
+            for vol in _layouts(base):
+                before = vol.copy()
+                for offset, display_shape in cases:
+                    m = _perm_matrix(perm, signs, offset)
+                    for axis, interpolation in itertools.product(range(3), rs.INTERPOLATIONS):
+                        index = display_shape[axis] - 1 if interpolation == "linear" else 0
+                        out = _same_as_general(vol, m, display_shape, axis, index, interpolation)
+                        out[...] = 1
+                np.testing.assert_array_equal(vol, before)
+
+
+@pytest.mark.parametrize("index", [-9, -1, 0, 3, 4, 50])
+def test_fast_slice_index_outside_the_display_grid(index):
+    vol = np.arange(1, 61, dtype=np.int32).reshape(3, 4, 5)
+    m = _perm_matrix((2, 0, 1), (-1, 1, 1), (3, -1, 1))
+    for axis, interpolation in itertools.product(range(3), rs.INTERPOLATIONS):
+        _same_as_general(vol, m, (4, 5, 3), axis, index, interpolation)
+
+
+@pytest.mark.parametrize("dtype", [np.bool_, np.uint8, np.int32, np.float32, np.float64,
+                                   ">i2", ">f4"])
+def test_fast_slice_fill_and_dtype_rules(dtype):
+    vol = np.ones((3, 4, 5), dtype=dtype)
+    m = _perm_matrix((1, 2, 0), (1, -1, 1), (1, 3, 0))
+    for fill in (None, np.nan, 7):
+        for interpolation in rs.INTERPOLATIONS:
+            _same_as_general(vol, m, (6, 6, 6), 1, 2, interpolation, fill=fill)
+
+
+def test_fast_slice_does_not_build_the_index_grid(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the fast path built the full index grid")
+
+    monkeypatch.setattr(rs, "slice_index_grid", refuse)
+    vol = np.arange(60, dtype=np.uint8).reshape(3, 4, 5)
+    for axis, interpolation in itertools.product(range(3), rs.INTERPOLATIONS):
+        out = rs.sample_slice(vol, np.eye(4), vol.shape, axis, 1, interpolation=interpolation)
+        np.testing.assert_array_equal(out, np.take(vol, 1, axis=axis))
+
+
+def test_fast_slice_rejects_a_bad_axis():
+    with pytest.raises(ValueError):
+        rs.sample_slice(np.zeros((2, 2, 2)), np.eye(4), (2, 2, 2), 3, 0)
+
+
+def _earlier_slice(volume, matrix, display_shape, axis, index, interpolation):
+    """The same-grid path as it was in commit a84afc3: index the slice through the full
+    index grid. It is the yardstick of the speed test."""
+    fill = np.nan if interpolation == "linear" else 0
+    d = rs.slice_index_grid(display_shape, axis, index).astype(np.int64)
+    r, t = rs.signed_permutation(matrix)
+    dtype = np.dtype(np.float64) if interpolation == "linear" else volume.dtype
+    idx = d @ r.T + t
+    n = np.asarray(volume.shape[:3])
+    valid = np.all((idx >= 0) & (idx <= n - 1), axis=-1)
+    safe = np.where(valid[..., None], idx, 0)
+    out = volume[safe[..., 0], safe[..., 1], safe[..., 2]].astype(dtype, copy=False)
+    return np.where(valid, out, np.asarray(fill).astype(dtype))
+
+
+def _cube_cases(order):
+    """A 256 cube of ones, and each (matrix, interpolation) the one-plane tests use."""
+    vol = np.ones((256, 256, 256), dtype=np.uint8, order=order)
+    matrices = (np.eye(4), _perm_matrix((2, 0, 1), (-1, 1, -1), (255, 0, 255)))
+    return vol, itertools.product(matrices, rs.INTERPOLATIONS)
+
+
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_fast_slice_equals_the_earlier_way_on_a_256_cube(order, axis):
+    vol, cases = _cube_cases(order)
+    for m, interpolation in cases:
+        out = rs.sample_slice(vol, m, vol.shape, axis, 128, interpolation=interpolation)
+        ref = _earlier_slice(vol, m, vol.shape, axis, 128, interpolation)
+        assert out.dtype == ref.dtype
+        np.testing.assert_array_equal(out, ref)
+
+
+@pytest.mark.speed
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_fast_slice_speed_on_a_256_cube(order, axis):
+    # Both ways are timed in turn on the same computer, so no limit in time is needed.
+    vol, cases = _cube_cases(order)
+    for m, interpolation in cases:
+        present, earlier = [], []
+        for _ in range(20):
+            start = time.perf_counter()
+            rs.sample_slice(vol, m, vol.shape, axis, 128, interpolation=interpolation)
+            present.append(time.perf_counter() - start)
+            start = time.perf_counter()
+            _earlier_slice(vol, m, vol.shape, axis, 128, interpolation)
+            earlier.append(time.perf_counter() - start)
+        assert min(present) <= min(earlier), (
+            f"{interpolation}: present {min(present) * 1e3:.3f} ms, "
+            f"earlier {min(earlier) * 1e3:.3f} ms")
+
+
+@pytest.mark.speed
+def test_fast_slice_speed_of_a_turned_plane_on_a_512_cube():
+    # Each row of this plane lies across the memory: a step along it jumps by a whole plane.
+    vol = np.ones((512, 512, 512), dtype=np.int16)
+    m = _perm_matrix((2, 0, 1), (-1, 1, -1), (511, 0, 511))
+
+    def present(index):
+        return rs.sample_slice(vol, m, vol.shape, 0, index, interpolation="nearest")
+
+    def direct(index):  # the yardstick: the plane written straight into the output
+        out = np.full((512, 512), 0, dtype=np.int16)
+        out[:, :] = vol[::-1, index, ::-1].T
+        return out
+
+    turned = vol[::-1, 0, ::-1].T
+    assert abs(turned.strides[0]) < abs(turned.strides[1])  # the case that needs the copy
+    np.testing.assert_array_equal(present(40), direct(40))
+    times = {present: [], direct: []}
+    for i in range(15):
+        # Another plane for every call, so that neither way reads what the other left in the cache.
+        for way, index in ((present, 100 + 6 * i), (direct, 103 + 6 * i)):
+            start = time.perf_counter()
+            way(index)
+            times[way].append(time.perf_counter() - start)
+    new, old = (float(np.median(times[way])) for way in (present, direct))
+    assert new < 0.8 * old, f"present {new * 1e3:.3f} ms, direct {old * 1e3:.3f} ms"
