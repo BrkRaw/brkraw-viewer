@@ -105,7 +105,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_tests_of_each_job(self):
         self.assertIn('pytest -q -m "not gui"', self.commands("pytest"))
-        for job, parts in (("gui", 4), ("gui-slow", 8)):
+        for job, parts in (("gui", 4), ("gui-slow", 12)):
             with self.subTest(job=job):
                 self.assertEqual(self.jobs[job]["strategy"]["matrix"]["part"], list(range(1, parts + 1)))
                 self.assertIn(
