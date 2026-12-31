@@ -9,10 +9,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from brkraw import api as brkapi
 
 from test_hook_frames import env, FULL, N, SHAPE, _hook_on, _loads  # noqa: F401  (fixture: controller + worker)
+from test_volume_tr import _scan
 from brkraw_viewer.app.workers.protocol import LoadVolumeRequest
 from brkraw_viewer.utils.orientation import reorient_to_ras
+
+_RESOLVE = brkapi.shape_resolver.resolve  # kept: tests below replace it in the viewer
 
 
 def _stack_of_shown_frames(ctrl):
@@ -114,7 +118,8 @@ def test_external_series_returns_the_held_array_and_tr(env):
 
 
 def _cycle_info(num, step):
-    return {"objs": SimpleNamespace(cycle=SimpleNamespace(num_cycles=num, time_step=step))}
+    """What brkraw's real resolver returns for ``num`` cycles of ``step`` ms."""
+    return _RESOLVE(_scan({}, scan_time=num * step, cycles=num), reco_id=1)
 
 
 def test_volume_tr_from_scan_time_over_cycles(env, monkeypatch):

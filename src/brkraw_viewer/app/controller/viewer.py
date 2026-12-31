@@ -77,6 +77,7 @@ from .look import LookMixin
 from .pvsession import PvSessionMixin
 from brkraw_viewer.core import labeltable
 from brkraw_viewer.core import framegroups as _fgroups
+from brkraw_viewer.core.volume_tr import volume_tr
 from brkraw_viewer.core.direction_labels import axis_direction_labels, plane_direction_labels
 from brkraw_viewer.core.painter import LabelEditor, local_range
 from brkraw_viewer.core.roi import DRAWN_THICKNESS
@@ -259,7 +260,11 @@ def _label_ids(vol: np.ndarray) -> list[int]:
             seen[top] = True
             other = (part != 0) & (part != top)
             if other.any():
-                seen[part[other]] = True
+                if arr.dtype.itemsize == 1:  # counting 256 values is faster than picking out mixed ones
+                    seen |= np.bincount(part, minlength=256) > 0
+                else:
+                    seen[part[other]] = True
+    seen[0] = False
     return [int(v) for v in np.flatnonzero(seen)]
 
 
@@ -766,24 +771,17 @@ class ViewerController(
             self._view.set_status("Series loaded.")
         return out, aff
 
-    def _volume_tr(self, scan: Any, sid: int, rid: int) -> Optional[float]:
-        """Volume TR in s from VisuAcqScanTime / cycles (brkraw convert rule), cached per (scan, reco)."""
+    def _volume_tr_info(self, scan: Any, sid: int, rid: int) -> tuple[Optional[float], Optional[str], bool]:
+        """core.volume_tr of the reco: (s or None, source, SORDINO/ZTE family), cached per (scan, reco)."""
         key = (int(sid), int(rid))
         cache = self.__dict__.setdefault("_volume_tr_cache", {})
-        if key in cache:
-            return cache[key]
-        tr: Optional[float] = None
-        try:
-            info = brkapi.shape_resolver.resolve(scan, reco_id=int(rid))
-            cycle = info["objs"].cycle
-            if cycle is not None and int(cycle.num_cycles) > 1:
-                step = float(cycle.time_step)
-                if math.isfinite(step) and step > 0:
-                    tr = step / 1000.0
-        except Exception:
-            tr = None
-        cache[key] = tr
-        return tr
+        if key not in cache:
+            cache[key] = volume_tr(scan, int(rid))
+        return cache[key]
+
+    def _volume_tr(self, scan: Any, sid: int, rid: int) -> Optional[float]:
+        """Volume TR in s (NPro x TR for SORDINO/ZTE, else VisuAcqScanTime / cycles), or None."""
+        return self._volume_tr_info(scan, sid, rid)[0]
 
     def _repetition_time_info(self) -> tuple[Optional[float], Optional[str]]:
         if self._derived_name is not None and self._derived_tr is not None:
@@ -798,9 +796,11 @@ class ViewerController(
             scan = self.dataset.get_scan(int(sid))
         except Exception:
             return None, None
-        vol = self._volume_tr(scan, int(sid), int(rid))
+        vol, source, family = self._volume_tr_info(scan, int(sid), int(rid))
         if vol is not None:
-            return vol, "scan time / cycles"
+            return vol, source
+        if family:  # VisuAcqRepetitionTime is the spoke TR
+            return None, None
         try:
             params = scan.avail[int(rid)].file_visu_pars
             val = params.get("VisuAcqRepetitionTime")
@@ -813,11 +813,13 @@ class ViewerController(
         return None, None
 
     def repetition_time(self) -> Optional[float]:
-        """Volume TR in seconds: external or derived ``tr``, VisuAcqScanTime / cycles, else VisuAcqRepetitionTime, or None."""
+        """Volume TR in seconds, or None: external or derived ``tr``; NPro x PVM_RepetitionTime (SORDINO, ZTE);
+        VisuAcqScanTime / cycles; else VisuAcqRepetitionTime (never for SORDINO and ZTE)."""
         return self._repetition_time_info()[0]
 
     def repetition_time_source(self) -> Optional[str]:
-        """Where repetition_time() comes from: "external", "scan time / cycles", "VisuAcqRepetitionTime" or None."""
+        """Where repetition_time() comes from: "external", "derived", "NPro x PVM_RepetitionTime",
+        "NPro x RepetitionTime" (old scans), "scan time / cycles", "VisuAcqRepetitionTime" or None."""
         return self._repetition_time_info()[1]
 
     def _abandon_study_jobs(self) -> None:

@@ -998,8 +998,9 @@ class ViewerAPI:
         return self._ctl.repetition_time()
 
     def repetition_time_source(self) -> Optional[str]:
-        """Source of repetition_time: "external", "scan time / cycles" (VisuAcqScanTime / cycles, as brkraw
-        convert), "VisuAcqRepetitionTime" or None. Main thread."""
+        """Source of repetition_time: "external", "derived", "NPro x PVM_RepetitionTime" (SORDINO and ZTE),
+        "NPro x RepetitionTime" (the same in old scans without PVM_RepetitionTime), "scan time / cycles" (VisuAcqScanTime /
+        cycles, as brkraw convert), "VisuAcqRepetitionTime" (never for SORDINO and ZTE) or None. Main thread."""
         _main_thread()
         return self._ctl.repetition_time_source()
 

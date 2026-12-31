@@ -276,7 +276,14 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
 ## Series and repetition time
 
 - `viewer_api.get_series(*, timeout=None) -> (array, affine)`: the whole series of the shown scan and reco as a float array `(x, y, z, t)` with a 4x4 affine, on the same display grid and orientation as `layers.get_image()` (current slice pack and hook state). All frames are loaded by the worker while the Tk loop keeps running (status "Loading series..."). The viewer keeps nothing: the caller owns the result. A 3D scan gives `t=1`; in external image mode the held array is returned. Raises `ValueError` when no scan is shown or the load fails, also ("ask again") when the dataset is changed, closed or reloaded while it waits, and `TimeoutError` after `timeout` seconds.
-- `viewer_api.repetition_time`: the TR of the shown scan in seconds (VisuAcqRepetitionTime), the `tr` of an external image, or None.
+- `viewer_api.repetition_time`: the volume TR in seconds (the time from one volume to the next), or None. The first source that applies wins:
+  1. The `tr` of a derived image, when one is shown and its `tr` is not None.
+  2. The `tr` of an external image, when one is shown. If that `tr` is None, the result is None.
+  3. SORDINO and ZTE scans (the method name contains "sordino" or "zte"): NPro x PVM_RepetitionTime from the method file. Old scans without PVM_RepetitionTime: NPro x RepetitionTime.
+  4. VisuAcqScanTime / cycles (as in brkraw convert), only for more than one cycle.
+  5. VisuAcqRepetitionTime. It is never used for SORDINO and ZTE scans, where it is the TR of one spoke.
+
+  The result is None when no scan is shown or no source gives a positive value.
 
 ## `api.plots`
 

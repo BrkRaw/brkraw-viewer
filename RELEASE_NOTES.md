@@ -94,6 +94,12 @@ Narrow window
 - The sliders of the 1x3 layout stand each above its view, and the position box and the layout icons one line higher. In 2x2
   the three sliders share a line in equal parts.
 
+Volume TR
+- The TR shown is the time from one volume to the next.
+- For SORDINO and ZTE scans it is NPro x PVM_RepetitionTime (old scans: RepetitionTime). It is never the TR of one spoke.
+- A segmented EPI time series no longer shows the TR of one shot.
+- Where the volume TR cannot be known, no TR is shown.
+
 Fixed
 
 - A slice field can be emptied and typed anew; an empty field or a word goes back to the slice shown.
