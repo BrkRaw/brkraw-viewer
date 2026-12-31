@@ -219,7 +219,7 @@ class StylePanelMixin:
             if not isinstance(source, str):
                 done = self._scan_result(row_id, source)
                 return None if done is None or "error" in done else done  # None while computing
-        key = (id(vol3), tuple(vol3.shape), s["target"])
+        key = (id(vol3), self.__dict__.get("_layer_voxels", {}).get(row_id, 0), tuple(vol3.shape), s["target"])
         cache = self.__dict__.setdefault("_style_hist_cache", {})
         hit = cache.get(row_id)
         if hit is not None and hit[0] == key:

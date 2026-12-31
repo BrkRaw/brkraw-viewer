@@ -380,7 +380,8 @@ class RegistrationMixin:
     def _labels_on_scan(self, layer: Any, data: np.ndarray) -> np.ndarray:
         """A moved label layer resampled (nearest) onto the scan's grid, for its statistics."""
         grid = self._display_grid()
-        key = (layer.id, id(data), layer.placed_affine.tobytes(), grid.shape, grid.affine.tobytes())
+        key = (layer.id, id(data), self.__dict__.get("_layer_voxels", {}).get(layer.id, 0),
+               layer.placed_affine.tobytes(), grid.shape, grid.affine.tobytes())
         cached = self.__dict__.get("_reg_labels")
         if cached is None or cached[0] != key:
             matrix = grid_matrix(grid, Grid(tuple(data.shape[:3]), layer.placed_affine, layer.space))

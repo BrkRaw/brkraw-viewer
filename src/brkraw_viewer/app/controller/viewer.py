@@ -2101,6 +2101,7 @@ class ViewerController(
         self._layer_editors.pop(layer_id, None)
         for name in ("_layer_keys", "_layer_kept", "_layer_voxels", "_layer_source", "_layer_grid"):
             self.__dict__.get(name, {}).pop(layer_id, None)
+        self._3d_forget(layer_id)
         self._layer_dirty.discard(layer_id)
         self._layer_carried.discard(layer_id)
         self._on_scan_ids().discard(layer_id)
@@ -3363,6 +3364,7 @@ class ViewerController(
             "slice": pt[:2],
             "last": pt[2:],
             "at": (float(row), float(col)),  # the display pixel of the last pointer position
+            "count": self.__dict__.get("_layer_voxels", {}).get(layer.id, 0),  # held by the 3D view until the end
         }
         editor.stamp(pt[0], pt[1], pt[2], pt[3])
         self._paint_refresh(layer.id)

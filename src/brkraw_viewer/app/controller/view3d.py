@@ -25,10 +25,36 @@ from brkraw_viewer.core.window import default_window
 logger = logging.getLogger("brkraw.viewer")
 
 _FIELDS = ("mode", "labels", "tf", "glass")
+_SURFACE_TWIN = {"Surface": "Surfaces", "Surfaces": "Surface"}  # the same view of a mask and of an atlas
 
 
 class View3DMixin:
     _3D_CACHE_MAX = 6
+
+    # ----- changes in place -----
+
+    def _3d_count(self, layer_id: str) -> int:
+        """How often the voxels of a layer were announced as changed (``_keep_voxels_changed``). While a stroke
+        is open on the layer this is the count from before it, so the 3D view waits for the end of the stroke."""
+        count = self.__dict__.get("_layer_voxels", {}).get(layer_id, 0)
+        stroke = self.__dict__.get("_paint_stroke")
+        if stroke is not None and stroke["layer"] == layer_id:
+            return stroke.get("count", count)
+        return count
+
+    def _3d_forget(self, layer_id: str) -> None:
+        """Drop what is cached for a removed layer: a later layer may reuse the id, and its count starts anew."""
+        for name in ("_3d_cache", "_3d_mask_cache"):
+            cache = self.__dict__.get(name, {})
+            for key in [k for k in cache if k[0] == layer_id]:
+                del cache[key]
+
+    @staticmethod
+    def _3d_mode(mode: str, choices: tuple) -> str:
+        """The chosen mode; "Surface" and "Surfaces" stand for each other when a mask became an atlas or back."""
+        if mode not in choices and _SURFACE_TWIN.get(mode) in choices:
+            return _SURFACE_TWIN[mode]
+        return mode
 
     # ----- options -----
 
@@ -60,7 +86,7 @@ class View3DMixin:
             data = self._layer_data.get(layer_id)
             if data is not None:
                 cache = self.__dict__.setdefault("_3d_mask_cache", {})
-                key = (layer_id, id(data))
+                key = (layer_id, id(data), self._3d_count(layer_id))
                 if key not in cache:
                     if len(cache) > 32:
                         cache.clear()
@@ -90,7 +116,8 @@ class View3DMixin:
             o = self.viewer_layer_3d(layer_id)
         except Exception:
             return {"choices3d": (), "mode3d": r3d.OFF, "in3d": False, "labels3d": None, "tf3d": None, "glass3d": False}
-        mode = o["mode"] if o["mode"] in choices else r3d.OFF
+        mode = self._3d_mode(o["mode"], choices)
+        mode = mode if mode in choices else r3d.OFF
         return {"choices3d": choices, "mode3d": mode, "in3d": mode != r3d.OFF, "labels3d": o["labels"],
                 "tf3d": o["tf"], "glass3d": o["glass"]}
 
@@ -212,7 +239,8 @@ class View3DMixin:
         layers = list(self._layers)
         if not layers or layers[0].kind == "rgb":
             return None
-        key = (id(self._viewer_volume), self._3d_base_index(), grid.shape, grid.affine.tobytes())
+        key = (id(self._viewer_volume), self._3d_count("base"), self._3d_base_index(), grid.shape,
+               grid.affine.tobytes())
         cached = self.__dict__.get("_3d_brain_cache")
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -281,9 +309,11 @@ class View3DMixin:
             o = opts.get(lay.id)
             if not o or o.get("mode", r3d.OFF) == r3d.OFF or not lay.visible or lay.kind == "rgb":
                 continue
-            if o["mode"] not in self.viewer_3d_choices(lay.id):
+            choices = self.viewer_3d_choices(lay.id)
+            mode = self._3d_mode(o["mode"], choices)
+            if mode not in choices:
                 continue
-            out.append((lay, pos, o))
+            out.append((lay, pos, {**o, "mode": mode}))
         return out
 
     def viewer_3d_active(self) -> bool:
@@ -300,7 +330,7 @@ class View3DMixin:
             for lay, pos, o in self._3d_layers():
                 src = self._viewer_volume if pos == 0 else self._layer_data.get(lay.id)
                 style = st.style if pos == 0 else lay
-                parts.append((lay.id, id(src), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
+                parts.append((lay.id, id(src), self._3d_count(lay.id), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
                               tuple(o.get("tf") or ()), bool(o.get("glass")), float(style.alpha), style.cmap, style.window,
                               lay.placed_affine.tobytes(), style.negative, style.neg_cmap, style.neg_window,
                               style.interpolation, int(st.frame_index), str(st.space),
@@ -311,7 +341,7 @@ class View3DMixin:
             gkey = (g.shape, g.affine.tobytes()) if g is not None else None
             cut = self.viewer_3d_cut()
             ckey = (cut["clip"], cut["mask"], self._3d_base_index() if cut["mask"] else None)
-            return (tuple(parts), id(self._viewer_volume), gkey,
+            return (tuple(parts), id(self._viewer_volume), self._3d_count("base"), gkey,
                     tuple(sorted(self.viewer_3d_settings().__dict__.items(), key=str)), ckey)
         except Exception:
             logger.debug("3D key failed", exc_info=True)
@@ -396,14 +426,15 @@ class View3DMixin:
                 return vol
             src_grid = shown
             interp = "nearest" if nearest else self.state.viewer.style.interpolation
-            key = ("base", id(self._viewer_volume), base_frame, grid.shape, grid.affine.tobytes(), nearest, interp)
+            key = ("base", id(self._viewer_volume), self._3d_count("base"), base_frame, grid.shape,
+                   grid.affine.tobytes(), nearest, interp)
             fill = 0 if nearest else np.nan
         else:
             data = self._layer_data.get(lay.id)
             if data is None:
                 return None
             frame = self._layers.frame_for(lay.id, base_frame)
-            key = (lay.id, id(data), frame, grid.shape, grid.affine.tobytes(), str(grid.space), nearest,
+            key = (lay.id, id(data), self._3d_count(lay.id), frame, grid.shape, grid.affine.tobytes(), str(grid.space), nearest,
                    lay.placed_affine.tobytes())
             vol = self._first3d(data, frame)
             src_grid = Grid(tuple(vol.shape[:3]), lay.placed_affine, lay.space)
@@ -419,6 +450,9 @@ class View3DMixin:
         out = np.empty(grid.shape, dtype=np.float32)
         for k in range(grid.shape[2]):
             out[:, :, k] = sample_slice(vol, matrix, grid.shape, 2, k, interpolation=interp, fill=fill)
+        # k[1:3] is (id of the array, count): volumes of the layer made from another array or before a change leave
+        for old in [k for k in cache if k[0] == key[0] and k[1:3] != key[1:3]]:
+            del cache[old]
         if len(cache) >= self._3D_CACHE_MAX:
             cache.pop(next(iter(cache)))
         cache[key] = out
