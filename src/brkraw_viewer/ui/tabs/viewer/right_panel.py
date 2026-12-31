@@ -52,6 +52,11 @@ class ViewerRightPanel(ttk.Frame):
         self._refit = Refit(self, self._draw_views, layout=self._lay_out, name="viewer-host")
         self._refit_forced = False  # asked for without a size change (layout, fold)
         self._stepped: dict = {}  # axis -> the index playback or an export set (an echo of it is not a manual edit)
+        # wheel steps that wait to be drawn: axis -> (index before the first of them, wanted index)
+        self._wheel: dict = {}
+        self._wheel_scene = None  # what they belong to (viewer_wheel_state)
+        self._wheel_applying = False
+        self._wheel_job = Refit(self, self._apply_wheel, name="wheel")  # one draw when Tk is idle
         self._arrows: list = []  # (scale, var, left, right) of every slider row
         self._row_parts: dict = {}  # scale -> (entry, tooltips) of a slider row below the viewports
         self._gated: set = set()  # scales that are off until a Full load
@@ -565,6 +570,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _step_slider(self, scale, var, command, delta: int) -> bool:
         """One index per click, clamped to the range (no wrap)."""
+        self.flush_wheel()
         lo, hi = self._slider_range(scale)
         try:
             cur = int(var.get())
@@ -753,6 +759,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def stop_playback(self) -> None:
         """End playback where it is (a scan change, a manual edit)."""
+        self._wheel.clear()  # a waiting wheel step is never applied to another scan
         self._player.reset()
         self._stepped.clear()
 
@@ -800,6 +807,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _goto_axis(self, axis: str, index: int) -> None:
         """Move the slider of ``axis`` and tell the controller at once (no 120 ms settle delay for frames)."""
+        self.flush_wheel()
         axis = mv.normalize_axis(axis)
         index = int(index)
         self._stepped[axis] = index
@@ -833,6 +841,7 @@ class ViewerRightPanel(ttk.Frame):
         Returns the number of frames written. ValueError for bad input or a Frame movie from a preview."""
         import time
 
+        self.flush_wheel()
         axis = mv.normalize_axis(axis)
         views = self.movie_views()
         if view not in views:
@@ -895,6 +904,7 @@ class ViewerRightPanel(ttk.Frame):
                 pass
 
     def open_movie_dialog(self) -> Optional[MovieExportDialog]:
+        self.flush_wheel()
         axis = self.play_axis()
         if self.axis_count(axis) <= 1 or (axis == "frame" and not self.frames_ready()):
             return None  # a Frame movie from a preview would repeat frame 0; this starts no Full load
@@ -984,8 +994,19 @@ class ViewerRightPanel(ttk.Frame):
     def _on_axis(self, callbacks, axis: str, value: str) -> None:
         if self._suspend_callbacks:
             return
+        if axis in self._wheel:
+            base, wanted = self._wheel[axis]
+            new = int(float(value))
+            if new == wanted:
+                return  # the slider only reports the waiting wheel step
+            stride = self._wheel_state().get("stride", (1, 1, 1))["xyz".index(axis)]
+            if stride > 1 and 1 in (abs(new - base), abs(new - wanted)):
+                self.flush_wheel()  # over an underlay a one-pixel move is a step: it starts from the waiting one
+            else:
+                del self._wheel[axis]  # the slider's own value is newer
         if self._echo(axis, value):
             return
+        self.flush_wheel()
         self._pause_if_playing(axis)
         handler = getattr(callbacks, "on_viewer_axis_change", None)
         if callable(handler):
@@ -994,12 +1015,14 @@ class ViewerRightPanel(ttk.Frame):
     def _on_frame(self, callbacks, value: str) -> None:
         if self._suspend_callbacks or self._echo("frame", value):
             return
+        self.flush_wheel()
         self._pause_if_playing("frame")  # a manual edit stops playback
         handler = getattr(callbacks, "on_viewer_frame_change", None)
         if callable(handler):
             handler(int(float(value)))
 
     def _on_view_capture(self, plane: str, viewport: ViewportCanvas) -> None:
+        self.flush_wheel()
         if self._last_indices is None:
             return
         handler = getattr(self._callbacks, "on_viewer_capture", None)
@@ -1023,6 +1046,7 @@ class ViewerRightPanel(ttk.Frame):
     def _on_slicepack(self, callbacks, value: str) -> None:
         if self._suspend_callbacks:
             return
+        self.flush_wheel()
         handler = getattr(callbacks, "on_viewer_slicepack_change", None)
         if callable(handler):
             handler(int(float(value)))
@@ -1030,6 +1054,7 @@ class ViewerRightPanel(ttk.Frame):
     def _on_flatten(self, callbacks) -> None:
         if self._suspend_callbacks:
             return
+        self.flush_wheel()
         handler = getattr(callbacks, "on_viewer_flatten_change", None)
         if callable(handler):
             handler(bool(self._flatten_var.get()))
@@ -1066,6 +1091,7 @@ class ViewerRightPanel(ttk.Frame):
     def _on_extra_dim(self, index: int, value: str) -> None:
         if self._suspend_callbacks:
             return
+        self.flush_wheel()
         handler = getattr(self._callbacks, "on_viewer_extra_dim_change", None)
         if callable(handler):
             handler(int(index), int(float(value)))
@@ -1122,6 +1148,7 @@ class ViewerRightPanel(ttk.Frame):
             self._registration.redo()
 
     def _on_tool_press(self, plane: str, event, button: int = 1) -> None:
+        self.flush_wheel()
         mode = self._tool_box.mode
         if self._registration.on and button == 1:
             self._registration.press(plane, event)
@@ -1246,6 +1273,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _select_tile_slice(self, plane: str, index: int) -> None:
         """Select a tile's slice; the crosshair keeps its place inside the slice."""
+        self.flush_wheel()
         if self._tile_call("on_viewer_tile_jump", plane, int(index)):
             return
         handler = getattr(self._callbacks, "on_viewer_jump", None)
@@ -1333,6 +1361,8 @@ class ViewerRightPanel(ttk.Frame):
         return handler(*args) if callable(handler) else None
 
     def _on_tile_scroll(self, direction: int) -> None:
+        if self._wheel and self._wheel_state().get("tiles"):
+            self.flush_wheel()  # the tile step starts from the slice the waiting steps ask for
         if self._suspend_callbacks or self._tile_call("on_viewer_tile_step", self._mosaic.plane, int(direction)):
             return
         self._on_view_scroll(self._mosaic.plane, direction)
@@ -1375,6 +1405,7 @@ class ViewerRightPanel(ttk.Frame):
                 pass
 
     def _on_tile_press(self, tile: ViewportCanvas, event, button: int = 1) -> None:
+        self.flush_wheel()
         if self._tool_box.mode == "selection":
             if button == 1:
                 self._on_tile_roi_press(tile, event)
@@ -1861,8 +1892,10 @@ class ViewerRightPanel(ttk.Frame):
     def _on_number_entry(self, axis: str, on_change) -> None:
         """Take over the typed slice number (the scale keeps it in range); any other text goes back."""
         var = self._axis_vars[axis]
+        typed = self._axis_texts[axis].get().strip()  # before a waiting wheel step rewrites the box
+        self.flush_wheel()  # the typed number is newer than it
         try:
-            var.set(int(float(self._axis_texts[axis].get().strip())))
+            var.set(int(float(typed)))
         except (ValueError, OverflowError):  # empty, a word, nan, inf
             self._show_number(axis, force=True)
             return
@@ -1873,6 +1906,7 @@ class ViewerRightPanel(ttk.Frame):
         text = self._axis_texts[axis].get()
         if text == self._axis_shown.get(axis):
             return  # nothing typed: rounding must not move the crosshair
+        self.flush_wheel()
         try:
             value = float(text.strip())
         except ValueError:
@@ -1919,6 +1953,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_mosaic_capture(self) -> None:
         """One screenshot of the whole mosaic (same save flow as the slice views)."""
+        self.flush_wheel()
         if self._last_indices is None:
             return
         handler = getattr(self._callbacks, "on_viewer_capture", None)
@@ -1939,6 +1974,7 @@ class ViewerRightPanel(ttk.Frame):
             pass
 
     def _on_mosaic_click(self, plane: str, slice_index: int, row: int, col: int) -> None:
+        self.flush_wheel()
         if self._tile_call("on_viewer_tile_jump", plane, int(slice_index), int(row), int(col)):
             return
         handler = getattr(self._callbacks, "on_viewer_jump", None)
@@ -1970,6 +2006,7 @@ class ViewerRightPanel(ttk.Frame):
 
     def _on_view_click(self, plane: str, row: int, col: int) -> None:
         self._last_click_plane = plane
+        self.flush_wheel()
         handler = getattr(self._callbacks, "on_viewer_jump", None)
         if not callable(handler):
             return
@@ -2002,15 +2039,58 @@ class ViewerRightPanel(ttk.Frame):
             max_val = int(scale.cget("to"))
         except Exception:
             max_val = 0
+        state = self._drop_stale_wheel()
         cur = int(var.get())
         step = 1 if int(direction) > 0 else -1
         nxt = max(0, min(max_val, cur + step))
         if nxt == cur:
             return
+        stride = state.get("stride", (1, 1, 1))["xyz".index(axis)]
+        if stride > 1:  # over an underlay one step is one of its slices (``_ul_axis``): to its middle pixel
+            nxt = max(0, min(max_val, (cur // stride + step) * stride + stride // 2))
+            if nxt == cur:
+                return
+        if stride > 1 and axis in self._wheel and abs(nxt - self._wheel[axis][0]) == 1:
+            self.flush_wheel()  # one pixel from the drawn index would be read as one step (``_ul_axis``)
+        self._wheel[axis] = (self._wheel.get(axis, (cur, cur))[0], nxt)
         var.set(nxt)
-        handler = getattr(self._callbacks, "on_viewer_axis_change", None)
-        if callable(handler):
-            handler(axis, int(nxt))
+        self._wheel_job.mark()
+
+    # ----- merged wheel steps: the sliders move at once, the drawing follows when Tk is idle -----
+
+    def _wheel_state(self) -> dict:
+        return self._tile_call("viewer_wheel_state") or {}
+
+    def _drop_stale_wheel(self) -> dict:
+        """Forget waiting steps of another scan or grid; returns the current wheel state."""
+        state = self._wheel_state()
+        if state.get("scene") != self._wheel_scene:
+            self._wheel.clear()
+            self._wheel_scene = state.get("scene")
+        return state
+
+    def flush_wheel(self) -> None:
+        """Apply the waiting wheel steps now: before anything else moves the position or reads it."""
+        if self._wheel:
+            self._wheel_job.run()
+
+    def _apply_wheel(self) -> None:
+        self._wheel_applying = True
+        try:
+            while self._wheel:
+                self._drop_stale_wheel()
+                if not self._wheel:
+                    break
+                axis = next(iter(self._wheel))
+                base, index = self._wheel.pop(axis)
+                if index == base:
+                    continue  # back at the drawn index: nothing to draw
+                {"x": self._x_var, "y": self._y_var, "z": self._z_var}[axis].set(index)
+                handler = getattr(self._callbacks, "on_viewer_axis_change", None)
+                if callable(handler):
+                    handler(axis, index)
+        finally:
+            self._wheel_applying = False
 
     def _on_view_zoom(self, plane: str, delta: float, rc: Optional[tuple[int, int]]) -> None:
         self._last_zoom_source = str(plane)
@@ -2256,6 +2336,9 @@ class ViewerRightPanel(ttk.Frame):
         self._place_load_box()
 
     def set_ranges(self, *, x: int, y: int, z: int, frames: int, slicepacks: int) -> None:
+        for scale, count in ((self._x_scale, x), (self._y_scale, y), (self._z_scale, z)):
+            if int(float(scale.cget("to"))) != max(count - 1, 0):
+                self._wheel.clear()  # another range: a waiting step belongs to the old one
         self._x_scale.configure(to=max(x - 1, 0))
         self._y_scale.configure(to=max(y - 1, 0))
         self._z_scale.configure(to=max(z - 1, 0))
@@ -2326,11 +2409,21 @@ class ViewerRightPanel(ttk.Frame):
         return str(name).strip().replace("_", " ").capitalize() if str(name).strip() else f"Dim {index + 5}"
 
     def set_indices(self, *, x: int, y: int, z: int, frame: int, slicepack: int) -> None:
+        if self._wheel:
+            self._drop_stale_wheel()
+        shown = {"x": int(x), "y": int(y), "z": int(z)}
+        for axis, (base, index) in list(self._wheel.items()):
+            if self._wheel_applying:  # drawn by another waiting step: this one still waits
+                self._wheel[axis] = (shown[axis], index)
+            elif shown[axis] != base:  # moved by something else, which is newer: the waiting step is done with
+                del self._wheel[axis]
+                continue
+            shown[axis] = index
         self._suspend_callbacks = True
         try:
-            self._x_var.set(int(x))
-            self._y_var.set(int(y))
-            self._z_var.set(int(z))
+            self._x_var.set(shown["x"])
+            self._y_var.set(shown["y"])
+            self._z_var.set(shown["z"])
             self._frame_var.set(int(frame))
             self._slicepack_var.set(int(slicepack))
         finally:
@@ -2423,6 +2516,7 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("xz"),
+                picture=self._seen("y"),
             )
         if "xy" in views:
             self._xy.set_view(
@@ -2438,6 +2532,7 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("xy"),
+                picture=self._seen("z"),
             )
         if "zy" in views:
             self._zy.set_view(
@@ -2453,9 +2548,14 @@ class ViewerRightPanel(ttk.Frame):
                 zoom_scale=zoom_scale,
                 window=window,
                 layers=layers.get("zy"),
+                picture=self._seen("x"),
             )
         self._last_zoom_source = None
         self._refresh_mosaic()
+
+    def _seen(self, axis: str) -> bool:
+        """True when the layout shows the view of ``axis`` (in the mosaic the views rest)."""
+        return axis in cell_map(self._layout.layout, self._layout.single)
 
     def _compute_shared_mm_per_px(
         self,

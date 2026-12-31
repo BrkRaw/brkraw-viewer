@@ -14,7 +14,7 @@ import math
 import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image
@@ -406,6 +406,37 @@ class TileCanvas(ViewportCanvas):
     source = None  # controller's TileSource; None: the arrays given to set_view
     slot: Optional[Tuple[str, int]] = None
     pictures: Optional[dict] = None
+    _drawn_as: Optional[tuple] = None  # what set_view last drew the canvas from
+
+    def set_view(self, **kwargs: Any) -> None:
+        """As ``ViewportCanvas.set_view``; a tile whose canvas would come out the same is not drawn again."""
+        source = self.source
+        if source is None:
+            self._drawn_as = None
+            super().set_view(**kwargs)
+            return
+        crosshair = kwargs.get("crosshair")
+        drawn_as = (
+            source.key(), source.shape, str(kwargs.get("title", "")), kwargs.get("res"),
+            bool(kwargs.get("show_crosshair")), crosshair if kwargs.get("show_crosshair") else None,
+            kwargs.get("zoom_scale"), kwargs.get("window"), bool(self._smooth), self._background,
+            dict(self._crosshair_style),
+        )
+        if drawn_as == self._drawn_as and self._canvas_holds(drawn_as[0]):
+            self._crosshair_rc = self._focus_rc = crosshair  # the place a later zoom holds on to
+            return
+        super().set_view(**kwargs)
+        self._drawn_as = drawn_as
+
+    def _canvas_holds(self, key: tuple) -> bool:
+        """True when the canvas shows the picture of ``key`` at the present size, with nothing on it that a
+        drawing would remove."""
+        kept = self.pictures.get(self.slot) if self.pictures is not None else None
+        if kept is None or kept[0][0] != key or kept[1] is not self._picture or self._tk_of is not kept[1]:
+            return False
+        if self.resting or self.refit.due or self._render_state is None or self._rendered_size != self._render_key():
+            return False
+        return self._brush_preview_img_id is None and self._overlay_rgba is None and self.picture_tint is None
 
     def _render_now(self) -> None:
         if self.source is not None and not self.winfo_manager():  # a tile of the pool that is not shown
@@ -456,6 +487,7 @@ class TileCanvas(ViewportCanvas):
 
     def clear(self) -> None:
         self.source = None
+        self._drawn_as = None
         super().clear()
 
 

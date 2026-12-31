@@ -115,7 +115,7 @@ def underlay_plane(data: np.ndarray, n: Sequence[int], axis: int, index: int) ->
     repeated ``n`` times along the two slice axes. Laid out as ``data.take(i, axis)``."""
     vol = np.asarray(data)
     u = min(max(int(index) // int(n[axis]), 0), vol.shape[axis] - 1)
-    plane = np.take(vol, u, axis=axis)
+    plane = vol[(slice(None),) * axis + (u,)]  # a view: np.take copies a whole non-C-contiguous volume first
     others = [d for d in range(3) if d != axis]
     plane = np.repeat(plane, int(n[others[0]]), axis=0)
     return np.repeat(plane, int(n[others[1]]), axis=1)

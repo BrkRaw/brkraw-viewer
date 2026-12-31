@@ -635,10 +635,10 @@ def test_case_9_a_change_of_layout_draws_each_shown_view_once(gui):  # noqa: F81
     styled = ctrl._styled_base_views
     three: list = []
 
-    def of_views(views, *args):
+    def of_views(views, *args, **kw):
         if len(views) == 3:
             three.append(1)
-        return styled(views, *args)
+        return styled(views, *args, **kw)
 
     ctrl._styled_base_views = of_views
     names = ("1x3", "2x2", "single", "mosaic")

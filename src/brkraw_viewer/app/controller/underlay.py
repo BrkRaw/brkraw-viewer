@@ -35,6 +35,7 @@ from brkraw_viewer.utils.orientation import ras_display_affine, reorient_to_ras
 
 from ..workers.protocol import LoadVolumeRequest
 from ..workers.shm import release_shared_array
+from .overlays_api import plane_shape
 
 logger = logging.getLogger(__name__)
 
@@ -848,7 +849,8 @@ class UnderlayMixin:
             self._ul_problem = ""
         result = None
         if self._underlay_usable() and self._ul_cursor_key is not None and not self._mosaic_shown():
-            result = self._ul_draw(data=None, rgb_on=False, window=None, indices=())
+            result = self._ul_draw(data=None, rgb_on=False, window=None, indices=(),
+                                   planes=self._planes_to_make())
             if result is not None and previous:
                 self._ul_problem = ""
                 self._clear_ul_status(previous)
@@ -872,8 +874,11 @@ class UnderlayMixin:
         self._view.set_viewer_value_display("[ - ]", plot_enabled=False)
 
     def _underlay_render(self, *, data: Optional[np.ndarray], rgb_on: bool, window: Optional[tuple], indices: tuple,
-                         planes: bool = True) -> Optional[dict]:
-        """Draw on the underlay grid. While the scan loads keep its last subdivision, without the overlay."""
+                         planes: Any = True) -> Optional[dict]:
+        """Draw on the underlay grid. While the scan loads keep its last subdivision, without the overlay.
+
+        ``planes``: True makes all three, False none (mosaic), a tuple of names those alone; for the others
+        ``views`` then holds an empty plane of their size."""
         shown = self._display_grid()
         ul = self._underlay
         if ul is None or not self._ul_visible:
@@ -922,7 +927,10 @@ class UnderlayMixin:
                 at_cursor = sample_linear(data, point)
         views: dict = {}
         overlay: dict = {}
-        for name, axis, transpose in _PLANES if planes else ():
+        for name, axis, transpose in _PLANES if planes is not False else ():
+            if planes is not True and name not in planes:  # not seen: its size alone
+                views[name] = np.broadcast_to(np.uint8(0), plane_shape(render.shape, name))
+                continue
             index = cur[axis]
             if under_matrix is None:
                 base = _ul.underlay_plane(udata, n, axis, index)
@@ -1031,6 +1039,17 @@ class UnderlayMixin:
             st.x_index, st.y_index, st.z_index = _ul.shown_index_of(
                 self._underlay["raw_affine"], self._ul_cursor_key, shown.affine, shown.shape)
 
+    def viewer_wheel_state(self) -> dict:
+        """For the merged wheel steps of the slice views: ``scene``, what a waiting step belongs to;
+        ``stride``, the render pixels of one wheel step per axis; ``tiles``, the mosaic wheel steps itself."""
+        st, ds, under = self.state.viewer, self.state.dataset, self._ul_active()
+        return {
+            "scene": (ds.selected_scan_id, ds.selected_reco_id, self._external_name, self._ul_choice,
+                      st.slicepack_index, st.space, st.flip_x, st.flip_y, st.flip_z),
+            "stride": tuple(int(n) for n in self._ul_n) if under else (1, 1, 1),
+            "tiles": under or self._viewer_volume is None,
+        }
+
     def _ul_axis(self, axis: str, value: int) -> None:
         ai = "xyz".index(axis)
         cur = self._ul_cursor[ai]
@@ -1051,6 +1070,11 @@ class UnderlayMixin:
 
     def set_crosshair_data(self, x: int, y: int, z: int) -> None:
         """Move the crosshair to voxel (x, y, z) of the SHOWN scan (API path; any underlay follows)."""
+        # a wheel step that still waits to be drawn is applied first: this newer position then counts
+        getter = getattr(self, "_right_panel", None)
+        flush = getattr(getter() if callable(getter) else None, "flush_wheel", None)
+        if callable(flush):
+            flush()
         if self._ul_active():
             before = (self.state.viewer.x_index, self.state.viewer.y_index, self.state.viewer.z_index)
             self._ul_put_cursor((int(x), int(y), int(z)))

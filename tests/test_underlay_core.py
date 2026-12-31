@@ -1,6 +1,8 @@
 """Display geometry of an underlay (``brkraw_viewer.core.underlay``): numpy only, no Tk."""
 from __future__ import annotations
 
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -124,3 +126,36 @@ def test_map_roi_geometry_scan_to_render():
     assert axis == 2 and index == 5  # world 2.0 -> render 4.5 -> 5
     # scan pixels 2..5 span world [1.5, 5.5] -> render pixels 4..11 (centers 1.75 .. 5.25)
     assert geom == (4.0, 11.0, 2.0, 7.0)
+
+
+@pytest.mark.parametrize("layout", ["c", "fortran", "flipped"])
+@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("n", [(1, 1, 1), (2, 3, 1)])
+def test_underlay_plane_is_the_same_for_every_memory_layout_and_owns_its_data(layout, axis, n):
+    base = np.arange(5 * 6 * 7, dtype=np.float32).reshape(5, 6, 7)
+    data = {"c": base, "fortran": np.asfortranarray(base), "flipped": base[::-1, :, ::-1]}[layout]
+    copied = np.array(data, order="C", copy=True)
+    for index in (-3, 0, 4, 99):  # indices outside the volume are clamped
+        plane = ul.underlay_plane(data, n, axis, index)
+        u = min(max(index // n[axis], 0), data.shape[axis] - 1)
+        expected = copied.take(u, axis)
+        a, b = [d for d in range(3) if d != axis]
+        expected = np.repeat(np.repeat(expected, n[a], axis=0), n[b], axis=1)
+        assert plane.dtype == data.dtype and plane.shape == expected.shape
+        assert plane.flags.c_contiguous
+        np.testing.assert_array_equal(plane, expected)
+        assert not np.shares_memory(plane, data)
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_underlay_plane_does_not_copy_the_volume(axis):
+    data = np.zeros((64, 64, 64), dtype=np.float32, order="F")
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        before = tracemalloc.get_traced_memory()[0]
+        ul.underlay_plane(data, (1, 1, 1), axis, 10)
+        peak = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+    assert peak < data.nbytes // 4

@@ -358,6 +358,7 @@ class ViewerController(
         # computed from; reset when the volume object changes.
         self._viewer_windows: dict[tuple, tuple[float, float]] = {}
         self._viewer_windows_source: Optional[Callable[[], object]] = None
+        self._viewer_spans: dict[tuple, tuple] = {}  # brightness range per frame, of the same volume
         # window/level state: the frame shown, its auto window and data range, the window in use,
         # and what (scan, reco, derived, external) the user window belongs to.
         self._window_frame: Optional[np.ndarray] = None
@@ -1402,6 +1403,7 @@ class ViewerController(
         source = self._viewer_windows_source() if self._viewer_windows_source is not None else None
         if source is not vol:
             self._viewer_windows = {}
+            self._viewer_spans = {}
             try:
                 import weakref
 
@@ -1424,8 +1426,7 @@ class ViewerController(
             if self.state.viewer.window is not None:
                 self.state.viewer.window = None  # another image: back to Auto
         self._take_pending_base_window(frame3d)
-        if self._window_frame is not frame3d:
-            self._window_span = data_range(frame3d)
+        self._window_span = self._frame_span(frame3d)
         self._window_frame = frame3d
         self._window_auto = window
         user = self.state.viewer.window
@@ -1434,6 +1435,23 @@ class ViewerController(
             self._window_used = used
             self._push_window_to_view()
         return used
+
+    def _frame_span(self, frame3d: np.ndarray) -> tuple[float, float]:
+        """The brightness range of one 3D frame, computed once per volume, frame and window setting.
+
+        The frame is named by the memory it covers, so a new view of the same voxels is the same frame. A
+        replaced volume empties the store (``_frame_window``); voxels of the scan changed in place are
+        counted by ``_tiles_changed``.
+        """
+        at = (frame3d.__array_interface__["data"][0], frame3d.shape, frame3d.strides, frame3d.dtype.str)
+        base = getattr(getattr(self, "_layers", None), "base", None)
+        changed = 0 if base is None else self.__dict__.get("_tile_voxels", {}).get(base.id, 0)
+        made_for = (self.state.viewer.window, changed)
+        spans = self.__dict__.setdefault("_viewer_spans", {})
+        kept = spans.get(at)
+        if kept is None or kept[0] != made_for:
+            kept = spans[at] = (made_for, data_range(frame3d))
+        return kept[1]
 
     def _push_window_to_view(self) -> None:
         view = self._view
@@ -3759,7 +3777,24 @@ class ViewerController(
             volume = volume[..., 0]
         return volume, grid_matrix(grid, Grid(tuple(volume.shape[:3]), other.placed_affine, other.space))
 
-    def _styled_base_views(self, views: dict, window: Optional[tuple[float, float]], rgb_on: bool) -> dict:
+    def _planes_to_make(self) -> tuple:
+        """The slice planes that are seen: those of the layout on the screen (none in a single 3D view).
+        All three for a movie frame, in registration and without a real window. The mosaic is decided by
+        ``_mosaic_shown``."""
+        every = ("xy", "xz", "zy")
+        if getattr(self, "_mosaic_capture", None) is not None or getattr(self, "_reg", None) is not None:
+            return every
+        panel = self._right_panel()
+        if panel is None:
+            return every
+        from brkraw_viewer.ui.tabs.viewer.viewport_layout import cell_map
+
+        layout = panel.viewport_layout()
+        shown = cell_map(layout.layout, layout.single)
+        return tuple(plane for plane, axis in zip(every, ("z", "y", "x")) if axis in shown)
+
+    def _styled_base_views(self, views: dict, window: Optional[tuple[float, float]], rgb_on: bool,
+                           only: Optional[tuple] = None) -> dict:
         """The base planes drawn with the base style: gray and opaque stays the raw values (the viewport maps
         them through the window); another colormap or an opacity below 1 gives (h, w, 3) uint8 color over black."""
         st = self.state.viewer.style
@@ -3774,6 +3809,9 @@ class ViewerController(
         lut = _lut(st.cmap)
         out = {}
         for name, plane in views.items():
+            if only is not None and name not in only:
+                out[name] = plane  # not seen: the viewport needs its size only
+                continue
             if _colormaps.is_labels(st.cmap):
                 rgb, a = self._saved_labels_rgba(st.cmap, "base", self._viewer_volume, plane, alpha=st.alpha)
             elif st.cmap == _colormaps.LABELS_CMAP:
@@ -3912,6 +3950,8 @@ class ViewerController(
         hidden = capture is None and self._mosaic_shown()
         if capture is None and not hidden:
             self._tile_recovered()
+        made = self._planes_to_make()  # hidden planes are not made
+        one = made[0] if len(made) == 1 else None
         # Finish any turn before locating the crosshair. A kept underlay also needs
         # the scan's base layer to exist before its file can be read.
         grid = self._display_grid()
@@ -3931,7 +3971,7 @@ class ViewerController(
                     self._show_underlay_only()  # old volume still held during a Space change
                     return
                 ulc = self._ul_draw(data=data, rgb_on=rgb_on, window=window, indices=(xi, yi, zi),
-                                    planes=not hidden)
+                                    planes=False if hidden else made)
             if ulc is None:
                 if capture is None:
                     self._view.set_viewer_views({})
@@ -3970,7 +4010,7 @@ class ViewerController(
             views = {"xy": data[:, :, zi].swapaxes(0, 1), "xz": data[:, yi, :].swapaxes(0, 1),
                      "zy": data[xi, :, :]}
             if not hidden:
-                views = self._styled_base_views(views, window, rgb_on)
+                views = self._styled_base_views(views, window, rgb_on, only=made)
         # Voxel spacing in RAS order to keep viewport aspect aligned with affine.
         res_x, res_y, res_z = ulc["res3"] if ulc is not None else self._viewer_res
         # NOTE: FOV is kept for reference only; render scale uses affine-based spacing.
@@ -3996,12 +4036,12 @@ class ViewerController(
         layer_views: Optional[dict] = None
         planes_of: Optional[tuple] = None  # what the layers were sampled with (a drag samples again)
         above: dict = {}
-        if not rgb_on and grid is not None and len(self._layers) > 1 and not hidden:
+        if not rgb_on and grid is not None and len(self._layers) > 1 and not hidden and made:
             try:
                 base_frame = int(self.state.viewer.frame_index)
                 planes_of = ((ulc["grid"], ulc["cursor"], base_frame, not self.state.viewer.style.smooth)
                              if ulc is not None else (grid, (xi, yi, zi), base_frame, False))
-                layer_views = self._layer_planes(*planes_of[:3], force_nearest=planes_of[3])
+                layer_views = self._layer_planes(*planes_of[:3], force_nearest=planes_of[3], plane_of=one)
             except Exception as exc:
                 logger.warning("Layer drawing failed: %s", exc, exc_info=True)
                 layer_views = None
@@ -4015,7 +4055,7 @@ class ViewerController(
                 ov_api.check_grid(ov_grid, (self.state.dataset.selected_scan_id, self.state.dataset.selected_reco_id))
                 onto = None if ulc is None else (
                     ulc["grid"], ov_grid, ulc["cursor"], (xi, yi, zi), self.state.viewer.style.smooth)
-                ov_planes = {} if hidden else ov_api.planes(ov_grid.shape, onto=onto)
+                ov_planes = {} if hidden or not made else ov_api.planes(ov_grid.shape, onto=onto, only=one)
                 if any(ov_planes.values()):
                     above = ov_planes
                     layer_views = {p: list((layer_views or {}).get(p, [])) + ov_planes[p] for p in ov_planes}
@@ -4851,7 +4891,7 @@ class ViewerController(
         first, last = self._roi_range(roi)
         parts = []
         for sl in range(first, last + 1):  # every voxel of every slice, pooled in one step
-            sub = np.take(vol, sl, axis=int(roi["axis"]))  # (u, v, t)
+            sub = vol[(slice(None),) * int(roi["axis"]) + (sl,)]  # (u, v, t); np.take would copy the volume
             if tuple(sub.shape[:2]) != tuple(mask.shape):
                 return
             parts.append(np.asarray(sub[mask], dtype=float))
@@ -5156,7 +5196,7 @@ class ViewerController(
         first, last = self._roi_range(roi)
         parts = []
         for sl in range(first, last + 1):  # every voxel of every slice of the ROI
-            plane = np.take(sub, sl, axis=roi["axis"])
+            plane = sub[(slice(None),) * int(roi["axis"]) + (sl,)]  # np.take would copy the volume
             if plane.shape != tuple(roi["mask"].shape):
                 return None
             parts.append(plane[roi["mask"]])

@@ -228,6 +228,7 @@ class ViewportCanvas(ttk.Frame):
         self._picture: Optional[Image.Image] = None  # the screen picture, without the tint
         self._tk_of: Optional[Image.Image] = None  # the picture ``_tk_img`` holds unchanged
         self.resting = False  # True while the mosaic takes the place of the slice views: they do not draw
+        self._blind = False  # not seen (set_view picture=False): laid out, no picture
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
         self._focus_rc: Optional[Tuple[int, int]] = None
@@ -716,7 +717,11 @@ class ViewportCanvas(ttk.Frame):
         zoom_fit: bool = False,
         window: Optional[Tuple[float, float]] = None,
         layers: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
+        picture: bool = True,
     ) -> None:
+        """Show ``base``. ``picture`` False (a view that is not seen): what the next drawing builds on, the
+        place of the image and the pan, is kept up to date, but no picture is made and an old one is removed."""
+        self._blind = not picture
         self._zoom_fit = bool(zoom_fit)  # no shared scale: enlarge the fitted image by the zoom (mosaic tiles)
         self._last_base = np.asarray(base)
         self._last_title = str(title)
@@ -1124,6 +1129,8 @@ class ViewportCanvas(ttk.Frame):
                             cw, ch, state[4], state[5], (time.perf_counter() - began) * 1000.0)
 
     def _render_now(self) -> None:
+        if self._blind:
+            self._delete_items()  # before any return: an old picture must not come back with the view
         # A shown view waits for a pending refit; a view not shown takes no part in one.
         if self.resting or (self.refit.due if self.winfo_manager() else self.refit.running):
             self._rendered_size = None  # drawn when the step runs, or when it is shown
@@ -1140,18 +1147,7 @@ class ViewportCanvas(ttk.Frame):
 
         self._rendered_size = self._render_key()
         self._draft = None
-        self._picture = None
-        self._canvas.delete("all")
-        # After delete("all"), all canvas items are gone - reset stored ids so layers recreate.
-        self._img_id = None
-        self._title_id = None
-        self._overlay_img_id = None
-        self._brush_preview_img_id = None
-        self._brush_preview_tk_img = None
-        self._markers = []
-        self._boxes = []
-        self._shape_id = None
-        self._roi_shape_ids = []
+        self._delete_items()
 
         if self._last_base is None:
             return
@@ -1233,6 +1229,11 @@ class ViewportCanvas(ttk.Frame):
         oy = base_oy
         ox = int(round(float(ox) + self._pan_offset[0]))
         oy = int(round(float(oy) + self._pan_offset[1]))
+        if self._blind:
+            self._render_state = (img_h, img_w, int(ox), int(oy), int(tw), int(th))
+            self._rendered_size = used_key
+            self._zoom_changed = False
+            return
         pil_img = self._screen_picture(int(tw), int(th), ox, oy)
         self._render_state = (img_h, img_w, int(ox), int(oy), int(tw), int(th))
         self._rendered_size = used_key
@@ -1272,6 +1273,24 @@ class ViewportCanvas(ttk.Frame):
         if self.handle_painter is not None:
             self.handle_painter()
         self._raise_direction_labels()
+
+    def _delete_items(self) -> None:
+        """Empty the canvas. The stored ids go too, so that layers are made anew."""
+        self._picture = None
+        self._canvas.delete("all")
+        if self._blind:  # no picture is held for a view that is not seen
+            self._tk_img = None
+            self._tk_of = None
+        self._img_id = None
+        self._title_id = None
+        self._overlay_img_id = None
+        self._brush_preview_img_id = None
+        self._brush_preview_tk_img = None
+        self._markers = []
+        self._boxes = []
+        self._shape_id = None
+        self._roi_shape_ids = []
+        self._dir_label_ids = {}
 
     def _screen_picture(self, tw: int, th: int, ox: int, oy: int) -> Image.Image:
         """The image with its layers and border lines at its size on the screen, placed at ``(ox, oy)``."""
