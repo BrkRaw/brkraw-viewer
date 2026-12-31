@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional
 
 from brkraw_viewer.core import axisguide as ag
 from brkraw_viewer.core import render3d as r3d
+from brkraw_viewer.ui.components.popup_menu import post_menu
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.core.background import WHITE_HEX
 from brkraw_viewer.utils import debug_log
@@ -213,8 +214,7 @@ class View3DPane(tk.Frame):
         menu.add_separator()
         menu.add_checkbutton(label="Axis guide", variable=self.guide_var, command=self._draw_guide)
         self._menu = menu
-        b = self.buttons["menu"]
-        menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+        post_menu(menu, button=self.buttons["menu"], temporary=True)
 
     def apply_preset(self, name: str) -> None:
         handler = getattr(self._callbacks, "on_viewer_3d_preset", None)

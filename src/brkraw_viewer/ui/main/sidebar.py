@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .crosshair_card import CrosshairCard
 from .deferred_open import DeferredOpen
+from ..components.popup_menu import post_menu
 from ..components.tooltip import CellTip
 from .status_panel import StatusPanel
 
@@ -324,20 +325,17 @@ class Sidebar(ttk.Frame):
             self._row_target = self.row_ids(iid)
             if self._row_target[0] is None:
                 return "break"
-            try:
-                self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
-                self._row_menu.entryconfigure(1, state="normal" if callable(self._on_full_load) else "disabled")
-                self._row_menu.tk_popup(event.x_root, event.y_root)
-            finally:
-                self._row_menu.grab_release()
+            self._post_row_menu(event)
             return "break"
         if region != "heading":
             return None
-        try:
-            self._menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self._menu.grab_release()
+        post_menu(self._menu, at=(event.x_root, event.y_root))
         return "break"
+
+    def _post_row_menu(self, event: Any) -> None:
+        self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
+        self._row_menu.entryconfigure(1, state="normal" if callable(self._on_full_load) else "disabled")
+        post_menu(self._row_menu, at=(event.x_root, event.y_root))
 
     def _on_release(self, event: Any) -> None:
         region = self.tree.identify_region(event.x, event.y)
@@ -640,12 +638,7 @@ class Sidebar(ttk.Frame):
         if not row:
             return None
         self._row_target = self.block_row_ids(row)
-        try:
-            self._row_menu.entryconfigure(0, state="normal" if callable(self._on_use_underlay) else "disabled")
-            self._row_menu.entryconfigure(1, state="normal" if callable(self._on_full_load) else "disabled")
-            self._row_menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self._row_menu.grab_release()
+        self._post_row_menu(event)
         return "break"
 
     def set_status_rows(self, rows: Sequence[Any]) -> None:

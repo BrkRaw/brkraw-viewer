@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from brkraw.api.types import AffineSpace, SubjectType, SubjectPose
 
@@ -207,8 +207,14 @@ class TimecourseResult:
 @dataclass(frozen=True)
 class RegistryRequest:
     job_id: str
-    action: str  # "add" | "remove" | "scan"
+    # "add" | "remove" | "find" (studies in a folder; nothing is added) | "choose" (add ``studies``, found in
+    # the folder ``paths``) | "fill"
+    action: str
     paths: List[str]
+    registry_file: Optional[str] = None  # None: the default one, or the one given at launch
+    studies: List[dict] = field(default_factory=list)  # "choose": as found, see services.registry.add_found
+    named: bool = False  # the window knows the file: the worker must not make a new one in its place
+    backed_up: bool = False  # this viewer has made its backup, with a worker that may have ended since
 
 
 @dataclass(frozen=True)
@@ -219,6 +225,19 @@ class RegistryResult:
     removed: int = 0
     skipped: int = 0
     error: Optional[str] = None
+    backed_up: bool = False  # the worker has made a backup of the registry
+
+
+@dataclass(frozen=True)
+class RegistryProgress:
+    """Of a "find": studies as they are found, then their fields. Of a "choose": how many were written."""
+
+    job_id: str
+    found: List[dict] = field(default_factory=list)  # path, basename, size
+    listed: bool = False  # the folder was searched to its end
+    read: List[dict] = field(default_factory=list)  # path, size, study, num_scans; or path, error
+    added: Optional[int] = None
+    backed_up: bool = False
 
 
 @dataclass(frozen=True)

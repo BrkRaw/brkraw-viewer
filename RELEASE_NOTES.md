@@ -1,3 +1,103 @@
+# Release v0.6.1rc3
+
+Date: 2026-12-30
+
+This is a release candidate of 0.6.1.
+
+Requires brkraw >=0.6.2,<0.7
+
+Changes since 0.6.1rc2
+
+Summary
+
+- One package: the Rust engine of the 3D view is inside `brkraw-viewer`.
+- The mosaic opens with up to 16 evenly spaced slices, keeps the numbers you set and follows the slices of the scan.
+- The mosaic opens faster over a high-resolution underlay and for large scans.
+- The + menu of the Layers box closes with a click elsewhere, and an underlay can be removed.
+- In a narrow window each slice slider stands above its view.
+- Linux now has an offline installer and packages for Debian, Ubuntu, Fedora and Rocky Linux.
+- With our Linux, Windows and macOS installers, update from inside the viewer with "Update all and restart".
+- "Reorient..." corrects the orientation of a NIfTI file.
+- A NIfTI file of the same study added to a scan lies on that scan and follows its position.
+
+What you see
+
+Underlay and labels
+- Fixed a bug that replaced the underlay picture under its old name when you chose another scan.
+- The underlay keeps its value and position. Uncheck its row to see the scan alone.
+- The scan and underlay each have their own colormap, range, opacity and interpolation.
+- A new underlay sets the scan's opacity to 60 %. Removing it restores the previous opacity.
+- Browsing NIfTI files keeps added layers and labels. The underlay stays visible in the same space.
+- In the Segment tool, use "Draw on" to paint on the scan or underlay. ROIs use the scan only.
+- Painting on another grid starts a new label. Select an earlier label to resume or see the voxel size it needs.
+
+Datasets window
+- Click "Datasets" on the toolbar. Use "Registry actions" to create or open a list of studies.
+- Search one registry or all registries and load a study.
+- Choose "+ Add" > "Folder of studies..." to find studies. "Add selected" adds only the selected studies
+  visible in the search results. Clear the search to see hidden selections again.
+- Copy entries between lists or share a list with "Export..." and "Import...".
+- If studies moved, use "Find it..." on one row marked "not found" to update their paths.
+- If an open registry becomes unreachable, its studies stay visible. You can edit the list again when it returns.
+
+Linux
+- Install the `.run` file without administrator rights on x86_64 Linux.
+- An administrator can install the `.deb` or `.rpm`. Start the viewer as yourself to set up your copy.
+- A newer package updates the copy that an earlier package made at the next start; a newer viewer, or one you
+  installed yourself, stays as it is.
+- The Linux launcher now opens the study you specify with `brkraw-viewer /path/to/study`.
+- Close BrkRaw and wait for updates to finish before removing your copy.
+
+Updates
+- The Plugin manager lists brkraw, the viewer, plugins and the installer with "Version", "Newest" and "Status".
+- With our Linux, Windows or macOS installer, use "Update all and restart" to update brkraw and the viewer,
+  or "Update" for one package when the Plugin manager offers it. In other environments, for brkraw and the
+  viewer, the Plugin manager shows a command when it can prepare an update. Otherwise, it explains why it cannot
+  update the package there, as with an editable source checkout.
+- With our installers, if the new viewer fails to start after an update, BrkRaw tries to restore the previous version.
+- If you close the Plugin manager while it prepares an update, it asks whether to stop.
+- On Linux, after an update restarts the viewer, look in the BrkRaw folder for `viewer.log` even if you
+  started the viewer from a terminal.
+
+Reorient
+- "Reorient..." in the Orientation section, for a NIfTI file shown as the image: "Pose correction" or "Axes", a live
+  preview, then "Save as..." (a new file; the original is not changed), "Apply to view only" or "Cancel".
+- Check the side by something you know: a left-right swap is not seen in the picture.
+
+NIfTI files of the same study
+- A file with the grid of a scan, added as a layer or underlay, follows that scan's subject type, position and flip. A file
+  that belongs to no scan stays where its header puts it.
+
+One package
+- `pip install brkraw-viewer` is all you need. On Windows (64-bit Intel/AMD), macOS and Linux (x86_64, aarch64) with CPython
+  3.10 or newer the Rust engine is inside; anywhere else numpy draws the 3D view, with the same results.
+- Coming from 0.6.0: the package `brkraw-viewer-accel` is no longer used. It may stay, or remove it with
+  `pip uninstall brkraw-viewer-accel`. `brkraw-viewer[accel]` is still accepted and adds nothing.
+- An install from source draws with numpy. With Rust, run `python scripts/build_accel.py` in the checkout and then
+  `pip install -e .`.
+
+Mosaic
+- It opens with up to 16 evenly spaced slices in 4 columns, leaving about 10 % of the slices free at each end. A scan of 16
+  slices or fewer shows all of them.
+- Start, End, Step and Columns that you set are kept for each orientation and used again for scans with the same number of
+  slices, also after a restart. The new button Auto brings the default back.
+- Start, End and Step count the slices of the scan, also over an underlay; the underlay is shown on the slices of the scan.
+- Opening the mosaic again is faster. Measured on one Linux computer: with a high-resolution underlay 1.06 s before and
+  0.03 s now; a scan of 1024 x 1024 x 40 0.89 s before and 0.03 s now.
+
+Layers box
+- The + menu closes with a click elsewhere or Escape, as do the other popup menus of the viewer. On Linux, an entry that
+  happens to lie under the pointer no longer opens by itself.
+- An underlay is taken out with "Remove underlay" in the menu of its row (right-click) or with the Delete button.
+
+Narrow window
+- The sliders of the 1x3 layout stand each above its view, and the position box and the layout icons one line higher. In 2x2
+  the three sliders share a line in equal parts.
+
+Fixed
+
+- A slice field can be emptied and typed anew; an empty field or a word goes back to the slice shown.
+
 # Release v0.6.1rc2
 
 Date: 2026-12-27

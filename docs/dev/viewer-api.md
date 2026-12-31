@@ -48,6 +48,12 @@ if api is None:
 
 The existing `LayersAPI` (LayerHandle surface). `ViewerController.layers_api` still returns the same object.
 
+By default, `api.layers.add_overlay` includes the layer in the study's kept work (`keep=True`).
+With `add_overlay(..., keep=False)`, the viewer leaves the layer and anything painted on it out of the kept work
+and never asks to save that layer when you remove it or close the study.
+To check for support, test `"layers.add_overlay.keep" in api.features` (use `getattr(api, "features", ())`
+on older viewers).
+
 Added in 1.2:
 
 | Call | Result |
@@ -96,7 +102,7 @@ not reuse their ids (see [the user guide](../user/viewer.md#looking-at-something
 | `list()` | list of `{id, shape, geometry, axis, index, thickness, n, color}`; `geometry` is a list of floats in the same form `add` takes (rect `(u0, u1, v0, v1)`, inclusive pixels); `thickness` (1.1) is the number of slices the ROI covers; `n` counts the voxels of all its slices |
 | `add(shape, geometry, axis=2, index=None, thickness=1)` | new ROI id (string). `thickness` (1.1) is odd, 1 or more: the number of slices along `axis` the ROI covers (3 is the "±1 slice" checkbox: the drawn slice and one on each side, fewer at the edge of the volume) |
 | `selected` (1.1) | read: the id of the selected ROI, or `None` (the Voxel tab). Set an id or `None` like clicking that ROI tab; an unknown id raises `ValueError` |
-| `update(roi_id, *, geometry=None, axis=None, index=None, thickness=None)` (1.1) | redraws the ROI in place (id, color and tab stay); an argument left `None` keeps its value. Fires `roi_changed` for the redraw and again when the new timecourse is in. `ValueError` (nothing changes) for an unknown id, a ROI without a drawing yet (use `add`), a ROI drawn on the underlay, or bad geometry, axis, index or thickness |
+| `update(roi_id, *, geometry=None, axis=None, index=None, thickness=None)` (1.1) | redraws the ROI in place (id, color and tab stay); an argument left `None` keeps its value. Fires `roi_changed` for the redraw and again when the new timecourse is in. `ValueError` (nothing changes) for an unknown id, a ROI without a drawing yet (use `add`), an ROI drawn in a slice view with the underlay visible, or bad geometry, axis, index or thickness |
 | `remove(roi_id)` | removes one ROI; unknown id raises `ValueError` |
 | `clear()` | removes all ROIs |
 | `timecourse(roi_id, *, wait=False, timeout=None)` | `{mean, sd, sem, n}` lists, one value per frame; `None` while the answer is pending unless `wait=True` |
@@ -203,7 +209,7 @@ callback is logged (logger `brkraw_viewer.viewer_api`) and never stops the viewe
 | `roi_added`, `roi_removed`, `roi_changed` | `id` |
 | `viewer_ready` | `scan_id` and further keyword arguments; accept `**kwargs` |
 | `window_changed` | `vmin, vmax` (the base image brightness range changed) |
-| `underlay_changed` | `scan_id, reco_id` (both None when the underlay is cleared) |
+| `underlay_changed` | `scan_id, reco_id` for a scan. Both are `None` for a file (with `path`) or when cleared (without `path`). |
 | `derived_shown` | `name` (a derived image is shown) |
 | `derived_closed` | none (the scan image is back) |
 | `external_opened` | `name` (an external image is shown) |
@@ -226,8 +232,9 @@ Events when a ROI, layer or underlay waits and comes back:
   dataset open. ROIs shown on a NIfTI file that stays on screen when the dataset is closed are not deleted.
 - There are no layer events. `api.layers` does not hand out waiting layers, and nothing is sent when a layer waits,
   returns or is deleted with its dataset.
-- While a NIfTI file is shown in place of a scan, the scan's underlay is gone: `underlay_changed` fires with both ids
-  `None`, and again with the underlay's ids (or `path`) when the scan returns.
+- Showing a NIfTI file in the same space keeps the underlay and sends no `underlay_changed` event.
+  In a different space the underlay waits. The event fires with both IDs set to `None`, then again with
+  the underlay's IDs or `path` when the scan returns.
 
 ## `api.overlays` (plane overlays)
 
@@ -384,7 +391,15 @@ One style model, `brkraw_viewer.core.layers.DisplayStyle`, holds the style field
 
 `DisplayStyle.update(**fields)` checks every field with the shared `check_cmap`, `check_window`, `check_alpha` and `check_interpolation` rules before it changes any, and raises `LayerError` (named by the field, form `name: got X, expected Y`) for an unknown field or a bad value. `Layer` and `LayerStack` use the same rules.
 
-`ViewerController.set_display_style(target, **fields)` is the one path of every style change (the Layer frame of the Layers box and `api.view.window` go through it). `target` is `"base"` (the shown scan), `"underlay"` (the shown scan drawn over the underlay: `cmap`, `alpha`, `interpolation`; `window` is the underlay's own) or the id of an image, label or rgb layer. All fields are checked before any applies; a bad value raises `ValueError` (`LayerError` for a layer) naming the field, and an unknown field, or the base layer id given as a layer, raises `ValueError`. It re-renders the views. It is a controller method, not part of `viewer_api`; extensions use `api.view.window` and the layers API (`get_style`, `set_style`) for the base window and layer styles.
+`ViewerController.set_display_style(target, **fields)` updates one image and redraws the views. The **Layer**
+frame and `api.view.window` use this method. Set `target` to `"base"` for the shown scan, `"underlay"` for the
+underlay or the ID of an added image, label or RGB layer. The scan and underlay each have their own `cmap`,
+`window`, `alpha` and `interpolation`.
+
+The controller checks all fields before applying any changes. A bad value raises `ValueError` (`LayerError`
+for a layer) naming the field. An unknown field or the base layer ID passed as a layer also raises `ValueError`.
+Extensions use `api.view.window` for the base window and `api.layers.get_style` and `api.layers.set_style` for
+layer styles. The controller method is outside `viewer_api`.
 
 ## Settings schema (Config tab)
 
@@ -419,10 +434,13 @@ Code: `src/brkraw_viewer/ui/tabs/config/settings_form.py` (`fields_from_schema`,
 
 ## Underlay
 
-Display only: another scan of the open dataset is drawn below the shown scan. The shown scan stays the source of every value, timecourse and ROI statistic. Main thread only.
+The viewer draws one underlay below the shown scan. ROIs, voxel timecourses and ROI statistics use the scan.
+Call these methods on the main thread.
 
-- `viewer_api.underlay`: `{"scan_id", "reco_id"}` of the chosen underlay, or None.
-- `viewer_api.set_underlay(scan_id, reco_id=1)`: shows that scan/reco as the underlay. Raises `ValueError` for a scan or reco not in the open dataset; a non-3D scan fails to load as underlay.
+- `viewer_api.underlay` returns a dict with `scan_id` and `reco_id` or `None` if no underlay is set.
+  For a NIfTI underlay, both IDs are `None` and `path` gives the file name and location.
+- `viewer_api.set_underlay(scan_id, reco_id=1)` shows the first 3D volume of the chosen scan and reco.
+  It raises `ValueError` if either is missing from the open dataset. A scan without 3D data fails to load.
 - `viewer_api.clear_underlay()`: removes it.
 - `viewer_api.get_underlay()`: returns `(data, affine)`, copies of the current underlay at its native resolution in the display (RAS) orientation; the affine is the one used to draw the underlay. Returns None when no underlay is set or it is still loading. Main thread only.
 
@@ -433,9 +451,10 @@ if under is not None:
     # voxel of the underlay for a world point: inv(u_affine) @ [x, y, z, 1]
     # combine with the affine of the shown scan to resample between the two grids
 ```
-- Event `underlay_changed` (`scan_id`, `reco_id`; both None when cleared).
+- See [events](#apievents) for the `underlay_changed` arguments.
 
-While an underlay is shown, painting is off. Extension [plane overlays](#apioverlays-plane-overlays) are drawn over it.
+Users can [paint labels](../user/viewer.md#draw-on) on the scan or the underlay while both are visible.
+Extension [plane overlays](#apioverlays-plane-overlays) are drawn over the underlay.
 
 ## Markers in `plots.show`
 

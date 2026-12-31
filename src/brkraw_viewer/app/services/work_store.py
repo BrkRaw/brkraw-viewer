@@ -751,6 +751,11 @@ class Saver:
             self._cond.wait_for(lambda: self._tried >= target or not self._thread.is_alive(), timeout)
             return self._written >= target
 
+    def busy(self) -> bool:
+        """True while a state that was handed over is still to be written; a failed try has ended."""
+        with self._cond:
+            return self._tried < self._submitted and self._thread.is_alive()
+
     def close(self, timeout: Optional[float] = None) -> bool:
         """Flush and end the thread; True when the newest state is on the disk."""
         with self._cond:

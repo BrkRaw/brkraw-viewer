@@ -15,6 +15,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from brkraw_viewer.core import colormaps, randomcolors
+from brkraw_viewer.ui.assets import apply_window_icon
 from brkraw_viewer.ui.components import color_picker
 from brkraw_viewer.ui.components.color_bar import _photo
 
@@ -36,6 +37,7 @@ class ColormapEditor(tk.Toplevel):
     def __init__(self, parent: tk.Misc, *, callbacks, start: str = "reds-w",
                  on_saved: Optional[Callable[[], None]] = None) -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title("Colormap editor")
         self.geometry("780x640")
         self.minsize(680, 560)
@@ -592,6 +594,7 @@ class ColormapEditor(tk.Toplevel):
         if self.pair_dialog is not None and self.pair_dialog.winfo_exists():
             self.pair_dialog.destroy()
         dialog = self.pair_dialog = tk.Toplevel(self)
+        apply_window_icon(dialog)
         dialog.title("Save as pair")
         dialog.resizable(False, False)
         dialog.transient(self)

@@ -21,6 +21,15 @@ LEAVE_HINT = "Press again or Esc to leave"
 LEAVE_TIP = "press again or Esc to leave"
 
 
+class _SegmentPaintTool(PaintTool):
+    def _refresh_draw_on(self, state: dict) -> None:
+        super()._refresh_draw_on(state)
+        # Hiding the chosen image can leave an empty tool label on its own grid.
+        # Keep the other images selectable, including after a paint widget refresh.
+        if state.get("draw_on") is None and len(self._draw_options) > 1:
+            self._draw_on.configure(state="readonly")
+
+
 class SegmentToolBox(ttk.Frame):
     def __init__(self, parent: tk.Misc, *, callbacks) -> None:
         super().__init__(parent, padding=FRAME_PAD)
@@ -28,10 +37,12 @@ class SegmentToolBox(ttk.Frame):
         self._listener: Optional[Callable[[], None]] = None
         self._tool_command: Optional[Callable[[], None]] = None
         self._scan_selector: Optional[Callable[[], None]] = None
+        self._paint_reason = ""
         self.ended_by_scan = False  # the tool that ended itself last was ended by another scan
         two_columns(self)
         self.tool_var = tk.StringVar(master=self, value="crosshair")  # the pressed tool of the shared group
-        self.paint = PaintTool(self, callbacks=callbacks, master=self, on_activate=self._paint_ended)
+        self.paint = _SegmentPaintTool(self, callbacks=callbacks, master=self, on_activate=self._paint_ended)
+        self.paint._draw_on.bind("<<ComboboxSelected>>", lambda _event: self.refresh(), add="+")
         self.paint.frame.grid(row=0, column=0, columnspan=2, sticky="ew")
         self.tool_buttons: dict[str, ttk.Radiobutton] = {}
         names = ("Brush", "Eraser", "Fill", "Lasso / polygon (double-click closes)")
@@ -65,7 +76,7 @@ class SegmentToolBox(ttk.Frame):
         self._scan_selector = selector
 
     def show_hint(self, on: bool) -> None:
-        self.hint.configure(text=LEAVE_HINT if on else "")
+        self.hint.configure(text=self._paint_reason or (LEAVE_HINT if on else ""), wraplength=240)
 
     def leave(self, *, select_scan: bool) -> None:
         """A paint tool was left: drop its own empty layer; ``select_scan`` selects the scan in Layers."""
@@ -75,7 +86,11 @@ class SegmentToolBox(ttk.Frame):
         if callable(handler):
             handler()
         if select_scan and self._scan_selector is not None:
-            self._scan_selector()
+            highlight = getattr(self._callbacks, "_highlight_scan_after_paint", None)
+            if callable(highlight):
+                highlight(self._scan_selector, scan_changed=self.ended_by_scan)
+            else:
+                self._scan_selector()
         self.refresh()
 
     @property
@@ -89,16 +104,18 @@ class SegmentToolBox(ttk.Frame):
     def apply_tool(self) -> None:
         """Make the paint widgets follow ``tool_var`` (drawing on for a paint tool, else off)."""
         tool = self.tool
+        self.ended_by_scan = False
         self.paint.set_drawing(tool in PAINT_TOOLS, tool)
 
     def ensure_target(self) -> bool:
-        """An editable label layer is the paint target: the selected one, else the one painted last,
-        else a new one (index 1).
+        """Use the selected label, resume the controller's choice or start a new label (index 1).
 
-        False when nothing can be painted on (no scan shown).
+        False when no scan is shown or the label's image grid is missing.
         """
         getter = getattr(self._callbacks, "viewer_paint_state", None)
         state = getter() if callable(getter) else {}
+        if state.get("paint_reason"):
+            return False
         if state.get("target", state.get("enabled")):
             return True
         resume = getattr(self._callbacks, "on_viewer_paint_resume", None)
@@ -128,7 +145,9 @@ class SegmentToolBox(ttk.Frame):
         getter = getattr(self._callbacks, "viewer_paint_state", None)
         state = getter() if callable(getter) else {}
         enabled = bool(state.get("enabled"))
-        usable = enabled or bool(state.get("can_new"))  # a tool press makes a label layer when needed
+        self._paint_reason = state.get("paint_reason", "")
+        self.show_hint(self.painting)
+        usable = not self._paint_reason and (enabled or bool(state.get("can_new")))
         for btn in self.tool_buttons.values():
             btn.configure(state="normal" if usable else "disabled")
         self.plot_button.configure(state="normal" if enabled else "disabled")

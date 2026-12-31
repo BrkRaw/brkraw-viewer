@@ -13,6 +13,7 @@ from tkinter import filedialog, ttk
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from brkraw_viewer.core import movie as mv
+from brkraw_viewer.ui.assets import apply_window_icon
 from brkraw_viewer.ui.components.tooltip import Tooltip
 
 TICK_MS = 5
@@ -33,6 +34,7 @@ class MovieExportDialog(tk.Toplevel):
                  fps: int, ask_path: Optional[Callable[[str, str], str]] = None,
                  axes: Sequence[str] = mv.AXES, default_axis: str = mv.DEFAULT_AXIS) -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title("Save movie")
         self.transient(parent.winfo_toplevel())
         self._src = source

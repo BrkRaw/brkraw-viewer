@@ -874,6 +874,8 @@ class SettingsForm(ttk.Frame):
     def edit_as_yaml(self) -> tk.Toplevel:
         """Raw YAML in a separate window; validated before save, the error line is shown."""
         win = tk.Toplevel(self)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(win)
         win.title("Edit config.yaml")
         win.columnconfigure(0, weight=1)
         win.rowconfigure(0, weight=1)

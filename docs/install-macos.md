@@ -31,8 +31,8 @@ You only need to do this once.
 
 The first start installs Python and BrkRaw, with the Rust engine for the 3D view. A notification says "Installing BrkRaw, this takes a few
 minutes". The app needs an internet connection at this point, because `uv` downloads Python 3.12. The
-`brkraw`, `brkraw-viewer` and accelerator (`brkraw-viewer-accel`) packages themselves are bundled in the app. When the install ends, the viewer
-opens. Later starts open the viewer directly.
+`brkraw` and `brkraw-viewer` packages themselves are bundled in the app; the engine is inside `brkraw-viewer`. When the
+install ends, the viewer opens. Later starts open the viewer directly.
 
 If the install fails, an alert names the log file to check (see below).
 
@@ -46,6 +46,7 @@ Everything goes into your user account. Nothing is written outside your home fol
 | `~/Library/Application Support/BrkRaw/bin` | the tool commands, including `brkraw` |
 | `~/Library/Application Support/BrkRaw/python` | Python 3.12, installed by `uv` for BrkRaw only |
 | `~/Library/Application Support/BrkRaw/cache` | the `uv` cache |
+| `~/Library/Application Support/BrkRaw/update` | files and the log `update.log` of updates from the viewer |
 | `~/Library/Logs/BrkRaw/install.log` | the install log |
 | `~/Library/Logs/BrkRaw/viewer.log` | output of the viewer |
 
@@ -83,22 +84,31 @@ UV=/Applications/BrkRaw.app/Contents/Resources/uv-arm64   # uv-x86_64 on Intel
 "$UV" tool install brkraw --with brkraw-viewer --with <plugin> --python 3.12 --force
 ```
 
-Replace `<plugin>` with the plugin package name. The Rust engine of the 3D view comes with `brkraw-viewer`, so no
-extra option is needed. Outside the app, `pip install brkraw-viewer` brings the engine on CPython 3.10 or newer on
-Windows (64-bit Intel/AMD), macOS and Linux (x86_64, aarch64); elsewhere, and with `BRKRAW_VIEWER_3D=numpy`, the
-3D view is drawn with numpy: the same picture, but slower. If you also have your own `uv`, you can use it with the
+Replace `<plugin>` with the plugin package name. The Rust engine of the 3D view is inside `brkraw-viewer`, so no
+extra option is needed; see [Rust engine and numpy](user/viewer.md#rust-engine-and-numpy). If you also have your own `uv`, you can use it with the
 same environment variables. A reinstall of the app version (see Updating) resets the environment to the
 bundled packages, so repeat this step afterward.
 
 ## Updating
 
-Download the newer `BrkRaw-<version>-macos.dmg`, drag the new **BrkRaw.app** to **Applications** and
-replace the old one. The first start of a new version runs the install step again.
+You can update from inside the viewer: open **Extensions** > **Install extensions...** and press **Update all and
+restart**. It updates `brkraw`, `brkraw-viewer`, your plugins and `uv`, without downloading a new app; see
+[Update all and restart](user/plugins.md#update-all-and-restart).
+
+You can also use a newer app. Download the newer `BrkRaw-<version>-macos.dmg`, drag the new **BrkRaw.app** to
+**Applications** and replace the old one. The first start of a new version runs the install step again. This is fine
+over an installation that was updated from the viewer: it installs the versions the app carries, which can be older
+than the ones you updated to (update from the viewer again then). Replacing the app with the same version installs
+nothing again.
+
+If an update from the viewer was cut off (for example the Mac was shut down), BrkRaw puts it right at the next start,
+before the viewer opens. If it says that BrkRaw is being updated, wait a few minutes and start it again; if that
+keeps coming, look at `viewer.log`.
 
 ## Uninstalling
 
 1. Run `uninstall.sh` from the app's Resources folder. It removes the support folder and the logs folder
-   and prints what it removed:
+   with everything that updates left in them, and prints what it removed:
 
    ```bash
    /Applications/BrkRaw.app/Contents/Resources/uninstall.sh

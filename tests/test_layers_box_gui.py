@@ -6,7 +6,7 @@ docs/dev/gui.md).
 
 - the box sits in the side panel, last section below Control;
 - the list shows the layers in draw order, the base layer last and marked "(base)";
-- selecting an editable label layer enables Drawing, any other row disables it;
+- selecting an editable label or the scan enables Drawing, an image overlay disables it;
 - New label layer adds a layer and selects it;
 - Up and Down change the order of the layer stack and are disabled for the base and at the ends;
 - Delete removes a layer (the unsaved-labels question is patched) and never the base;
@@ -22,9 +22,10 @@ from tkinter import ttk
 import numpy as np
 import pytest
 
+from brkraw_viewer.app.controller.underlay import UNDERLAY_ROW_ID
 from brkraw_viewer.core.colormaps import ALL_CMAPS
-from test_paint_tool_gui import _new_layer, gui  # noqa: F401  (fixture: window on a 4D phantom)
 from brkraw_viewer.ui.windows import unsaved_labels
+from test_paint_tool_gui import _click_layer_name, _new_layer, _show_fine_underlay, gui  # noqa: F401
 
 
 def _walk(widget):
@@ -148,7 +149,54 @@ def test_selecting_a_label_layer_enables_drawing_and_an_image_layer_disables_it(
     assert str(gui.paint.color_button.cget("state")) == "normal"
     base_id = ctrl._layers.ids()[0]
     _select(gui, base_id)
-    assert ctrl._selected_layer_id is None and gui.radio_state("paint") == "disabled"
+    assert ctrl._selected_layer_id is None and gui.radio_state("paint") == "normal"
+
+
+def test_clicking_the_scan_name_twice_after_selecting_an_underlay_label_starts_fresh(gui):
+    ctrl = gui.ctrl
+    _show_fine_underlay(gui)
+    gui.paint.brush_var.set(1)
+    ctrl.on_viewer_paint_draw_on(UNDERLAY_ROW_ID)
+    gui.mode("paint")
+    first = ctrl.viewer_selected_layer()
+    gui.press(12, 14)
+    gui.release(12, 14)
+    _click_layer_name(gui, "base")
+    gui.mode("paint")
+    second = ctrl.viewer_selected_layer()
+    gui.press(8, 10)
+    gui.release(8, 10)
+    assert first != second and ctrl._paint_last == second
+
+    gui.mode("off")
+    _click_layer_name(gui, first)
+    assert ctrl.viewer_selected_layer() == first
+    _click_layer_name(gui, "base")
+    _click_layer_name(gui, "base")
+    gui.mode("paint")
+    gui.press(16, 20)
+    gui.release(16, 20)
+    fresh = ctrl.viewer_selected_layer()
+    assert fresh not in (first, second)
+    assert ctrl.viewer_paint_state()["draw_on"] == "base"
+    assert ctrl._layer_data[fresh].shape == ctrl._layer_data[second].shape
+    assert all(ctrl._layer_data[lid].sum() == 1 for lid in (first, second, fresh))
+
+
+def test_clearing_the_layer_selection_during_brush_resumes_the_last_stroke(gui):
+    lid, data = _new_layer(gui)
+    gui.mode("paint")
+    gui.paint.brush_var.set(1)
+    gui.press(8, 10)
+    gui.release(8, 10)
+    assert data.sum() == 1
+    ids = gui.ctrl._layers.ids()
+    gui.layers.tree.selection_remove(lid)
+    gui.root.update()  # let Brush leave after the selection event
+    assert gui.ctrl.viewer_selected_layer() is None and not gui.paint.active
+    gui.mode("paint")
+    assert gui.paint.active and gui.ctrl.viewer_selected_layer() == lid
+    assert gui.ctrl._layers.ids() == ids
 
 
 def test_a_label_layer_without_editing_does_not_enable_drawing(gui):
@@ -386,7 +434,7 @@ def test_colormap_widgets_live_in_the_control_section(gui):
     assert str(top.layer_style_frame.cget("text")) == "Layer: scanimg"
 
 
-# ----- per-layer value column, underlay row, scan opacity label (notes/specs/viewer-layer-readout.md) -----
+# ----- per-layer value column, underlay row, opacity label (notes/specs/viewer-layer-readout.md) -----
 
 
 def _value(gui, iid):
@@ -428,20 +476,21 @@ def test_underlay_row_follows_the_underlay_and_hides_it(gui):
     assert ids[-1] == "__underlay__"
     row = [r for r in ctrl.viewer_layer_rows() if r["id"] == "__underlay__"][0]
     assert row["kind"] == "underlay" and row["name"] == "S2 R1"
-    assert not (row["can_up"] or row["can_down"] or row["can_delete"])
+    assert not (row["can_up"] or row["can_down"]) and row["can_delete"]
     assert _value(gui, "__underlay__") == "42"
     gui.layers.toggle_visible("__underlay__")
     assert ctrl._ul_visible is False
     gui.layers.toggle_visible("__underlay__")
     assert ctrl._ul_visible is True
     _select(gui, "__underlay__")
-    assert not gui.layers.delete_button.instate(["!disabled"])
+    assert gui.layers.delete_button.instate(["!disabled"])
     ctrl.clear_underlay()
     gui.root.update()
     assert "__underlay__" not in _listed(gui)
 
 
-def test_scan_opacity_label_is_for_the_underlay_row_only(gui):
+def test_underlay_has_the_same_opacity_label_as_the_base_row(gui):
+    _select(gui, "base")
     assert str(gui.layers.opacity_title.cget("text")) == "Opacity"
     ctrl = gui.ctrl
     grid = ctrl._display_grid()
@@ -449,7 +498,8 @@ def test_scan_opacity_label_is_for_the_underlay_row_only(gui):
     ctrl._install_underlay(np.full(grid.shape, 42.0, np.float32), grid.affine)
     gui.root.update()
     _select(gui, "__underlay__")
-    assert str(gui.layers.opacity_title.cget("text")) == "Scan opacity"
+    assert str(gui.layers.opacity_title.cget("text")) == "Opacity"
+    assert "selected row's own image" in gui.layers.opacity_tip.text
     ctrl.clear_underlay()
     gui.root.update()
     assert str(gui.layers.opacity_title.cget("text")) == "Opacity"

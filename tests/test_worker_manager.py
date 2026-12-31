@@ -78,7 +78,8 @@ def test_start_launches_one_daemon_process_and_is_idempotent(manager):
     assert len(_Proc.instances) == 1
     proc = _Proc.instances[0]
     assert proc.started and proc.daemon and proc.target is wm.run_worker
-    assert proc.args == (manager._input_queue, manager._output_queue, manager.log_queue, manager._cancel_event, manager._blocking_event)
+    assert proc.args == (manager._input_queue, manager._output_queue, manager.log_queue, manager._cancel_event,
+                         manager._blocking_event, manager._registry_cancel)
     assert manager.is_alive()
 
 
@@ -141,6 +142,32 @@ def test_unknown_results_and_missing_callbacks_are_ignored(monkeypatch):
     m._output_queue.put(_Any.make(ConvertResult))
     m.check_results()
     assert m._output_queue.empty()
+
+
+def test_a_folder_of_studies_is_canceled_and_answered_when_the_worker_restarts(monkeypatch):
+    from brkraw_viewer.app.workers.protocol import FullLoadRequest, RegistryProgress, RegistryRequest
+
+    _Proc.instances = []
+    monkeypatch.setattr(wm.multiprocessing, "Process", _Proc)
+    results, progress = [], []
+    m = wm.WorkerManager(on_registry_result=results.append, on_registry_progress=progress.append)
+    m._input_queue, m._output_queue = queue.Queue(), queue.Queue()
+    m._registry_cancel.set()
+    m.submit(RegistryRequest(job_id="a", action="find", paths=["/d"]))
+    assert not m._registry_cancel.is_set()  # a Cancel of an earlier folder does not stop this one
+    m._output_queue.put(RegistryProgress(job_id="a", listed=True))
+    m.check_results()
+    assert [p.listed for p in progress] == [True]
+    m.cancel_registry_find()
+    assert m._registry_cancel.is_set()
+    m.submit(FullLoadRequest(job_id="f", path="/d", scan_id=1, reco_id=1))
+    m._blocking_event.set()
+    m.cancel_full_load()  # both requests wait in the queue still: they run in the new process
+    assert results == [] and m._input_queue.qsize() == 2
+    m._input_queue.get_nowait()
+    m._blocking_event.set()
+    m.cancel_full_load()  # the folder was being read in the process that ended
+    assert [(r.job_id, bool(r.error)) for r in results] == [("a", True)]
 
 
 def test_cancel_restarts_the_worker_when_a_hook_call_cannot_be_interrupted(monkeypatch):

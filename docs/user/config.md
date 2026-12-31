@@ -26,7 +26,7 @@ viewer:
     installer: auto         # auto, pip or uv; used by the Plugin manager
   registry:
     path: viewer/registry.jsonl
-    # columns:              # registry window columns; each has key, title, width, hidden
+    # columns:              # Datasets window columns; each has key, title, width, hidden
     #   - {key: basename, title: Name, width: 180}
   worker:
     popup: true             # read at start-up and on Refresh; has no effect in this version
@@ -50,14 +50,14 @@ viewer:
   open. `true` restores the earlier behavior (on when the scan has a usable hook). It is in the Config tab under
   **Viewer > Display**. See [Controls](viewer.md#controls).
 - `viewer.plugins.installer`: default `auto`; `pip` or `uv` forces that installer. It is also the **Installer** choice of
-  the [Plugin manager](plugins.md#actions), which writes it.
-- `viewer.registry.path`: the registry file, relative to the BrkRaw config folder
-  unless it is absolute. A launch with `--registry`, the
-  `BRKRAW_VIEWER_REGISTRY_PATH` variable or `viewer-registry -t` uses another file
-  instead.
-- `viewer.registry.columns`: the columns of the registry window and of
-  `brkraw viewer-registry list`. A list you write replaces the default columns
-  instead of adding to them.
+  the [Plugin manager](plugins.md#install-and-remove), which writes it.
+- `viewer.registry.path` names the first registry, initially **My datasets**. The
+  default is `viewer/registry.jsonl`. Relative paths start in the BrkRaw config
+  folder. See [Registry files](#registry-files) to choose another list.
+- `viewer.registry.columns` lets you choose columns for the [Datasets window](viewer.md#datasets-window)
+  and `brkraw viewer-registry list`. The window always adds **State** and shows
+  **Registry** in **All registries**. The command omits `path` and adds **Missing**
+  unless you define a `missing` column yourself.
 - `viewer.worker.popup`: the viewer reads this value, but nothing in this version uses
   it; the worker log is available from the status bar.
 
@@ -66,6 +66,36 @@ suffix) from the same file through `brkraw`.
 
 Save writes `config.yaml` with your changes. The memory limit and the worker setting are read
 again when you press **Refresh** and when the viewer starts.
+
+## Registry files
+
+The viewer keeps the list of known registries and the last choice in
+`viewer/datasets.json` under the BrkRaw config folder. If that name is taken by
+another file, it tries `viewer/datasets-2.json`, and so on. The window stores
+lists it creates with **New...**, **Save as...**, **Import...** or
+**Copy to > New registry...** in `viewer/registries/` under the same folder.
+**Open a registry file...** uses the file where it is. Never set a registry
+path to the viewer's lock file (for example, `.lab.jsonl.lock`).
+
+The **Datasets** window starts with the registry you last chose, or the first
+registry if you have never chosen one. To start with a different file, use
+`brkraw viewer --registry lab.jsonl`. The `--registry` option takes precedence
+over `BRKRAW_VIEWER_REGISTRY_PATH`. Without `--registry`, the viewer starts
+with the file named by that environment variable whenever it is set.
+Neither option changes `viewer.registry.path` or the saved choice at startup.
+
+If the file is new to the viewer, its path appears next to **Registry** for
+that run. To keep it in the menu, select that path in **Registry** or use
+**Registry actions > Open a registry file...**. If you select a path before the
+file exists, the viewer records it once the file is created.
+
+At the command line, `brkraw viewer-registry` ignores the last choice in the
+window. It uses `BRKRAW_VIEWER_REGISTRY_PATH` if set, otherwise the first
+registry at `viewer.registry.path`. To override both for one command, use
+`viewer-registry -t` (`--target`), as in `brkraw viewer-registry list -t lab`.
+This lists `lab.jsonl` because `-t` adds `.jsonl` to a name with no extension.
+`--registry` and `BRKRAW_VIEWER_REGISTRY_PATH` use the name as given. All
+three resolve relative paths from the working directory.
 
 ## Memory notice
 
@@ -148,7 +178,3 @@ viewer, it checks this folder and, if it holds files, asks whether to clear it. 
 Timecourse window no longer writes files: the worker answers each voxel's series from
 the data it holds (earlier versions wrote a temporary `.npy` file of the whole series
 here).
-
-For one-off external registry files, use CLI output override:
-
-`brkraw viewer-registry add <path> -t /path/to/registry`

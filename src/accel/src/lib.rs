@@ -432,10 +432,11 @@ fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// One file inside the package, imported as `brkraw_viewer._accel`.
 #[pymodule]
-fn brkraw_viewer_accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(march, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
-    m.add("__version__", "0.6.1rc2")?;
+    m.add("__version__", "0.6.1rc3")?;
     Ok(())
 }

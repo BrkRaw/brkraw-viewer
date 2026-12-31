@@ -5,6 +5,7 @@ from tkinter import ttk, filedialog
 from typing import Any, Optional
 
 from brkraw_viewer.app.services.log_hub import LogHub
+from brkraw_viewer.ui.assets import apply_window_icon
 
 
 class WorkerLogWindow(tk.Toplevel):
@@ -12,6 +13,7 @@ class WorkerLogWindow(tk.Toplevel):
 
     def __init__(self, parent: tk.Misc, log_queue: Any = None, hub: Optional[LogHub] = None) -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title("Log")
         self.geometry("700x420")
         self.log_queue = log_queue

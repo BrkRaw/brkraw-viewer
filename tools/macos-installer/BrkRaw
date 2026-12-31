@@ -9,21 +9,12 @@ SUPPORT="$HOME/Library/Application Support/BrkRaw"
 LOGS="$HOME/Library/Logs/BrkRaw"
 mkdir -p "$SUPPORT" "$LOGS"
 
-if [ -x "$RES/uv" ]; then
-  UV="$RES/uv"
-else
-  case "$(uname -m)" in
-    arm64) UV="$RES/uv-arm64" ;;
-    *) UV="$RES/uv-x86_64" ;;
-  esac
-fi
-
 export UV_TOOL_DIR="$SUPPORT/tools"
 export UV_TOOL_BIN_DIR="$SUPPORT/bin"
 export UV_PYTHON_INSTALL_DIR="$SUPPORT/python"
 export UV_CACHE_DIR="$SUPPORT/cache"
 export UV_PYTHON_PREFERENCE=only-managed
-export BRKRAW_UV="$UV" BRKRAW_RES="$RES" BRKRAW_SUPPORT="$SUPPORT" BRKRAW_LOGS="$LOGS" BRKRAW_VERSION="$VERSION"
+export BRKRAW_RES="$RES" BRKRAW_SUPPORT="$SUPPORT" BRKRAW_LOGS="$LOGS" BRKRAW_VERSION="$VERSION"
 
 notify() {
   [ "${BRKRAW_NONINTERACTIVE:-0}" = "1" ] && return 0
@@ -34,10 +25,55 @@ alert() {
   osascript -e "display alert \"BrkRaw\" message \"$1\"" >/dev/null 2>&1 || true
 }
 
+# An update from inside the viewer that was not finished is put right before anything else.
+. "$RES/repair.sh"
+put_right "$LOGS/viewer.log"
+if [ $? = 1 ]; then
+  echo "BrkRaw is being updated, or an update could not be put right yet" >&2
+  alert "BrkRaw is being updated. Wait a few minutes, then start BrkRaw again. Details: $LOGS/viewer.log"
+  exit 1
+fi
+
+# The uv of an update (<app>/uv) is used when it is a file of its own, runs and is newer than the bundled one.
+uv_version() {
+  local out
+  out="$("$1" --version 2>/dev/null)" || return 1
+  case "$out" in "uv "[0-9]*) ;; *) return 1 ;; esac
+  out="${out#uv }"
+  printf '%s' "${out%% *}"
+}
+newer() {  # newer <version> <than>: part by part, as numbers
+  local i x y
+  local -a a b
+  IFS=. read -r -a a <<< "$1"
+  IFS=. read -r -a b <<< "$2"
+  for ((i = 0; i < ${#a[@]} || i < ${#b[@]}; i++)); do
+    x="${a[i]:-0}"; x="${x%%[!0-9]*}"
+    y="${b[i]:-0}"; y="${y%%[!0-9]*}"
+    if ((10#${x:-0} > 10#${y:-0})); then return 0; fi
+    if ((10#${x:-0} < 10#${y:-0})); then return 1; fi
+  done
+  return 1
+}
+if [ -x "$RES/uv" ]; then
+  UV="$RES/uv"
+else
+  case "$(uname -m)" in
+    arm64) UV="$RES/uv-arm64" ;;
+    *) UV="$RES/uv-x86_64" ;;
+  esac
+fi
+OWN="$SUPPORT/uv"
+if [ -f "$OWN" ] && [ ! -L "$OWN" ] && own_version="$(uv_version "$OWN")"; then
+  if newer "$own_version" "$(uv_version "$UV" || echo 0)"; then UV="$OWN"; fi
+fi
+export BRKRAW_UV="$UV"
+
+# --install-only always installs: it is how the same installer is run again.
 INSTALL_ONLY=0
 [ "${1:-}" = "--install-only" ] && INSTALL_ONLY=1
 
-if [ ! -f "$SUPPORT/installed-$VERSION" ]; then
+if [ "$INSTALL_ONLY" = "1" ] || [ ! -f "$SUPPORT/installed-$VERSION" ]; then
   notify "Installing BrkRaw, this takes a few minutes"
   if ! /bin/bash "$RES/install.sh"; then
     : > "$SUPPORT/install.failed"
@@ -48,10 +84,18 @@ fi
 
 [ "$INSTALL_ONLY" = "1" ] && exit 0
 
-PY="$SUPPORT/tools/brkraw/bin/python"
+PY="$PREFIX/bin/python"
 if [ ! -x "$PY" ]; then
+  PY=""
   for d in "$SUPPORT"/tools/*/; do
+    case "$d" in */brkraw.old/ | */brkraw.next/ | */brkraw.before-install/) continue ;; esac
     if [ -x "${d}bin/python" ] && [ -e "${d}bin/brkraw" ]; then PY="${d}bin/python"; break; fi
   done
+fi
+if [ -z "$PY" ]; then
+  rm -f "$SUPPORT/installed-$VERSION"  # the next start installs again
+  echo "no environment to start" >> "$LOGS/viewer.log"
+  alert "BrkRaw cannot start. Start BrkRaw again to install it again."
+  exit 1
 fi
 exec "$PY" "$RES/launch-viewer.py" >> "$LOGS/viewer.log" 2>&1

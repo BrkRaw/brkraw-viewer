@@ -2,7 +2,7 @@
 """Benchmark the 3D renderer: numpy vs the optional Rust accelerator.
 
 128^3 synthetic volume, 256x256 output, fast and full quality, every mode. Prints an aligned table
-(mode, quality, numpy ms, accel ms, speed-up). Without brkraw_viewer_accel the accel columns show "n/a".
+(mode, quality, numpy ms, accel ms, speed-up). Without brkraw_viewer._accel the accel columns show "n/a".
 """
 from __future__ import annotations
 
@@ -50,18 +50,9 @@ def time_ms(renderer, scene, camera, size, quality, repeats: int) -> float:
 
 
 def load_accel():
-    """The accelerator renderer, or None when brkraw_viewer_accel is not installed."""
-    try:
-        import brkraw_viewer_accel  # noqa: F401
-    except Exception:
-        return None
-    try:
-        from brkraw_viewer.core import render3d_accel as mod
-        return mod.AccelRenderer()
-    except Exception:
-        pass
+    """The accelerator renderer, or None when the package has no compiled engine."""
     eng = r3.get_renderer()
-    return eng if type(eng).__name__ != "NumpyRenderer" else None
+    return eng if isinstance(eng, r3.AccelRenderer) else None
 
 
 def main() -> int:

@@ -211,12 +211,11 @@ def test_u3_movie_and_mosaic_over_an_underlay(ctrl):
     _red(ctrl)
     assert _has_red(ctrl.viewer_movie_plane("xy"))
     z = ctrl._ul_cursor[2]
-    tiles = ctrl.viewer_mosaic_tiles("z", list(range(8)))
+    tiles = ctrl.viewer_mosaic_tiles("z", list(range(SHAPE[2])))
     drawn = _shown(ctrl)[2]
-    assert z in [t["index"] for t in tiles]
-    for tile in tiles:  # two underlay slices per scan slice; only the slice the array was set for
-        assert _has_red(ctrl.viewer_movie_tile(tile)) == (tile["voxel"][2] == drawn)
-    assert sum(t["voxel"][2] == drawn for t in tiles) == 2
+    assert [t["index"] for t in tiles] == [t["voxel"][2] for t in tiles] == list(range(SHAPE[2]))
+    for tile in tiles:  # one tile per scan slice; only the slice the array was set for
+        assert _has_red(ctrl.viewer_movie_tile(tile)) == (tile["index"] == drawn)
     assert _shown(ctrl)[2] == drawn and ctrl._ul_cursor[2] == z
 
 

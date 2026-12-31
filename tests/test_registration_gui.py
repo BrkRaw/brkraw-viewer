@@ -313,7 +313,8 @@ def test_register_button_state_and_tip_follow_the_row(gui):  # noqa: F811
     for layer_id, why in ((base, "the scan stays where it is"), (UNDERLAY_ROW_ID, "the underlay stays where it is")):
         _select(gui, layer_id)
         assert _register_state(gui) == ("disabled", why + ADD_TIP)
-        assert str(box.build_layer_menu(layer_id).entrycget(0, "state")) == "disabled"
+        at = 2 if layer_id == UNDERLAY_ROW_ID else 0  # after "Remove underlay" and a separator
+        assert str(box.build_layer_menu(layer_id).entrycget(at, "state")) == "disabled"
 
 
 @pytest.mark.parametrize("leave", ("apply_registration", "cancel_registration"))
@@ -344,7 +345,8 @@ def test_a_registration_on_is_the_reason_for_every_row(gui):  # noqa: F811
         assert gui.layers.selected_layer == layer_id
         assert _register_state(gui) == ("disabled", BUSY_TIP)
         menu = gui.layers.build_layer_menu(layer_id)
-        assert (menu.entrycget(0, "label"), str(menu.entrycget(0, "state"))) == (label, "disabled")
+        at = 2 if layer_id == UNDERLAY_ROW_ID else 0  # after "Remove underlay" and a separator
+        assert (menu.entrycget(at, "label"), str(menu.entrycget(at, "state"))) == (label, "disabled")
 
 
 def test_register_button_follows_a_removed_layer_and_another_scan(gui):  # noqa: F811

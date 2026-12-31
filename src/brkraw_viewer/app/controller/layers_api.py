@@ -68,12 +68,14 @@ class LayersAPI:
 
     def add_overlay(self, data, affine, *, name: str, kind: str = "image", editable: bool = False,
                     layer_id: Optional[str] = None, copy: bool = True, space: Optional[str] = None,
-                    **fields: Any) -> str:
+                    keep: bool = True, **fields: Any) -> str:
+        """Add an overlay and return its id. Pass keep=False to exclude it from the study's
+        kept work and allow removal or closing without a prompt, even after painting."""
         _main_thread()
         self._sync()
         return self._handle.add_overlay(
             data, affine, name=name, kind=kind, editable=editable, layer_id=layer_id,
-            copy=copy, space=space, **fields,
+            copy=copy, space=space, keep=keep, **fields,
         )
 
     def set_overlay(self, layer_id: str, **fields: Any) -> None:
@@ -81,7 +83,7 @@ class LayersAPI:
         _main_thread()
         if not fields:
             self._ctl._layer_label_colors.pop(layer_id, None)
-            self._ctl._forget_scan_histogram(layer_id)
+            self._ctl._forget_scan_histogram(layer_id)  # counts the change, before the handle draws it
             self._ctl.__dict__.get("_label_values_cache", {}).pop(layer_id, None)
             for key in [k for k in self._ctl._layer_windows if k[0] == layer_id]:
                 self._ctl._layer_windows.pop(key, None)
@@ -166,6 +168,7 @@ class LayersAPI:
             editable=editable, layer_id=layer_id, copy=False, **fields,
         )
         self._ctl._apply_label_sidecar(lid, table)
+        self._ctl._keep_file_grid(lid, data.shape, affine, accepted=True)  # it lies on the shown grid
         self._ctl._keep_note_source(lid, note)
         return lid
 

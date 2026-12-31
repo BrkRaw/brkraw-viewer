@@ -30,7 +30,10 @@ from brkraw_viewer.ui.tabs.viewer.registration_box import RegistrationBar, Regis
 
 FRAME_SLIDER_FULL = 160
 FRAME_SLIDER_MIN = 70
-AXIS_SLIDER_MIN = 70  # narrower than this side by side: the Y, Z and X boxes take two lines
+AXIS_SLIDER_MIN = 70  # narrower than this beside the other controls: the Y, Z and X boxes get their own line
+AXIS_SLIDER_FLOOR = 24  # on that line the sliders narrow down to this; then the entries narrow
+AXIS_ENTRY_MIN_CHARS = 3
+AXIS_KNOB_MIN = 10  # the knob of the narrowest slider, so that it can still be moved
 LOAD_BOX_PAD = 8
 LOAD_LINE_GAP = 10
 NAME_FLOOR_CHARS = 12  # what a name from the data under the views is sure of, in "0" widths
@@ -73,14 +76,22 @@ class ViewerRightPanel(ttk.Frame):
         self._axis_boxes: dict = {}
         self._axis_labels: dict = {}
         self._axis_entries: dict = {}
-        self._axis_texts: dict = {}  # axis -> the field's variable while it shows mm
-        self._axis_shown: dict = {}  # axis -> the mm text last written into it
+        self._axis_vars: dict = {}  # axis -> the slice number, shared with the scale
+        self._axis_texts: dict = {}  # axis -> the field's own text: a scale's variable refuses an empty field
+        self._axis_shown: dict = {}  # axis -> the text (number or mm) last written into it
         self._position: dict = {}  # what the controller last said about the position
         self._entry_chars = entry_chars
-        # second line of a narrow bar: Z and X side by side (made before the boxes, so they are drawn above it)
-        self._axis_pair = ttk.Frame(axis_bar)
-        self._axis_pair.columnconfigure(0, weight=1, uniform="pair")
-        self._axis_pair.columnconfigure(1, weight=1, uniform="pair")
+        self._axis_tight = tight
+        self._axis_fixed: dict = {}  # axis -> what stands beside its scale: (label, entry, "<", ">")
+        # second line of a narrow bar: one slot per slider, placed over its view by ``_align_axis_row``. Placed
+        # slots ask for no width, so the line never widens the bar. Made before the boxes: they are drawn above it.
+        self._axis_row = ttk.Frame(axis_bar)
+        self._axis_slots: dict = {}
+        for name in "yzx":
+            slot = ttk.Frame(self._axis_row)
+            slot.columnconfigure(0, weight=1)
+            slot.grid_propagate(False)
+            self._axis_slots[name] = slot
         self._axis_place: Optional[tuple] = None  # (shown axes, single, narrow, wrap) of the present grid
 
         def _axis_box(parent: tk.Misc, axis: str, var: tk.IntVar, on_change, column: int):
@@ -99,19 +110,23 @@ class ViewerRightPanel(ttk.Frame):
             self._axis_boxes[axis.lower()] = box
             self._axis_labels[axis.lower()] = lbl
 
-            self._axis_texts[axis.lower()] = tk.StringVar(master=self, value="")
+            self._axis_vars[axis.lower()] = var
+            self._axis_texts[axis.lower()] = tk.StringVar(master=self, value=str(var.get()))
+            self._axis_shown[axis.lower()] = str(var.get())
+            # before the scale takes the variable: Tk calls the newest trace first, so the scale has
+            # already brought the number into its range
+            var.trace_add("write", lambda *_: self._show_number(axis.lower()))
 
             def _on_entry(_event):
                 if self._position_fields():
                     self._on_position_entry(callbacks, axis.lower())
                     return
                 try:
-                    val = var.get()
-                    on_change(val)
+                    self._on_number_entry(axis.lower(), on_change)
                 except Exception:
                     pass
 
-            entry = ttk.Entry(row, textvariable=var, width=entry_chars)
+            entry = ttk.Entry(row, textvariable=self._axis_texts[axis.lower()], width=entry_chars)
             entry.grid(row=0, column=1, padx=(0, tight))
             entry.bind("<Return>", _on_entry)
             entry.bind("<FocusOut>", _on_entry)
@@ -132,6 +147,7 @@ class ViewerRightPanel(ttk.Frame):
             scale.configure(variable=var)
             right = self._arrow_button(row, ">")
             right.grid(row=0, column=4)
+            self._axis_fixed[axis.lower()] = (lbl, entry, left, right)
             self._register_arrows(scale, var, on_change, left, right)
             return scale
 
@@ -142,6 +158,10 @@ class ViewerRightPanel(ttk.Frame):
         self._y_scale = _axis_box(axis_bar, "Y", self._y_var, lambda v: self._on_axis(callbacks, "y", v), 0)
         self._z_scale = _axis_box(axis_bar, "Z", self._z_var, lambda v: self._on_axis(callbacks, "z", v), 1)
         self._x_scale = _axis_box(axis_bar, "X", self._x_var, lambda v: self._on_axis(callbacks, "x", v), 2)
+        self._axis_scales = {"y": self._y_scale, "z": self._z_scale, "x": self._x_scale}
+        self._axis_knob = int(str(self._y_scale.cget("sliderlength")))
+        entry_font = str(self._axis_entries["y"].cget("font")) or "TkTextFont"
+        self._entry_char_px = max(int(self.tk.call("font", "measure", entry_font, "-displayof", self, "0")), 1)
 
         # the view picker (single layout only): Y Z X 3D, always on screen, left of the layout icons
         self._picker = ttk.Frame(axis_bar)
@@ -1226,6 +1246,8 @@ class ViewerRightPanel(ttk.Frame):
 
     def _select_tile_slice(self, plane: str, index: int) -> None:
         """Select a tile's slice; the crosshair keeps its place inside the slice."""
+        if self._tile_call("on_viewer_tile_jump", plane, int(index)):
+            return
         handler = getattr(self._callbacks, "on_viewer_jump", None)
         if not callable(handler):
             return
@@ -1303,14 +1325,31 @@ class ViewerRightPanel(ttk.Frame):
         if self._last_brush is not None:
             self._brush_cursor_on(*self._last_brush)
 
+    # ----- mosaic tiles over an underlay: slices of the scan, pixels finer than its voxels -----
+
+    def _tile_call(self, name: str, *args):
+        """What the controller answers for a tile; None or False: tile pixels are the voxels of the sliders."""
+        handler = getattr(self._callbacks, name, None)
+        return handler(*args) if callable(handler) else None
+
+    def _on_tile_scroll(self, direction: int) -> None:
+        if self._suspend_callbacks or self._tile_call("on_viewer_tile_step", self._mosaic.plane, int(direction)):
+            return
+        self._on_view_scroll(self._mosaic.plane, direction)
+
+    def _on_tile_zoom(self, tile: ViewportCanvas, delta: float, rc: Optional[tuple[int, int]]) -> None:
+        index = self._mosaic.slice_of(tile)
+        if index is None or not self._tile_call("on_viewer_tile_zoom", float(delta), self._mosaic.plane, index, rc):
+            self._on_view_zoom(self._mosaic.plane, delta, rc)
+
     # ----- drawing tools on mosaic tiles -----
 
     def _bind_tile(self, tile: ViewportCanvas) -> None:
         """Every tile acts as the slice view of the mosaic plane for its slice."""
         tile.set_click_enabled(self._tool_box.mode == "crosshair")
         # Wheel and Shift + wheel act as in the slice view of the mosaic plane (shared zoom state).
-        tile.set_scroll_callback(lambda d: self._on_view_scroll(self._mosaic.plane, d))
-        tile.set_zoom_callback(lambda delta, rc: self._on_view_zoom(self._mosaic.plane, delta, rc))
+        tile.set_scroll_callback(self._on_tile_scroll)
+        tile.set_zoom_callback(lambda delta, rc, t=tile: self._on_tile_zoom(t, delta, rc))
         tile.bind_canvas("<ButtonPress-1>", lambda e, t=tile: self._on_tile_press(t, e, 1))
         tile.bind_canvas("<B1-Motion>", lambda e, t=tile: self._on_tile_move(t, e, 1))
         tile.bind_canvas("<ButtonRelease-1>", lambda e, t=tile: self._on_tile_release(t, e, 1))
@@ -1438,18 +1477,23 @@ class ViewerRightPanel(ttk.Frame):
         if self._mosaic_selected() != index:  # the wheel moved the selected slice during the drag
             self._select_tile_slice(plane, index)
         axis, shape, geometry = done
+        if callable(getattr(self._callbacks, "on_viewer_tile_roi_set", None)):
+            self._callbacks.on_viewer_tile_roi_set(shape, geometry, axis, index)
+            return
         handler = getattr(self._callbacks, "on_viewer_roi_set", None)
         if callable(handler):
             handler(shape, geometry, axis)
 
     def _draw_tile_rois(self) -> None:
         """Each shown tile gets the outlines of the ROIs that lie on its plane and slice."""
+        drawn = self._tile_call("viewer_tile_rois") if self._mosaic.shown else None
+        drawn = self._rois_drawn if drawn is None else drawn
         shown = {tile: k for k, (_i, tile) in enumerate(self._mosaic.shown)}
         for tile in self._mosaic.tiles:
             outlines = []
             k = shown.get(tile)
             voxel = self._tile_voxels[k] if k is not None and k < len(self._tile_voxels) else None
-            for roi_id, shape, geometry, axis, color, _visible in self._rois_drawn:
+            for roi_id, shape, geometry, axis, color, _visible in drawn:
                 span = self._roi_slices.get(roi_id)
                 if voxel is None or span is None or plane_axis(self._mosaic.plane) != axis:
                     continue
@@ -1469,6 +1513,14 @@ class ViewerRightPanel(ttk.Frame):
     def set_mosaic_order(self, order: dict) -> None:
         self._mosaic_controls.set_order(order)
         self._on_mosaic_change()
+
+    def mosaic_range(self) -> dict:
+        """The mosaic's orientation and the values set by hand, for the saved look."""
+        return self._mosaic_controls.range_look()
+
+    def set_mosaic_range(self, saved: dict) -> None:
+        if self._mosaic_controls.set_range_look(saved):
+            self._on_mosaic_change()
 
     def _on_tool_escape(self) -> None:
         self._follow = None  # a drag dropped by Esc does not move the crosshair
@@ -1546,6 +1598,8 @@ class ViewerRightPanel(ttk.Frame):
         self._follow = None  # a drag dropped by another layout does not move the crosshair
         shown = visible_axes(self._layout.layout, self._layout.single)
         in_mosaic = self._layout.layout == "mosaic"
+        for vp in (self._xz, self._xy, self._zy):
+            vp.resting = in_mosaic
         if in_mosaic:
             shown = ()
             self._mosaic_controls.grid()
@@ -1579,12 +1633,67 @@ class ViewerRightPanel(ttk.Frame):
         if width <= 1:  # not mapped yet
             return False
         need = 0
+        chars = self._full_entry_chars()  # not the present width: the answer must not depend on itself
         for column, axis in enumerate(("y", "z", "x")):
-            scale = {"x": self._x_scale, "y": self._y_scale, "z": self._z_scale}[axis]
-            over = int(self._axis_boxes[axis].winfo_reqwidth()) - int(scale.winfo_reqwidth())
             pad = (4 if self._dense else 6) if column < 2 else 0
-            need = max(need, over + AXIS_SLIDER_MIN + pad)
+            need = max(need, self._axis_over(axis, chars) + AXIS_SLIDER_MIN + pad)
         return 3 * need > width - self._bar_taken() - 4  # 4: the frame's border
+
+    def _full_entry_chars(self) -> int:
+        """Width of the slice fields (characters) where there is room."""
+        return POSITION_CHARS if self._position_fields() else self._entry_chars
+
+    def _axis_over(self, axis: str, chars: int) -> int:
+        """Pixels a slider box needs beside its scale when its entry is ``chars`` characters wide."""
+        entry = self._axis_entries[axis]
+        fixed = sum(int(w.winfo_reqwidth()) for w in self._axis_fixed[axis]) + 2 * self._axis_tight
+        return fixed + (int(chars) - int(entry.cget("width"))) * self._entry_char_px
+
+    def _size_axis_boxes(self, chars: int, widths: Optional[dict] = None) -> None:
+        """Set the entries' width and the knobs; ``widths``: the boxes' pixels in the narrow bar, None: full."""
+        for axis, scale in self._axis_scales.items():
+            entry = self._axis_entries[axis]
+            knob = self._axis_knob
+            if widths is not None:  # a knob as wide as its trough could not be moved
+                room = widths[axis] - self._axis_over(axis, chars)
+                knob = min(knob, max(knob * room // AXIS_SLIDER_MIN, AXIS_KNOB_MIN))
+            if int(entry.cget("width")) != chars:
+                entry.configure(width=chars)
+            if int(str(scale.cget("sliderlength"))) != knob:
+                scale.configure(sliderlength=knob)
+
+    def _axis_spans(self) -> list:
+        """(left, right) screen pixels of the Y, Z and X boxes of the narrow bar.
+
+        1x3: those of the view below each. 2x2: three equal parts of the views' width.
+        """
+        if self._layout.layout == "1x3":
+            views = (self._xz, self._xy, self._zy)
+            return [(v.winfo_rootx(), v.winfo_rootx() + v.winfo_width()) for v in views]
+        gap = 4 if self._dense else 6
+        left, width = self.view_host.winfo_rootx(), self.view_host.winfo_width()
+        part = (width - 2 * gap) / 3
+        return [(left + round(k * (part + gap)), left + round(k * (part + gap) + part)) for k in range(3)]
+
+    def _align_axis_row(self) -> None:
+        """Put the sliders of a narrow bar over their views; called when Tk has applied the geometry.
+
+        Only widths count that do not depend on the result (the views, the full entries), so it cannot loop.
+        """
+        if self._axis_place is None or not self._axis_place[2]:
+            return
+        row = self._axis_row
+        row.configure(height=max(int(box.winfo_reqheight()) for box in self._axis_boxes.values()))
+        origin, total = int(row.winfo_rootx()), int(row.winfo_width())
+        if total <= 1 or int(self.view_host.winfo_width()) <= 1:  # not mapped yet
+            return
+        widths = {}
+        for axis, (left, right) in zip("yzx", self._axis_spans()):
+            left, right = max(left - origin, 0), min(right - origin, total)  # inside the bar's border
+            widths[axis] = max(right - left, 1)
+            self._axis_slots[axis].place(x=left, y=0, width=widths[axis], relheight=1.0)
+        fit = min((widths[a] - AXIS_SLIDER_FLOOR - self._axis_over(a, 0)) // self._entry_char_px for a in "yzx")
+        self._size_axis_boxes(min(self._full_entry_chars(), max(fit, AXIS_ENTRY_MIN_CHARS)), widths)
 
     def _single_wrap(self, axis: str) -> int:
         """What leaves the first line so the one slider of the single view keeps ``AXIS_SLIDER_MIN`` pixels.
@@ -1596,8 +1705,7 @@ class ViewerRightPanel(ttk.Frame):
         width = int(box.master.winfo_width())
         if width <= 1:  # not mapped yet
             return 0
-        scale = {"x": self._x_scale, "y": self._y_scale, "z": self._z_scale}[axis]
-        need = int(box.winfo_reqwidth()) - int(scale.winfo_reqwidth()) + AXIS_SLIDER_MIN
+        need = self._axis_over(axis, self._full_entry_chars()) + AXIS_SLIDER_MIN
         position = int(self._position_box.winfo_reqwidth()) + 6  # its padx
         picker = int(self._picker.winfo_reqwidth()) + 6
         room = width - (self._bar_taken() - position) - 4  # 4: the frame's border
@@ -1624,8 +1732,8 @@ class ViewerRightPanel(ttk.Frame):
         """Grid the slice sliders the layout shows.
 
         Single: the one box takes the row; in a narrow bar the position box, and if needed the view picker too,
-        go to a second line. Else side by side, or (a narrow bar) Y on the first line and Z and X on a second one.
-        So every slider stays usable.
+        go to a second line. Else side by side beside the other controls, or (a narrow bar) on a line of their own
+        below them, each over its view (``_align_axis_row``). So every slider stays usable.
         """
         layout = self._layout.layout
         shown = () if layout == "mosaic" else tuple(visible_axes(layout, self._layout.single))
@@ -1646,7 +1754,9 @@ class ViewerRightPanel(ttk.Frame):
             self._picker.grid(row=0, column=3, columnspan=1, sticky="e", padx=(6, 0), pady=0)
         for box in self._axis_boxes.values():
             box.grid_forget()
-        self._axis_pair.grid_forget()
+        self._axis_row.grid_forget()
+        if not narrow:
+            self._size_axis_boxes(self._full_entry_chars())
         gap = 4 if self._dense else 6
         bar = self._axis_boxes["x"].master
         for column, axis in enumerate(("y", "z", "x")):
@@ -1656,16 +1766,19 @@ class ViewerRightPanel(ttk.Frame):
                        "padx": (0, gap if column < 2 else 0)}
             if single:
                 options.update(column=0, columnspan=3)
-            elif narrow and axis == "y":
-                options.update(columnspan=3)
             elif narrow:
-                options.update(in_=self._axis_pair, column=column - 1, padx=(0, gap) if axis == "z" else (0, 0))
+                options.update(in_=self._axis_slots[axis], column=0, padx=0)
             self._axis_boxes[axis].grid(**options)
         if narrow:
-            self._axis_pair.grid(row=1, column=0, columnspan=6, sticky="ew")
+            self._axis_row.grid(row=1, column=0, columnspan=6, sticky="ew")
 
     def _fit_to_pane(self) -> None:
-        """A switched layout or picked view starts at 1x: the image fits the width or the height of its pane."""
+        """A switched layout or picked view starts at 1x: the image fits the width or the height of its pane. The
+        refit that is due draws it."""
+        reset = getattr(self._callbacks, "on_viewer_zoom_reset", None)
+        if callable(reset):
+            reset()
+            return
         handler = getattr(self._callbacks, "on_viewer_zoom_change", None)
         if callable(handler):
             handler(1.0)
@@ -1676,6 +1789,10 @@ class ViewerRightPanel(ttk.Frame):
         return ORIENTATIONS[self._mosaic_controls.orientation][0]
 
     def _mosaic_extent(self) -> int:
+        """Slices of the shown scan on the mosaic axis (over an underlay the sliders count its own)."""
+        scan = self._tile_call("viewer_mosaic_scan")
+        if scan is not None:
+            return scan[0]["xyz".index(self._mosaic_axis())]
         scale = {"x": self._x_scale, "y": self._y_scale, "z": self._z_scale}[self._mosaic_axis()]
         try:
             return int(scale.cget("to")) + 1
@@ -1689,7 +1806,8 @@ class ViewerRightPanel(ttk.Frame):
         self._refresh_mosaic()
 
     def _refresh_mosaic(self) -> None:
-        """Ask the controller for the tile planes and draw them (mosaic layout only)."""
+        """Ask the controller for the tiles and draw them (mosaic layout only); a tile that waits for a refit, or
+        shows the same picture as before, costs nothing here."""
         if self._layout.layout != "mosaic":
             return
         controls = self._mosaic_controls
@@ -1698,7 +1816,9 @@ class ViewerRightPanel(ttk.Frame):
         labels = directions() if callable(directions) else None
         controls.set_directions(None if labels is None else labels["xyz".index(self._mosaic_axis())])
         columns = controls.settings()[2]
-        handler = getattr(self._callbacks, "viewer_mosaic_tiles", None)
+        handler = getattr(self._callbacks, "viewer_mosaic_sources", None)
+        if not callable(handler):
+            handler = getattr(self._callbacks, "viewer_mosaic_tiles", None)
         if not callable(handler):
             return
         indices = controls.indices()
@@ -1729,6 +1849,26 @@ class ViewerRightPanel(ttk.Frame):
         """True while the slice fields show mm."""
         return self._position.get("values") is not None
 
+    def _show_number(self, axis: str, force: bool = False) -> None:
+        """The slice number in its field; a text being typed stays while the slice is the same."""
+        if self._position_fields():
+            return
+        text = str(self._axis_vars[axis].get())
+        if force or text != self._axis_shown.get(axis):
+            self._axis_shown[axis] = text
+            self._axis_texts[axis].set(text)
+
+    def _on_number_entry(self, axis: str, on_change) -> None:
+        """Take over the typed slice number (the scale keeps it in range); any other text goes back."""
+        var = self._axis_vars[axis]
+        try:
+            var.set(int(float(self._axis_texts[axis].get().strip())))
+        except (ValueError, OverflowError):  # empty, a word, nan, inf
+            self._show_number(axis, force=True)
+            return
+        self._show_number(axis, force=True)
+        on_change(var.get())
+
     def _on_position_entry(self, callbacks, axis: str) -> None:
         text = self._axis_texts[axis].get()
         if text == self._axis_shown.get(axis):
@@ -1754,12 +1894,12 @@ class ViewerRightPanel(ttk.Frame):
             self._axis_labels[axis].configure(text=axis.upper() if values is None else names[k])
             if values is None:
                 if was:
-                    entry.configure(textvariable={"x": self._x_var, "y": self._y_var, "z": self._z_var}[axis],
-                                    width=self._entry_chars)
+                    entry.configure(width=self._entry_chars)
+                    self._show_number(axis, force=True)
                 continue
             typing = was and var.get() != self._axis_shown.get(axis) and entry.focus_displayof() is entry
             if not was:
-                entry.configure(textvariable=var, width=POSITION_CHARS)
+                entry.configure(width=POSITION_CHARS)
             self._axis_shown[axis] = values[k]
             if not typing:
                 var.set(values[k])
@@ -1768,6 +1908,9 @@ class ViewerRightPanel(ttk.Frame):
 
     def _mosaic_selected(self) -> Optional[int]:
         """Crosshair slice index on the mosaic axis (None when unknown)."""
+        scan = self._tile_call("viewer_mosaic_scan")
+        if scan is not None:
+            return scan[1]["xyz".index(self._mosaic_axis())]
         var = {"x": self._x_var, "y": self._y_var, "z": self._z_var}[self._mosaic_axis()]
         try:
             return int(var.get())
@@ -1796,6 +1939,8 @@ class ViewerRightPanel(ttk.Frame):
             pass
 
     def _on_mosaic_click(self, plane: str, slice_index: int, row: int, col: int) -> None:
+        if self._tile_call("on_viewer_tile_jump", plane, int(slice_index), int(row), int(col)):
+            return
         handler = getattr(self._callbacks, "on_viewer_jump", None)
         if not callable(handler):
             return
@@ -2468,6 +2613,7 @@ class ViewerRightPanel(ttk.Frame):
         self._place_mosaic_controls()
         self._place_load_box()
         self.update_idletasks()
+        self._align_axis_row()  # the views have their widths now
         self._bar_room.configure(height=self._bottom_bar.winfo_reqheight())
 
     def _shown_views(self) -> list:
@@ -2482,7 +2628,7 @@ class ViewerRightPanel(ttk.Frame):
         if not forced and not any(vp.stale() for vp in self._shown_views()):
             return
         handler = getattr(self._callbacks, "on_viewer_resize", None)
-        if callable(handler):
+        if callable(handler) and (forced or self._layout.layout != "mosaic"):  # tiles share no scale with the views
             handler()  # pushes the views again, with the shared scale of these sizes
         for vp in self._shown_views():
             vp.draw_if_stale()

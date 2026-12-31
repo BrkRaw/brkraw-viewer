@@ -5,7 +5,7 @@
 #   GILJOBY_SITE           brkraw is taken from $GILJOBY_SITE/modules/brkraw; unset: from PyPI
 #   VIEWER_TEST_SIF        image to use (default: newest $GILJOBY_SITE/cache/test-env/viewer-test-*.sif)
 #   VIEWER_TEST_JOBS       gui-3.11 test file groups run at once (default 1)
-#   VIEWER_TEST_WHEELS     folder with a wheel of brkraw-viewer-accel, for Python 3.10 and newer (README.md)
+#   VIEWER_TEST_WHEELS     folder with one wheel that holds the 3D engine; needed for Python 3.10 and newer (README.md)
 #   VIEWER_TEST_UV_CACHE   uv cache (default: $GILJOBY_SITE/cache/test-env/uv-cache, else a temp dir)
 # Exit 3 with "ENVIRONMENT:" means the suite did not start: not a code result.
 # The whole body is one brace block, so bash reads the file to the end before running it.
@@ -29,26 +29,27 @@ esac
 
 site="${GILJOBY_SITE:-}"
 if [ -n "$site" ] && [ ! -d "$site/modules/brkraw" ]; then envfail "$site/modules/brkraw is missing"; fi
-# the engine wheel: only the sessions on Python 3.10 and newer install it
+# the engine: the sessions on Python 3.10 and newer take it from a given wheel, as the image has no Rust
 wheels="${VIEWER_TEST_WHEELS:-}"
-if [ -n "$wheels" ]; then
-  engine=
-  for s in "$@"; do
-    case "$s" in unit-3.9-*) ;; *) engine=yes ;; esac
+engine=
+for s in "$@"; do
+  case "$s" in unit-3.9-*) ;; *) engine=yes ;; esac
+done
+if [ -n "$engine" ]; then
+  version="$(git show HEAD:pyproject.toml | sed -n 's/^version = "\([^"]*\)".*/\1/p')" \
+    || envfail "cannot read pyproject.toml of HEAD"
+  [ -n "$version" ] || envfail "no version in pyproject.toml of HEAD"
+  [ -n "$wheels" ] || envfail "VIEWER_TEST_WHEELS is not set; it names the folder with the engine (README.md)"
+  # the same names as in noxfile.py: a wheel made from src/accel, or a platform wheel of brkraw-viewer
+  found=0
+  for f in "$wheels"/brkraw_viewer{,_accel}-"$version"-cp3*-abi3-*linux*_"$(uname -m)".whl; do
+    if [ -f "$f" ]; then found=$((found + 1)); fi
   done
-  if [ -n "$engine" ]; then
-    pin="$(git show HEAD:pyproject.toml | sed -n 's/.*brkraw-viewer-accel==\([^";, ]*\).*/\1/p' | sort -u)" \
-      || envfail "cannot read pyproject.toml of HEAD"
-    if [ -n "$pin" ]; then
-      found=
-      for f in "$wheels"/brkraw_viewer_accel-"$pin"-*.whl; do
-        if [ -f "$f" ]; then found=yes; fi
-      done
-      [ -d "$wheels" ] && [ -n "$found" ] \
-        || envfail "VIEWER_TEST_WHEELS $wheels is no folder with a wheel of brkraw-viewer-accel $pin"
-    fi
-  fi
-  # absolute, for the bind and the installation; a missing folder is left out (Python 3.9 only)
+  [ "$found" = 1 ] || envfail "VIEWER_TEST_WHEELS $wheels has $found wheels with the engine of" \
+    "brkraw-viewer $version for $(uname -m) Linux, expected one"
+fi
+# absolute, for the bind and the installation; a missing folder is left out (Python 3.9 only)
+if [ -n "$wheels" ]; then
   if [ -d "$wheels" ]; then wheels="$(cd "$wheels" && pwd)"; else wheels=; fi
 fi
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"

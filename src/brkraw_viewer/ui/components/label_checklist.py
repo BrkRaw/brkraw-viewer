@@ -6,6 +6,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Iterable, Optional, Sequence, Set, Tuple
 
+from brkraw_viewer.ui.assets import apply_window_icon
+
 
 def filter_labels(items: Sequence[Tuple[int, str]], text: str) -> list:
     """Items whose number or name contains ``text`` (case-insensitive); all of them for empty text."""
@@ -21,6 +23,7 @@ class LabelChecklist(tk.Toplevel):
     def __init__(self, parent: tk.Misc, items: Sequence[Tuple[int, str]], selected: Optional[Iterable[int]],
                  on_change: Callable[[Optional[list]], None], title: str = "3D labels") -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title(title)
         self.transient(parent.winfo_toplevel())
         self._items = [(int(v), str(n)) for v, n in items]

@@ -10,6 +10,7 @@ from PIL import ImageTk
 
 from brkraw_viewer.core import background as bg
 from brkraw_viewer.core import colorbar_png as png
+from brkraw_viewer.ui.assets import apply_window_icon
 from brkraw_viewer.ui.components.color_bar import window_colors
 
 WINDOW_COLOR, WHITE, BLACK, TRANSPARENT = "Window color", "White", "Black", "Transparent"
@@ -40,6 +41,7 @@ class ColorBarSave(tk.Toplevel):
     def __init__(self, parent: tk.Misc, *, spec_source: Callable[[], Optional[dict]], layer: str,
                  screen_size: Optional[tuple], choices: dict) -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title("Save color bar")
         self.resizable(False, False)
         try:

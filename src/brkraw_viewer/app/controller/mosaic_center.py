@@ -199,7 +199,7 @@ class MosaicCenterMixin:
 
     def _position_zero_here(self) -> None:
         """Zero point at the crosshair, said in the status bar (no draw)."""
-        cursor = self._position_cursor()
+        cursor = self._tile_cursor() or self._position_cursor()
         if cursor is None:
             return
         grid, voxel = cursor
@@ -248,8 +248,8 @@ class MosaicCenterMixin:
         self._render_viewer_views()
 
     def on_viewer_mosaic_center_set(self) -> None:
-        """Zero here: the point of the shown grid under the crosshair."""
-        cursor = self._position_cursor()
+        """Zero here: the point of the shown grid under the crosshair, or the scan voxel a mosaic tile chose."""
+        cursor = self._tile_cursor() or self._position_cursor()
         if cursor is None:
             return
         grid, voxel = cursor
@@ -260,12 +260,12 @@ class MosaicCenterMixin:
 
     def _center_label_tiles(self, axis: int, tiles: list) -> None:
         """Give each tile dict its position text (``label``) for "Scanner" and "From zero"; a zero point
-        outside the volume also a ``note``."""
+        outside the volume also a ``note``. The tiles are slices of the shown scan, also over an underlay."""
         self._center_sync()
         mode = self._position_mode
         if mode == "number" or not tiles:
             return
-        grid = self._ul_grid if self._ul_active() else self._display_grid()
+        grid = self._display_grid()
         if grid is None:
             return
         frame = self._position_frame(mode, grid)

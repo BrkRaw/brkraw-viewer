@@ -75,7 +75,7 @@ class View3DMixin:
             return None
         base = self._layers.base
         if base is not None and layer.id == base.id:
-            cmap = self._ul_cmap if self._underlay_usable() else self.state.viewer.style.cmap
+            cmap = self.state.viewer.style.cmap
             data = self._viewer_volume
         else:
             cmap, data = layer.cmap, self._layer_data.get(layer.id)
@@ -203,10 +203,10 @@ class View3DMixin:
         self._push_3d()
 
     def _3d_base_index(self) -> tuple:
-        """Which 3D volume of the base scan is shown."""
+        """The scan frame and sampling used to compute the 3D mask."""
         st = self.state.viewer
         extra = self._fg_tuple() if self._fg is not None else tuple(st.extra_indices or ())
-        return (int(st.frame_index), str(extra))
+        return (int(st.frame_index), str(extra), st.style.interpolation)
 
     def _3d_brain_mask(self, grid: Grid) -> Optional[np.ndarray]:
         layers = list(self._layers)
@@ -299,10 +299,11 @@ class View3DMixin:
             parts = []
             for lay, pos, o in self._3d_layers():
                 src = self._viewer_volume if pos == 0 else self._layer_data.get(lay.id)
+                style = st.style if pos == 0 else lay
                 parts.append((lay.id, id(src), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
-                              tuple(o.get("tf") or ()), bool(o.get("glass")), float(lay.alpha), lay.cmap, lay.window,
-                              lay.placed_affine.tobytes(),
-                              self._3d_signed_key(lay, pos), lay.interpolation, int(st.frame_index), str(st.space),
+                              tuple(o.get("tf") or ()), bool(o.get("glass")), float(style.alpha), style.cmap, style.window,
+                              lay.placed_affine.tobytes(), style.negative, style.neg_cmap, style.neg_window,
+                              style.interpolation, int(st.frame_index), str(st.space),
                               _colormaps.revision(), (self._3d_labels_map(lay) or (None,))[0],
                               tuple(sorted(self._layer_custom_colors.get(lay.id, {}).items()))
                               if lay.kind == "label" else ()))
@@ -315,11 +316,6 @@ class View3DMixin:
         except Exception:
             logger.debug("3D key failed", exc_info=True)
             return ()
-
-    def _3d_signed_key(self, lay: Any, pos: int) -> tuple:
-        s = self._style_state(lay.id) if pos == 0 else {"negative": lay.negative, "neg_cmap": lay.neg_cmap,
-                                                        "neg_window": lay.neg_window}
-        return (s["negative"], s["neg_cmap"], s["neg_window"])
 
     @staticmethod
     def _3d_tf(cmap: str, tf: Any) -> Any:
@@ -399,8 +395,8 @@ class View3DMixin:
             if shown is None or (tuple(shown.shape) == tuple(grid.shape) and np.allclose(shown.affine, grid.affine)):
                 return vol
             src_grid = shown
-            key = ("base", id(self._viewer_volume), base_frame, grid.shape, grid.affine.tobytes(), nearest)
-            interp = "nearest" if nearest else "linear"
+            interp = "nearest" if nearest else self.state.viewer.style.interpolation
+            key = ("base", id(self._viewer_volume), base_frame, grid.shape, grid.affine.tobytes(), nearest, interp)
             fill = 0 if nearest else np.nan
         else:
             data = self._layer_data.get(lay.id)

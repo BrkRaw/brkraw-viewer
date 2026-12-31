@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Optional, Sequence
 
+from brkraw_viewer.ui.assets import apply_window_icon
 from brkraw_viewer.ui.components.popup import place_popup
 
 _NAMED = 8  # names listed where "Keep for next time" is offered
@@ -27,6 +28,7 @@ def build_dialog(parent: Any, names: Sequence[str], *, keep: bool = False) -> tu
     """``(window, answer)``: a button sets ``answer[0]`` ("keep", "save", "discard" or "cancel") and closes the
     window. ``keep``: "Keep for next time" is offered; it is the first button and the default."""
     top = tk.Toplevel(parent) if parent is not None else tk.Toplevel()
+    apply_window_icon(top)
     top.title("Unsaved labels")
     top.resizable(False, False)
     answer = ["cancel"]

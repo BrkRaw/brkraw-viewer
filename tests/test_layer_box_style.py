@@ -265,13 +265,22 @@ def test_underlay_row_takes_the_style_controls(uenv):
     assert info["target"] == "underlay" and info["used"] is not None
     hist = uenv.viewer_style_histogram(UNDERLAY_ROW_ID)
     assert (hist["lo"], hist["hi"]) == (float(HI.min()), float(HI.max()))
-    uenv.on_viewer_style_change(UNDERLAY_ROW_ID, window=(5.0, 50.0), cmap="viridis", alpha=0.4)
-    assert (uenv._ul_window, uenv._ul_cmap, uenv._ul_alpha) == ((5.0, 50.0), "viridis", 0.4)
-    # with the underlay shown the base row edits the scan's overlay style and the base window
+
+    def style(row_id):
+        info = uenv.viewer_style_info(row_id)
+        return {key: info[key] for key in ("window", "cmap", "alpha", "interpolation")}
+
     base_id = uenv._layers.ids()[0]
-    uenv.on_viewer_style_change(base_id, cmap="inferno", window=(0.0, 200.0))
-    assert uenv._ul_cmap == "inferno" and uenv.state.viewer.style.window == (0.0, 200.0)
-    assert uenv.viewer_style_info(base_id)["cmap"] == "inferno"
+    before = style(base_id)
+    underlay = dict(window=(5.0, 50.0), cmap="viridis", alpha=0.4, interpolation="linear")
+    uenv.on_viewer_style_change(UNDERLAY_ROW_ID, **underlay)
+    assert style(UNDERLAY_ROW_ID) == underlay
+    assert style(base_id) == before
+
+    scan = dict(window=(0.0, 200.0), cmap="inferno", alpha=0.8, interpolation="nearest")
+    uenv.on_viewer_style_change(base_id, **scan)
+    assert style(base_id) == scan
+    assert style(UNDERLAY_ROW_ID) == underlay
 
 
 # ----- label layers follow their table; color table import -----

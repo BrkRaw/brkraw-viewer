@@ -232,7 +232,7 @@ def test_end_beside_start(gui):
 
     edit(controls.end_var, 3)
     assert [i for i, _t in view.shown] == [0, 1, 2, 3]
-    assert controls.settings()[2] == mo.defaults_for(4)[2]  # the default Columns follow the range
+    assert controls.settings() == (0, 1, 4)  # the other values stay
     edit(controls.start_var, 5)  # Start wins: End moves
     assert controls.settings()[0] == controls.end == 5
     edit(controls.end_var, 2)  # End wins: Start moves
@@ -245,13 +245,9 @@ def test_end_beside_start(gui):
         var.set(value)
         controls._edited()
 
-    controls.set_extent(100)
-    assert controls.end == 2  # a chosen End is kept
-    type_in(controls.end_var, 99)
-    controls.set_extent(40)
-    assert controls.end == 39  # left at the last slice: stays the last slice
     controls.set_extent(200)
-    assert controls.end == 199
+    assert (controls.settings()[0], controls.end) == mo.defaults_for(200)[:2]  # another slice count: its default
+    type_in(controls.start_var, 0)
     type_in(controls.step_var, 1)
     type_in(controls.end_var, 150)
     assert controls._cap_group.winfo_manager() == "pack" and len(controls.indices()) == mo.MAX_TILES
@@ -261,7 +257,7 @@ def test_end_beside_start(gui):
     controls.orientation_var.set("Coronal")
     controls._orientation_changed()
     gui.root.update()
-    assert controls.settings()[0] == 0 and controls.end == SHAPE[1] - 1
+    assert (controls.settings()[0], controls.end) == mo.defaults_for(SHAPE[1])[:2]
 
 
 def test_order_turns_the_tiles_round(gui, monkeypatch):

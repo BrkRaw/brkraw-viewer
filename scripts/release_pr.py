@@ -480,6 +480,7 @@ def main() -> int:
         PYPROJECT_PATH,
         REPO_ROOT / "src" / "accel" / "pyproject.toml",
         REPO_ROOT / "src" / "accel" / "Cargo.toml",
+        REPO_ROOT / "src" / "accel" / "src" / "lib.rs",
         REPO_ROOT / "src" / "brkraw_viewer" / "__init__.py",
         REPO_ROOT / "CITATION.cff",
         REPO_ROOT / "docs" / "index.md",

@@ -44,9 +44,15 @@ def _posed(scan, *, space, subject_type=None, subject_pose=None, flip_x=False, f
     return out
 
 
+def _get_affine(scan, reco_id=None, *, space, override_subject_type=None, override_subject_pose=None, **flips):
+    """``get_affine`` of a scan, of the same geometry as the resolver above."""
+    return _posed(scan, space=space, subject_type=override_subject_type, subject_pose=override_subject_pose, **flips)
+
+
 @pytest.fixture
 def build(make, monkeypatch):  # noqa: F811
     monkeypatch.setattr(convert_worker, "_resolve_affine_for_space", _posed)
+    monkeypatch.setattr(_StudyScan, "get_affine", _get_affine, raising=False)
     monkeypatch.setattr(brkapi.affine_resolver, "get_subject_type_and_position",
                         lambda _visu: ("Quadruped", "Head_Supine"))
 
@@ -210,12 +216,12 @@ def test_a_label_file_loaded_on_the_scan_grid_goes_with_the_image(build, tmp_pat
     _nifti(tmp_path / "labels.nii.gz", np.ones(grid.shape, np.int16), grid.affine)
     ids = {"loaded": ctrl.layers_api.load_overlay(tmp_path / "labels.nii.gz"),
            "placed": ctrl.add_nifti_label_layer(tmp_path / "labels.nii.gz")}  # the same file, as a NIfTI layer
-    places, facts, raw = _before(ctrl, ids)
+    places, _facts_before, raw = _before(ctrl, ids)
     _change(ctrl, kind)
     assert not np.allclose(ctrl._viewer_raw_affine, raw)
-    assert _place(ctrl, ids["loaded"]) == pytest.approx(places["loaded"])
-    placed = ctrl._layers.get(ids["placed"])
-    assert placed.affine == pytest.approx(facts["placed"][0]) and placed.transform is None
+    for name in ids:  # a NIfTI layer on the grid of the scan too (tests/test_file_layer_position.py)
+        assert _place(ctrl, ids[name]) == pytest.approx(places[name]), name
+        assert ctrl._layers.get(ids[name]).transform is None
 
 
 @pytest.mark.parametrize("kind", CHANGES)

@@ -58,6 +58,20 @@ def register(subparsers: argparse._SubParsersAction) -> None:  # type: ignore[na
 
 
 def _run_command(args: argparse.Namespace) -> int:
+    try:
+        return _run(args)
+    except registry_service.RegistryUnusable as exc:
+        print(f"Error: {exc}")
+        if exc.look.can_init:
+            target = f' -t "{args.target}"' if args.target else ""
+            print(f"To start a new, empty one there: brkraw viewer-registry init{target}")
+        return 2
+    except OSError as exc:  # such as a list that another viewer holds
+        print(f"Error: {exc}")
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
     command = args.command
     path = args.path
     output = _normalize_output_path(args.target)
@@ -65,9 +79,10 @@ def _run_command(args: argparse.Namespace) -> int:
     if command == "init":
         ensure_viewer_config()
         reg_path = registry_path(registry_file=output)
-        reg_path.parent.mkdir(parents=True, exist_ok=True)
-        if not reg_path.exists():
-            reg_path.write_text("", encoding="utf-8")
+        found = registry_service.look(reg_path)
+        if found.state == registry_service.NEW or found.can_init:  # asked for: also in place of one that is AWAY
+            registry_service.make_file(reg_path)
+        registry_service.usable(reg_path)
         print(f"Viewer registry initialized: {reg_path}")
         return 0
 
@@ -110,9 +125,11 @@ def _run_command(args: argparse.Namespace) -> int:
         return 0
 
     if command == "list":
-        rows = registry_service.registry_status(registry_file=output).get("entries", [])
-        width = config_core.output_width(root=None)
-        columns = [dict(col) for col in registry_columns()]
+        # all that the settings say, before the list: when they do not answer, that is the one line
+        reg_path, width, columns = registry_service.read_settings(lambda: (
+            registry_path(registry_file=output), config_core.output_width(root=None),
+            [dict(col) for col in registry_columns()]))
+        rows = registry_service.registry_status(registry_file=reg_path)["entries"]
         if not any(col.get("key") == "missing" for col in columns):
             columns.append({"key": "missing", "title": "Missing", "width": 80})
         visible = [col for col in columns if not col.get("hidden") and col.get("key") != "path"]

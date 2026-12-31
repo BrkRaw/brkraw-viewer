@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
 
 [project]
 name = "brkraw-viewer"
-version = "0.6.1rc2"
+version = "0.6.1rc3"
 description = "BrkRaw scan viewer plugin for brkraw CLI."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -13,8 +13,6 @@ dependencies = [
   "nibabel>=5.0",
   "pillow>=10.0",
   "ruamel.yaml>=0.17.0",
-  # The Rust 3D engine, exactly where publish.yml builds a wheel; elsewhere the viewer draws with numpy.
-  "brkraw-viewer-accel==0.6.1rc2; implementation_name == 'cpython' and python_version >= '3.10' and ((sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
 ]
 authors = [{name = "BrkRaw"}]
 license = {text = "MIT"}
@@ -25,9 +23,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-accel = [
-  "brkraw-viewer-accel==0.6.1rc2",
-]
+# Empty: the Rust 3D engine is inside the package since 0.6.1. Kept so that brkraw-viewer[accel] installs.
+accel = []
 docs = [
   "mkdocs-material>=9.5.0",
 ]
@@ -43,20 +40,31 @@ testpaths = ["tests"]
 addopts = "-q -m 'not realdata'"
 markers = ["realdata: needs the public PV5.1 dataset (BRKRAW_VIEWER_REALDATA) and a display; deselected by default, run with -m realdata"]
 
-[tool.setuptools]
-package-dir = {"" = "src"}
-
-[tool.setuptools.packages.find]
-where = ["src"]
-exclude = ["accel", "accel.*"]
-
-[tool.setuptools.package-data]
-brkraw_viewer = ["assets/*.png", "assets/*.ico", "snippets/**/*.yaml", "resources/*.json"]
-
 [project.entry-points."brkraw.cli"]
 viewer = "brkraw_viewer.cli_viewer:register"
 viewer-registry = "brkraw_viewer.cli_viewer_config:register"
 
-# src/accel is the separate brkraw-viewer-accel distribution (maturin); keep it out of this sdist.
-[tool.setuptools.exclude-package-data]
-"*" = ["*.rs", "Cargo.toml", "Cargo.lock"]
+[tool.hatch.build.targets.wheel]
+packages = ["src/brkraw_viewer"]
+# The version setuptools wrote until 0.6.1rc2; a newer hatchling writes one that upload tools may not know yet.
+core-metadata-version = "2.4"
+# The compiled engine that scripts/build_accel.py puts into a checkout never goes into this wheel or the
+# sdist; the platform wheels get theirs in .github/workflows/accel-wheels.yml.
+exclude = ["*.so", "*.pyd", "*.part", ".gitignore"]
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+# src/accel and scripts/build_accel.py: the source of the engine and the way to build it.
+# The leading "/" matters: "pyproject.toml" alone also takes every other file of that name.
+include = [
+  "/src/brkraw_viewer",
+  "/src/accel/Cargo.toml",
+  "/src/accel/Cargo.lock",
+  "/src/accel/pyproject.toml",
+  "/src/accel/src",
+  "/scripts/build_accel.py",
+  "/tests",
+  "/README.md",
+  "/pyproject.toml",
+]
+exclude = ["*.so", "*.pyd", "*.part"]

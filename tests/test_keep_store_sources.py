@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from brkraw_viewer.app.controller import keeping
+from brkraw_viewer.app.controller.underlay import UNDERLAY_ROW_ID
 from brkraw_viewer.app.services import work_store
 from brkraw_viewer.app.workers.protocol import LoadVolumeRequest
 from test_keep_store_rois import _document, _draw, _open, _poll, _work, make  # noqa: F401  (fixture)
@@ -367,11 +368,106 @@ def _requests(ctrl):
     return seen
 
 
+def _work_without_drawn_on(make, tmp_path):
+    ctrl = _open(make(), tmp_path)
+    ctrl.set_underlay(3, 1)  # scan 3 has a different grid
+    ctrl.on_viewer_paint_draw_on(UNDERLAY_ROW_ID)
+    lid = ctrl.on_viewer_paint_new_layer()
+    ctrl._layer_data[lid][1, 2, 1] = 1
+    ctrl._paint_refresh(lid)
+    ctrl.clear_underlay()
+    ctrl.action_close_dataset()
+    document = _document(tmp_path)
+    (entry,) = document["layers"]
+    assert entry.pop("drawn_on") == UNDERLAY_ROW_ID
+    (_work(tmp_path) / "work.json").write_text(json.dumps(document))
+    return lid
+
+
+def test_old_label_waits_for_the_first_image_of_its_grid(make, tmp_path):
+    lid = _work_without_drawn_on(make, tmp_path)
+    again = _again(make, tmp_path)
+    assert lid in again._label_image_unknown and lid not in again._label_images
+    again.set_underlay(2, 1)  # still on the grid of scan 1
+    assert lid in again._label_image_unknown
+    again.set_underlay(3, 1)
+    assert again._label_images[lid] == UNDERLAY_ROW_ID and lid not in again._label_image_unknown
+    again.clear_underlay()
+    again.on_viewer_layer_alpha(lid, 0.25)
+    again.action_close_dataset()
+    assert _entries(tmp_path)[0]["drawn_on"] == UNDERLAY_ROW_ID
+
+
+def test_parked_label_images_leave_with_the_study_even_when_ids_are_reused(make, tmp_path):
+    waiting = _work_without_drawn_on(make, tmp_path)
+    ctrl = _again(make, tmp_path)
+    ctrl.select_layer(None)
+    ctrl.on_viewer_paint_draw_on("base")
+    known = ctrl.on_viewer_paint_new_layer()
+    ctrl._layer_data[known][1, 2, 1] = 1
+    ctrl._paint_refresh(known)
+    assert ctrl._label_images[known] == "base" and waiting in ctrl._label_image_unknown
+    path = _file(tmp_path / "shown.nii.gz", ctrl)
+    ctrl.nifti_show(path)
+    assert known not in ctrl._label_images and waiting not in ctrl._label_image_unknown
+    parked = {e["id"]: e for e in ctrl._keep_collect(ctrl._keep)[0]["layers"]}
+    assert parked[known]["drawn_on"] == "base" and "drawn_on" not in parked[waiting]
+    ctrl.action_close_dataset()
+    assert ctrl._park is None
+    grid = ctrl._display_grid()
+    for lid in (known, waiting):
+        new = ctrl._add_array_layer(np.zeros(grid.shape, np.uint8), grid.affine, name="new",
+                                    kind="label", editable=True, layer_id=lid)
+        assert new == lid
+        assert lid not in ctrl._label_images and lid not in ctrl._label_image_unknown
+
+
+def test_restoring_work_and_removing_the_underlay_restores_the_scan_alpha(make, tmp_path):
+    ctrl = _open(make(), tmp_path)
+    _draw(ctrl)
+    ctrl.set_display_style("base", alpha=0.85)
+    ctrl.set_underlay(2, 1)
+    ctrl.set_display_style("base", alpha=0.25)
+    ctrl.set_display_style("underlay", alpha=0.45, cmap="viridis")
+    ctrl.action_close_dataset()
+
+    again = _again(make, tmp_path)
+    assert again.state.viewer.style.alpha == 0.25
+    assert (again._ul_alpha, again._ul_cmap) == (0.45, "viridis")
+    again.nifti_show(_file(tmp_path / "shown.nii.gz", again))
+    kept = again._keep_collect(again._keep)[0]["shown"]["underlay"]
+    assert (kept["scan_alpha_before"], kept["scan_alpha"]) == (0.85, 0.25)
+    again.on_nifti_back()
+    assert again.state.viewer.style.alpha == 0.25
+    again.clear_underlay()
+    assert again.state.viewer.style.alpha == 0.85
+
+
+def test_old_work_with_one_style_keeps_the_underlay_window(make, tmp_path):
+    ctrl = _open(make(), tmp_path)
+    _draw(ctrl)
+    ctrl.set_underlay(2, 1)
+    ctrl.action_close_dataset()
+    path = _work(tmp_path) / "work.json"
+    document = _document(tmp_path)
+    kept = document["shown"]["underlay"]
+    kept.pop("scan_alpha")
+    kept.pop("scan_alpha_before")
+    kept["style"] = {"alpha": 1.0, "cmap": "hot", "window": [1.0, 9.0], "interpolation": "linear"}
+    path.write_text(json.dumps(document))
+
+    again = _again(make, tmp_path)
+    assert (again._ul_cmap, again._ul_alpha, again._ul_window) == ("gray", 1.0, (1.0, 9.0))
+    assert again.state.viewer.style.alpha == 0.6
+    again.clear_underlay()
+    assert again.state.viewer.style.alpha == 1.0
+
+
 def test_the_underlay_of_a_scan(make, tmp_path):
     ctrl = _open(make(), tmp_path)
     _draw(ctrl)
     ctrl.set_underlay(2, 1)
-    ctrl.set_underlay_style(cmap="hot", alpha=0.3, smooth=True)
+    ctrl.set_display_style("underlay", cmap="hot", alpha=0.3, interpolation="linear")
     ctrl.set_underlay_window((1.0, 9.0))
     ctrl.on_viewer_layer_visible("__underlay__", False)
     ctrl.action_close_dataset()
@@ -525,7 +621,7 @@ def test_speed_of_collecting(make, tmp_path, monkeypatch):
 def test_a_change_of_the_underlay_marks_the_work(make, tmp_path):
     ctrl = _open(make(), tmp_path)
     ctrl.set_underlay(2, 1)
-    for change in (lambda: ctrl.set_underlay_style(alpha=0.2), lambda: ctrl.set_underlay_window((0.0, 5.0)),
+    for change in (lambda: ctrl.set_display_style("underlay", alpha=0.2), lambda: ctrl.set_underlay_window((0.0, 5.0)),
                    lambda: ctrl.on_viewer_layer_visible("__underlay__", False), ctrl.clear_underlay):
         ctrl._keep.changed = False
         change()

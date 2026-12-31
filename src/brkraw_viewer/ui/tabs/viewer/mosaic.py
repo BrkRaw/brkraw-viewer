@@ -3,9 +3,9 @@
 Pure helpers (no Tk): ``defaults_for`` / ``clamp_settings`` / ``tile_indices`` / ``grid_shape`` /
 ``order_choices`` / ``order_direction`` / ``order_reversed``.
 ``MosaicControls`` holds Orientation, Start, End, Step, Columns, Order for the slider row; ``MosaicView`` is the
-tile area. Tiles are ``ViewportCanvas`` widgets fed through the same ``set_view`` path as the slice
-views (layers, colormaps, opacity, crosshair); the tile planes come from the controller
-(``viewer_mosaic_tiles``), which runs the slice rendering once per tile slice.
+tile area. Tiles are ``TileCanvas`` widgets fed through the same ``set_view`` path as the slice
+views (layers, colormaps, opacity, crosshair). The controller gives a source per tile
+(``viewer_mosaic_sources``); a tile asks it for the image pixels it shows, and only when its picture changes.
 """
 
 from __future__ import annotations
@@ -16,9 +16,11 @@ from tkinter import ttk
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
 from PIL import Image
 
 from brkraw_viewer.core.background import WHITE_HEX
+from brkraw_viewer.core.composite import draw_borders, has_borders
 from brkraw_viewer.ui.assets import load_icon
 from brkraw_viewer.ui.components.icon_button import IconButton
 from brkraw_viewer.ui.components.refit import Refit
@@ -35,7 +37,8 @@ ORIENTATIONS: Dict[str, Tuple[str, str]] = {
     "Sagittal": ("x", "zy"),
 }
 DEFAULT_ORIENTATION = "Axial"
-TARGET_TILES = 20  # the default step keeps at most this many tiles
+TARGET_TILES = 16  # the default has at most this many tiles
+DEFAULT_COLUMNS = 4
 MAX_TILES = 64  # hard cap of drawn tiles (the Start value moves the window)
 MAX_COLUMNS = 12
 
@@ -44,12 +47,18 @@ def normalize_orientation(value) -> str:
     return value if value in ORIENTATIONS else DEFAULT_ORIENTATION
 
 
-def defaults_for(n: int) -> Tuple[int, int, int]:
-    """(start, step, columns) for a volume with ``n`` slices along the orientation's axis."""
+def defaults_for(n: int) -> Tuple[int, int, int, int]:
+    """(start, end, step, columns) of the default for ``n`` slices: at most ``TARGET_TILES`` tiles, evenly spaced, in
+    the middle of the volume; with more slices than tiles about 10 % stay free at each end."""
     n = max(int(n), 1)
-    step = max(1, math.ceil(n / TARGET_TILES))
-    count = len(range(0, n, step))
-    return 0, step, max(1, min(MAX_COLUMNS, math.ceil(math.sqrt(count))))
+    if n <= TARGET_TILES:
+        return 0, n - 1, 1, DEFAULT_COLUMNS
+    span = n - 2 * ((n + 9) // 10) - 1  # from the first to the last slice between the free ends
+    gaps = TARGET_TILES - 1
+    step = max(1, (2 * span + gaps) // (2 * gaps))  # span / gaps, rounded half up
+    count = min(TARGET_TILES, (span + step) // step + 1)
+    start = (n - 1 - (count - 1) * step) // 2
+    return start, start + (count - 1) * step, step, DEFAULT_COLUMNS
 
 
 def clamp_settings(n: int, start, step, columns) -> Tuple[int, int, int]:
@@ -133,7 +142,9 @@ class MosaicControls(ttk.Frame):
     """Orientation, Start, End, Step, Columns and Order for the slider row (shown in mosaic layout only).
 
     The tiles follow the applied values (``settings()`` and ``end``): a typed value applies on Return or
-    when the field loses the focus. The groups go to further lines when one line has no room (``arrange``).
+    when the field loses the focus. Values set by hand are kept per orientation, with the slice count they belong
+    to (``kept``); "Auto" brings the default back. The groups go to further lines when one line has no room
+    (``arrange``).
     """
 
     def __init__(self, parent: tk.Misc, *, on_change: Callable[[], None]) -> None:
@@ -141,16 +152,17 @@ class MosaicControls(ttk.Frame):
         self._on_change = on_change
         self._busy = False
         self._n = 1
-        self._custom = False  # the user changed Step or Columns: keep them
-        self._end_last = True  # End stands at the last slice: it stays there on another volume
-        self._applied = (0, 0, 1, 1)  # start, end, step, columns
+        # per orientation what the user set by hand: n (the slice count it belongs to), start, end, step, columns
+        # and by_hand (Step or Columns were set: the step does not grow with the range). None: the default
+        self.kept: Dict[str, Optional[dict]] = {name: None for name in ORIENTATIONS}
+        self._applied = (0, 0, 1, DEFAULT_COLUMNS)  # start, end, step, columns
         self._labels: Optional[Tuple[str, str]] = None  # (low, high) direction labels of the slice axis
         self.order: Dict[str, Optional[str]] = {name: None for name in ORIENTATIONS}  # "+", "-" or not chosen
         self.orientation_var = tk.StringVar(master=self, value=DEFAULT_ORIENTATION)
         self.start_var = tk.IntVar(master=self, value=0)
         self.end_var = tk.IntVar(master=self, value=0)
         self.step_var = tk.IntVar(master=self, value=1)
-        self.columns_var = tk.IntVar(master=self, value=1)
+        self.columns_var = tk.IntVar(master=self, value=DEFAULT_COLUMNS)
         self.order_var = tk.StringVar(master=self, value="")
         # the lines are made before the groups, so the groups lie above them
         self._lines = [ttk.Frame(self) for _ in range(8)]
@@ -189,6 +201,9 @@ class MosaicControls(ttk.Frame):
         self.cap_label = ttk.Label(self._cap_group, text=f"max {MAX_TILES} tiles")
         self.cap_label.pack(side=tk.LEFT, padx=(0, 8))
         Tooltip(self.cap_label, f"Only {MAX_TILES} tiles are drawn: raise Step or Start to reach End")
+        self.auto_button = ttk.Button(group(None), text="Auto", width=5, command=self._auto, state=tk.DISABLED)
+        self.auto_button.pack(side=tk.LEFT, padx=(0, 8))
+        Tooltip(self.auto_button, f"{TARGET_TILES} slices, evenly spaced")
         self._show_order()
         self.arrange()
 
@@ -226,10 +241,22 @@ class MosaicControls(ttk.Frame):
                 var.set(value)
         finally:
             self._busy = False
+        self.auto_button.configure(state=tk.DISABLED if self._kept_now() is None else tk.NORMAL)
         capped = len(_all_indices(self._n, start, step, end)) > MAX_TILES
         if capped != self._capped:
             self._capped = capped
             self.arrange()
+
+    def _kept_now(self) -> Optional[dict]:
+        """The values set by hand that are in effect: those of this orientation, on a scan with their slice count."""
+        kept = self.kept[self.orientation]
+        return kept if kept is not None and kept["n"] == self._n else None
+
+    def _show_values(self) -> None:
+        """Take the kept values where they fit, else the default."""
+        kept = self._kept_now()
+        self._apply_values(*(defaults_for(self._n) if kept is None else
+                             (kept["start"], kept["end"], kept["step"], kept["columns"])))
 
     def set_extent(self, n: int) -> None:
         """The slice count along the orientation's axis changed (new volume or orientation)."""
@@ -237,17 +264,35 @@ class MosaicControls(ttk.Frame):
         if n == self._n:
             return
         self._n = n
-        start, end, step, columns = self._applied
-        end = n - 1 if self._end_last else min(max(end, 0), n - 1)
-        start = min(max(start, 0), end)
-        if not self._custom:
-            _start, step, columns = defaults_for(end - start + 1)
-        _start, step, columns = clamp_settings(n, start, step, columns)
         for key in ("start", "end"):
             self.spins[key].configure(to=n - 1)
         self.spins["step"].configure(to=n)
         self.spins["columns"].configure(to=MAX_COLUMNS)
-        self._apply_values(start, end, step, columns)
+        self._show_values()
+
+    def range_look(self) -> dict:
+        """The last orientation and the values set by hand, for the saved look."""
+        return {"orientation": self.orientation,
+                "kept": {name: None if kept is None else dict(kept) for name, kept in self.kept.items()}}
+
+    def set_range_look(self, saved: dict) -> bool:
+        """Take over a saved ``range_look`` (checked by ``look_store``); what is absent is the default. False when it
+        is what the row has already."""
+        entries = saved.get("kept") or {}
+        kept = {name: entries.get(name) for name in ORIENTATIONS}
+        orientation = normalize_orientation(saved.get("orientation"))
+        if kept == self.kept and orientation == self.orientation:
+            return False
+        self.kept = {name: None if entry is None else dict(entry) for name, entry in kept.items()}
+        self.orientation_var.set(orientation)
+        self._new_axis()
+        return True
+
+    def _auto(self) -> None:
+        """The button: forget what was set by hand for this orientation."""
+        self.kept[self.orientation] = None
+        self._show_values()
+        self._on_change()
 
     def set_directions(self, labels: Optional[Sequence[str]]) -> None:
         """(low, high) direction labels of the slice axis (None without a usable affine): the Order texts."""
@@ -276,17 +321,18 @@ class MosaicControls(ttk.Frame):
         self.order[self.orientation] = "+" if self.order_var.get() == choices[0] else "-"
         self._on_change()
 
-    def _orientation_changed(self) -> None:
-        self._custom = False  # a new axis has its own extent: defaults again
-        self._end_last = True
-        self._applied = (0, 0, 1, 1)
-        self._n = 0  # force defaults in the next set_extent
+    def _new_axis(self) -> None:
+        self._applied = (0, 0, 1, DEFAULT_COLUMNS)
+        self._n = 0  # not known until the next set_extent, which shows the values of this orientation
         self._show_order()
+
+    def _orientation_changed(self) -> None:
+        self._new_axis()
         if not self._busy:
             self._on_change()
 
     def _edited(self) -> None:
-        if self._busy:
+        if self._busy or self._n < 1:
             return
         old = self._applied
         values = []
@@ -303,12 +349,16 @@ class MosaicControls(ttk.Frame):
                 start = end
             else:
                 end = start
-        if (step, columns) != old[2:]:
-            self._custom = True
-        elif (start, end) != old[:2] and not self._custom:
-            _start, step, columns = defaults_for(end - start + 1)
-        if end != old[1]:
-            self._end_last = end == self._n - 1
+        if (start, end, step, columns) != old:
+            kept = self._kept_now()
+            by_hand = (step, columns) != old[2:] or (kept is not None and kept["by_hand"])
+            if not by_hand:  # only Start or End were ever set: the step grows with the range
+                step = max(step, math.ceil((end - start + 1) / TARGET_TILES))
+            if by_hand or (start, end, step, columns) != defaults_for(self._n):
+                self.kept[self.orientation] = {"n": self._n, "start": start, "end": end, "step": step,
+                                               "columns": columns, "by_hand": by_hand}
+            else:
+                self.kept[self.orientation] = None  # back at the default
         self._apply_values(start, end, step, columns)
         if self._applied != old:
             self._on_change()
@@ -343,21 +393,89 @@ class MosaicControls(ttk.Frame):
                 frame.pack(in_=line, side=tk.LEFT)
 
 
+def nearest_pixels(source: int, target: int) -> np.ndarray:
+    """The source pixel that each of ``target`` pixels shows when Pillow resizes ``source`` pixels to nearest."""
+    ramp = Image.fromarray(np.arange(source, dtype=np.int32)[np.newaxis, :])
+    return np.asarray(ramp.resize((int(target), 1), getattr(Image, "Resampling", Image).NEAREST))[0]
+
+
+class TileCanvas(ViewportCanvas):
+    """A tile. With a ``source`` its picture is made from the pixels that reach the screen, and kept in
+    ``pictures`` (one per plane and slice, shared by the tiles) until the source's key or its size changes."""
+
+    source = None  # controller's TileSource; None: the arrays given to set_view
+    slot: Optional[Tuple[str, int]] = None
+    pictures: Optional[dict] = None
+
+    def _render_now(self) -> None:
+        if self.source is not None and not self.winfo_manager():  # a tile of the pool that is not shown
+            self._rendered_size = None  # its source is old: set_view draws it when it is shown again
+            return
+        super()._render_now()
+
+    def _screen_picture(self, tw: int, th: int, ox: int, oy: int) -> Image.Image:
+        source = self.source
+        if source is None:
+            return super()._screen_picture(tw, th, ox, oy)
+        whole = bool(source.whole or self._smooth)  # colors from the whole plane, then resized
+        cw, ch = self.get_canvas_size()
+        top, bottom = max(0, -oy), min(th, ch - oy)  # the part of the picture inside the canvas
+        left, right = max(0, -ox), min(tw, cw - ox)
+        if whole or bottom <= top or right <= left:
+            top, bottom, left, right = 0, th, 0, tw
+        key = (source.key(), (tw, th, top, bottom, left, right, bool(self._smooth)))
+        kept = self.pictures.get(self.slot) if self.pictures is not None else None
+        if kept is not None and kept[0] == key:
+            return kept[1]
+        if whole:
+            self._last_base, self._last_layers = source.planes(None)
+            try:
+                picture = super()._screen_picture(tw, th, ox, oy)
+            finally:  # the planes are not kept
+                self._last_base, self._last_layers = np.broadcast_to(np.uint8(0), source.shape), []
+        else:
+            picture = self._picked_picture(tw, th, (slice(top, bottom), slice(left, right)))
+        if self.pictures is not None:
+            self.pictures[self.slot] = (key, picture)
+        return picture
+
+    def _picked_picture(self, tw: int, th: int, part: Tuple[slice, slice]) -> Image.Image:
+        """The nearest resize of the tile with only the image pixels of ``part`` of the picture colored."""
+        height, width = self.source.shape
+        rows, down = np.unique(height - 1 - nearest_pixels(height, th)[part[0]], return_inverse=True)
+        cols, along = np.unique(nearest_pixels(width, tw)[part[1]], return_inverse=True)
+        base, layers = self.source.planes((rows, cols))
+        if np.iscomplexobj(base):
+            base = np.abs(base)
+        rgb = self._composite_layers(self._base_to_rgb(base, self._last_window), layers)
+        out = np.zeros((th, tw, 3), dtype=np.uint8)  # what lies outside the canvas is not seen
+        out[part] = rgb[down[:, np.newaxis], along[np.newaxis, :]]
+        if has_borders(layers):
+            out = draw_borders(out, layers, (height, width))
+        return Image.fromarray(out, mode="RGB")
+
+    def clear(self) -> None:
+        self.source = None
+        super().clear()
+
+
 class MosaicView(tk.Frame):
-    """Tile area: one ``ViewportCanvas`` per shown slice, abutting on the view background."""
+    """Tile area: one ``TileCanvas`` per shown slice, abutting on the view background."""
 
     def __init__(self, parent: tk.Misc, *, on_click: Callable[[str, int, int, int], None],
                  on_capture: Optional[Callable[[], None]] = None) -> None:
         super().__init__(parent, background=MOSAIC_BACKGROUND, borderwidth=0, highlightthickness=0, padx=0, pady=0)
         self._on_click = on_click
         self._on_capture = on_capture
-        self.tiles: List[ViewportCanvas] = []
+        self.tiles: List[TileCanvas] = []
+        self._pictures: dict = {}  # (plane, slice) -> (key, picture) of the tiles drawn last
         self.shown: List[Tuple[int, ViewportCanvas]] = []  # (slice index, tile) now drawn
         self._plane = "xy"
         self._grid = (1, 1)
         self._tile_binder: Optional[Callable[[ViewportCanvas], None]] = None
         self.tile_tips: List[Tooltip] = []
         self._white = False
+        self._smooth = False
         self._crosshair_style: Optional[dict] = None
         self.refit = Refit(self, self._refit)  # the panel puts its own here
         self.bind("<Configure>", lambda _e: self.refit.mark(), add="+")
@@ -384,9 +502,11 @@ class MosaicView(tk.Frame):
 
     def _tile(self, i: int) -> ViewportCanvas:
         while len(self.tiles) <= i:
-            tile = ViewportCanvas(self, background=MOSAIC_BACKGROUND)
+            tile = TileCanvas(self, background=MOSAIC_BACKGROUND)
+            tile.pictures = self._pictures
             tile.set_capture_button_visible(False)
             tile.set_white_background(self._white)
+            tile.set_smooth(self._smooth)
             if self._crosshair_style is not None:
                 tile.set_crosshair_style(self._crosshair_style)
             tile.set_fit_size_provider(self._common_fit_size)
@@ -442,7 +562,8 @@ class MosaicView(tk.Frame):
 
     def show_tiles(self, plane: str, tiles: Sequence[dict], columns: int, *, show_crosshair: bool,
                    zoom_scale: Optional[float] = None, selected_index=_ALL) -> None:
-        """Draw ``tiles`` (dicts: index, base, res, crosshair, window, layers) in a grid of ``columns``.
+        """Draw ``tiles`` (dicts: index, base, res, crosshair, window, layers) in a grid of ``columns``; with a
+        ``source`` in place of ``layers`` the pixels are asked for when the tile is drawn.
 
         A tile is titled with its ``label`` (else its slice number); ``note`` is its tooltip.
 
@@ -460,8 +581,12 @@ class MosaicView(tk.Frame):
             self.columnconfigure(j, weight=1 if j < cols else 0, uniform="mcol" if j < cols else "")
         # all tiles are known before the first is drawn: they share one fit size
         self.shown = [(int(info["index"]), self._tile(i)) for i, info in enumerate(tiles)]
+        slots = {(plane, index) for index, _tile in self.shown}
+        for slot in [s for s in self._pictures if s not in slots]:
+            del self._pictures[slot]
         for i, info in enumerate(tiles):
             index, tile = self.shown[i]
+            tile.source, tile.slot = info.get("source"), (plane, index)
             tile.grid(row=i // cols, column=i % cols, sticky="nsew", padx=0, pady=0)
             draws = bool(show_crosshair) and (selected_index is _ALL or (selected_index is not None
                                                                          and index == int(selected_index)))
@@ -483,16 +608,18 @@ class MosaicView(tk.Frame):
         self.capture_button.lift()
 
     def clear(self) -> None:
+        self._pictures.clear()
         self.shown = []
         for tile in self.tiles:
             tile.grid_remove()
             tile.clear()
 
     def set_white_background(self, white: bool) -> None:
+        """Set by the controller just before it draws the views, as ``set_smooth``."""
         self._white = bool(white)
         self.configure(background=WHITE_HEX if self._white else MOSAIC_BACKGROUND)
         for tile in self.tiles:
-            tile.set_white_background(self._white)
+            tile.set_white_background(self._white, draw=tile.source is None)
 
     def set_crosshair_style(self, style: Optional[dict]) -> None:
         self._crosshair_style = style
@@ -500,8 +627,14 @@ class MosaicView(tk.Frame):
             tile.set_crosshair_style(style)
 
     def set_smooth(self, smooth: bool) -> None:
+        """Set by the controller just before it draws the views: a tile with a source is drawn then, once (the
+        source it has now may be of an underlay that is gone). Tiles made later take the setting over."""
+        self._smooth = bool(smooth)
         for tile in self.tiles:
-            tile.set_smooth(smooth)
+            if tile.source is None:
+                tile.set_smooth(smooth)
+            else:
+                tile._smooth = bool(smooth)
 
     def snapshot_image(self) -> Optional[Image.Image]:
         """The whole mosaic as one picture: tiles in their grid at their shown size, no gaps."""

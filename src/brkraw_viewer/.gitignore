@@ -1,0 +1,3 @@
+# The compiled 3D engine, built into the package from src/accel.
+_accel.abi3.so
+_accel.pyd

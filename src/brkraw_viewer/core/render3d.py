@@ -20,9 +20,10 @@ the +axis 2 side), whose image is the 2D X-Y view with the same up direction and
 ``(right, down, depth)``.
 
 The engine sits behind :class:`Renderer`; :func:`set_renderer` replaces the engine behind the same
-:func:`render` call. The Rust engine (``brkraw_viewer_accel``) comes with the viewer wherever a wheel of it is
-published and is used when it imports (``BRKRAW_VIEWER_3D=numpy`` forces numpy); numpy is the fallback,
-also on any error.
+:func:`render` call. The Rust engine is one compiled file inside this package (``brkraw_viewer._accel``);
+the general wheel and a plain install from source do not have it. It is used when it imports
+(``BRKRAW_VIEWER_3D=numpy`` forces numpy); numpy is the fallback, also on any error. The separate package
+``brkraw-viewer-accel`` of viewer 0.6.0 is never used, also when it is still installed.
 """
 import logging
 import os
@@ -531,7 +532,7 @@ def _warn_once(message: str) -> None:
 
 
 class AccelRenderer(NumpyRenderer):
-    """The Rust ray caster (``brkraw_viewer_accel``): same geometry, sampling and compositing as
+    """The Rust ray caster (``brkraw_viewer._accel``): same geometry, sampling and compositing as
     :class:`NumpyRenderer`, rays in parallel; any runtime error logs once and falls back to numpy."""
 
     name = "accel"
@@ -595,16 +596,16 @@ class AccelRenderer(NumpyRenderer):
 
 
 def default_renderer() -> Renderer:
-    """The engine the viewer starts with: the Rust accelerator when ``brkraw_viewer_accel`` imports and
+    """The engine the viewer starts with: the Rust accelerator when ``brkraw_viewer._accel`` imports and
     ``BRKRAW_VIEWER_3D`` is not ``numpy``, else numpy (an unusable binary is logged once)."""
     if os.environ.get(ENV_ENGINE, "").strip().lower() == "numpy":
         return NumpyRenderer()
     try:
-        import brkraw_viewer_accel  # type: ignore[import-not-found]
+        from .. import _accel  # type: ignore[attr-defined]
 
-        if not hasattr(brkraw_viewer_accel, "march"):
-            raise ImportError("brkraw_viewer_accel has no 'march'")
-        return AccelRenderer(brkraw_viewer_accel)
+        if not hasattr(_accel, "march"):
+            raise ImportError("brkraw_viewer._accel has no 'march'")
+        return AccelRenderer(_accel)
     except ImportError:
         return NumpyRenderer()
     except Exception as exc:  # a broken binary must not break the viewer

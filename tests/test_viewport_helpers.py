@@ -60,6 +60,22 @@ def test_canvas_to_image_maps_pixels_with_the_row_axis_flipped():
     assert vp.canvas_to_image(25, 35) == (2, 1)
 
 
+@pytest.mark.parametrize("tw, th", [(4, 3), (9, 7), (14, 11)])
+def test_canvas_to_image_matches_every_pixel_of_the_nearest_resize(tw, th):
+    # Encode the source row and column in the first two color channels.
+    h, w, ox, oy = 7, 9, 10, 20
+    rgb = np.zeros((h, w, 3), dtype=np.uint8)
+    rgb[..., 0], rgb[..., 1] = np.indices((h, w))
+    vp = _canvas((h, w, ox, oy, tw, th), rgb)
+    vp._last_window = vp._last_overlay = None
+    vp._last_layers = []
+    vp._smooth = False
+    picture = vp._screen_picture(tw, th, ox, oy)
+    for y in range(th):
+        for x in range(tw):
+            assert vp.canvas_to_image(ox + x, oy + y) == picture.getpixel((x, y))[:2]
+
+
 @pytest.mark.parametrize("x, y", [(9, 30), (10, 19), (90, 30), (30, 60)])
 def test_canvas_to_image_outside_the_drawn_image_is_none(x, y):
     assert _canvas((4, 8, 10, 20, 80, 40)).canvas_to_image(x, y) is None

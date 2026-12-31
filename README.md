@@ -102,26 +102,26 @@ Plugins can also be installed from the viewer; see [Plugin manager](docs/user/pl
 
 ## Installation
 
-The Rust engine of the 3D view comes with `pip install brkraw-viewer` on CPython 3.10 or newer on Windows
-(64-bit Intel/AMD), macOS and Linux (x86_64, aarch64); no extra option is needed (`[accel]` is still accepted).
-Elsewhere, and with `BRKRAW_VIEWER_3D=numpy`, the 3D view is drawn with numpy: the same picture, but slower.
-The Windows and macOS installers include the engine.
+- **From the index**: `pip install brkraw-viewer`, nothing else to do. On Windows (64-bit Intel/AMD), macOS and
+  Linux (x86_64, aarch64) with CPython 3.10 or newer the Rust engine of the 3D view is inside; anywhere else the
+  numpy version runs, with the same results.
+- **From the source, without Rust**: `pip install .` in a checkout, or pip with a git URL. It runs with numpy.
+- **From the source, with Rust**: `python scripts/build_accel.py` in the checkout, then `pip install -e .`. The
+  script needs Rust, maturin and Python 3.10 or newer, and says what is missing.
+- **Which one runs**: `python -c "from brkraw_viewer.core import render3d; print(render3d.engine())"`
+  prints `accel` (Rust) or `numpy`.
+
+Details: [Rust engine and numpy](docs/user/viewer.md#rust-engine-and-numpy).
 
 On Windows, use the installer wizard; see [Install on Windows](docs/install-windows.md).
 On macOS, use the `.dmg` installer (Apple silicon and Intel; the app is not
 notarized, so macOS asks you to confirm the first open); see
 [Install on macOS](docs/install-macos.md).
+On [Linux (x86_64)](docs/install-linux.md), use `.run` without administrator rights or install `.deb` or `.rpm` as an administrator.
+The installers for all three platforms include the Rust engine.
 
 The viewer needs Python 3.9 or newer and `brkraw` 0.6.2 or newer, below 0.7 (the
 `brkraw` 0.6 API; older `brkraw` releases are not supported by this version).
-
-To install the final release from PyPI with pip:
-
-    pip install brkraw-viewer
-
-For development and testing, install in editable mode:
-
-    pip install -e .
 
 The repository includes a `uv.lock`; `uv sync --locked --extra dev` creates a
 development environment and `uv run --locked --extra dev pytest` runs the tests.
@@ -129,6 +129,10 @@ development environment and `uv run --locked --extra dev pytest` runs the tests.
 ---
 
 ## Usage
+
+The [Linux launcher](docs/install-linux.md#start) opens a study with `brkraw-viewer /path/to/study`.
+For a `.run` installation, add the `bin` directory in your BrkRaw folder (by default `~/.local/share/BrkRaw/bin`)
+to your `PATH` to use this short command.
 
 Launch the viewer via the BrkRaw CLI:
 

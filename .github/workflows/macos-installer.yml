@@ -8,8 +8,10 @@ on:
       - "import/**"
     paths:
       - "tools/macos-installer/**"
+      - "tools/installer-tests/**"
       - ".github/workflows/macos-installer.yml"
       - "src/**"
+      - "scripts/build_accel.py"
       - "pyproject.toml"
   workflow_dispatch:
     inputs:
@@ -108,18 +110,27 @@ jobs:
               exe = next(ex.rglob("uv"))
               shutil.copy(exe, Path("tools/macos-installer") / dest)
               print("ok", target, got)
-      - name: Build viewer wheel from source (push)
+      # A push builds the platform wheel of the viewer from the branch; a run by hand takes the published one.
+      - name: Build the engine from source (push)
+        if: ${{ github.event_name == 'push' }}
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: src/accel
+          target: ${{ matrix.target }}
+          args: --release --out module
+      - name: Build the viewer wheel with the engine from source (push)
         if: ${{ github.event_name == 'push' }}
         run: |
-          mkdir -p tools/macos-installer/wheels
-          python -m pip wheel . --no-deps -w tools/macos-installer/wheels
-          test "$(ls tools/macos-installer/wheels/brkraw_viewer-*-py3-none-any.whl | wc -l)" -eq 1
+          python -m pip wheel . --no-deps -w general
+          python scripts/build_accel.py --into general/brkraw_viewer-*-py3-none-any.whl \
+            --from src/accel/module/*.whl --out tools/macos-installer/wheels
       - name: Download and verify our wheels
         shell: python
         env:
           EVENT: ${{ github.event_name }}
           VIEWER: ${{ steps.ver.outputs.viewer }}
           BRKRAW: ${{ steps.ver.outputs.brkraw }}
+          ARCH: ${{ matrix.arch }}
         run: |
           import hashlib, json, os, re, urllib.error, urllib.request
           from pathlib import Path
@@ -141,22 +152,25 @@ jobs:
                       raise SystemExit("gave up after 20 minutes waiting for %s (%s)" % (url, last))
                   print("attempt: %s not available yet (%s), retry in 30 s" % (url, last))
                   time.sleep(30)
-          def fetch(name, version):
+          def fetch(name, version, tag):
+              # tag: regular expression of the wheel's python-abi-platform tag
               pre = bool(re.search(r"(a|b|rc|dev)\d*$", version))
               host = "https://test.pypi.org" if pre else "https://pypi.org"
               url = "%s/pypi/%s/%s/json" % (host, name, version)
-              fname = "%s-%s-py3-none-any.whl" % (name.replace("-", "_"), version)
+              wanted = r"%s-%s-%s\.whl" % (name, re.escape(version), tag)
               deadline = time.time() + 20 * 60
               while True:
                   meta = get_json(url, deadline)
-                  hits = [f for f in meta["urls"] if f["filename"] == fname]
+                  hits = [f for f in meta["urls"] if re.fullmatch(wanted, f["filename"])]
                   if hits:
                       break
                   if time.time() > deadline:
-                      raise SystemExit("gave up after 20 minutes: wheel %s not found at %s" % (fname, url))
-                  print("attempt: wheel %s not listed at %s yet, retry in 30 s" % (fname, url))
+                      raise SystemExit("gave up after 20 minutes: wheel %s not found at %s" % (wanted, url))
+                  print("attempt: wheel %s not listed at %s yet, retry in 30 s" % (wanted, url))
                   time.sleep(30)
+              assert len(hits) == 1, "expected one wheel %s, found %s" % (wanted, [f["filename"] for f in hits])
               f = hits[0]
+              fname = f["filename"]
               while True:
                   try:
                       data = urllib.request.urlopen(f["url"]).read()
@@ -171,29 +185,23 @@ jobs:
               assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
               (out / fname).write_bytes(data)
               print("ok", fname, got)
-          fetch("brkraw", os.environ["BRKRAW"])
+          fetch("brkraw", os.environ["BRKRAW"], "py3-none-any")
           if os.environ["EVENT"] != "push":
-              fetch("brkraw_viewer", os.environ["VIEWER"])
-      - name: Build accelerator wheel from source
-        uses: PyO3/maturin-action@v1
-        with:
-          working-directory: src/accel
-          target: ${{ matrix.target }}
-          args: --release --out ../../tools/macos-installer/wheels
-      - name: Check accelerator wheel
+              fetch("brkraw_viewer", os.environ["VIEWER"], r"cp310-abi3-macosx_[0-9]+_[0-9]+_" + os.environ["ARCH"])
+      - name: Check the two wheels
         shell: python
         env:
-          EVENT: ${{ github.event_name }}
           VIEWER: ${{ steps.ver.outputs.viewer }}
+          BRKRAW: ${{ steps.ver.outputs.brkraw }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          import os
+          import os, re
           from pathlib import Path
-          wheels = sorted(p.name for p in Path("tools/macos-installer/wheels").glob("brkraw_viewer_accel-*.whl"))
-          assert len(wheels) == 1, "expected one accelerator wheel, found %s" % wheels
-          # The engine and the viewer of a branch carry one version; a push builds both from the branch.
-          if os.environ["EVENT"] != "push":
-              want = "brkraw_viewer_accel-%s-" % os.environ["VIEWER"]
-              assert wheels[0].startswith(want), "%s does not match viewer %s" % (wheels[0], os.environ["VIEWER"])
+          wheels = sorted(p.name for p in Path("tools/macos-installer/wheels").iterdir())
+          viewer = r"brkraw_viewer-%s-cp310-abi3-macosx_[0-9]+_[0-9]+_%s\.whl" % (
+              re.escape(os.environ["VIEWER"]), os.environ["ARCH"])
+          assert len(wheels) == 2 and wheels[0] == "brkraw-%s-py3-none-any.whl" % os.environ["BRKRAW"], wheels
+          assert re.fullmatch(viewer, wheels[1]), wheels
       - name: Build app and dmg
         working-directory: tools/macos-installer
         run: |
@@ -221,14 +229,16 @@ jobs:
           codesign --verify --deep --strict "$app" || fail "codesign --verify failed"
           id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
           [ "$id" = "org.brkraw.viewer" ] || fail "unexpected CFBundleIdentifier: $id"
-          for name in brkraw brkraw_viewer brkraw_viewer_accel; do
+          for name in brkraw brkraw_viewer; do
             n="$(find "$res/wheels" -name "$name-*.whl" | wc -l | tr -d ' ')"
             [ "$n" = 1 ] || fail "expected one $name wheel, found $n"
           done
+          n="$(find "$res/wheels" -type f | wc -l | tr -d ' ')"
+          [ "$n" = 2 ] || fail "expected two wheels, found $n files"
           dir="$(mktemp -d)"
-          unzip -q "$res"/wheels/brkraw_viewer_accel-*.whl -d "$dir"
-          lib="$(find "$dir" -name '*.so')"
-          [ -n "$lib" ] || fail "no compiled library in the accelerator wheel"
+          unzip -q "$res"/wheels/brkraw_viewer-*.whl -d "$dir"
+          lib="$dir/brkraw_viewer/_accel.abi3.so"
+          [ -f "$lib" ] || fail "no 3D engine in the brkraw_viewer wheel"
           for f in "$res/uv" "$lib"; do
             got="$(lipo -archs "$f")"
             echo "$f: $got"
@@ -292,6 +302,52 @@ jobs:
           codesign --verify --deep --strict "$APP" || fail "codesign --verify failed"
           id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
           [ "$id" = "org.brkraw.viewer" ] || fail "unexpected CFBundleIdentifier: $id"
+      - name: Update from inside the viewer
+        timeout-minutes: 30
+        run: |
+          python3 tools/installer-tests/update_from_inside.py update \
+            --app "$HOME/Library/Application Support/BrkRaw" \
+            --resources "$HOME/Applications/BrkRaw.app/Contents/Resources"
+      - name: The same installer again over the updated installation
+        timeout-minutes: 30
+        run: |
+          fail() {
+            echo "::error::$1"
+            for n in install.log viewer.log; do
+              f="$HOME/Library/Logs/BrkRaw/$n"
+              if [ -f "$f" ]; then tail -n 30 "$f" | while IFS= read -r l; do echo "::error::$n: $l"; done
+              else echo "::error::$n: (not found)"; fi
+            done
+            for f in "$HOME/Library/Application Support/BrkRaw"/update/*.log; do
+              if [ -f "$f" ]; then tail -n 30 "$f" | while IFS= read -r l; do echo "::error::${f##*/}: $l"; done; fi
+            done
+            exit 1
+          }
+          SUPPORT="$HOME/Library/Application Support/BrkRaw"
+          APP="$HOME/Applications/BrkRaw.app"
+          dmg="$(ls dist/BrkRaw-*-macos-${{ matrix.arch }}.dmg | head -n 1)"
+          mp="$RUNNER_TEMP/brkraw-dmg"
+          hdiutil attach "$dmg" -mountpoint "$mp" -nobrowse -quiet || fail "hdiutil attach failed"
+          rm -rf "$APP"
+          cp -R "$mp/BrkRaw.app" "$HOME/Applications/" || fail "copy of BrkRaw.app failed"
+          hdiutil detach "$mp" -quiet || true
+          BRKRAW_NONINTERACTIVE=1 "$APP/Contents/MacOS/BrkRaw" --install-only || fail "--install-only over the update failed"
+          [ ! -e "$SUPPORT/install.failed" ] || fail "install.failed marker present"
+          python3 tools/installer-tests/update_from_inside.py again --app "$SUPPORT" \
+            --resources "$APP/Contents/Resources" || fail "the installation over the update is not right"
+      - name: Uninstall and check removal
+        run: |
+          fail() {
+            echo "::error::$1"
+            for n in install.log viewer.log; do
+              f="$HOME/Library/Logs/BrkRaw/$n"
+              if [ -f "$f" ]; then tail -n 30 "$f" | while IFS= read -r l; do echo "::error::$n: $l"; done
+              else echo "::error::$n: (not found)"; fi
+            done
+            exit 1
+          }
+          SUPPORT="$HOME/Library/Application Support/BrkRaw"
+          APP="$HOME/Applications/BrkRaw.app"
           bash "$APP/Contents/Resources/uninstall.sh"
           [ ! -e "$SUPPORT" ] || fail "$SUPPORT still exists after uninstall.sh"
       # Marks a dmg that passed the checks above.

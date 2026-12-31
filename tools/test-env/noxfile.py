@@ -12,9 +12,14 @@ more than the CI jobs of the same name. README.md says how to run one stage by h
 Run with ``nox -f tools/test-env/noxfile.py -s unit-3.11-pytest8``;
 run_suite.sh does that inside the image. brkraw is installed editable from ``$GILJOBY_SITE/modules/brkraw``
 when GILJOBY_SITE is set, else from PyPI as pyproject.toml requires it.
-VIEWER_TEST_WHEELS, when set, is a folder with a wheel of the engine (brkraw-viewer-accel).
+The sessions on Python 3.10 and newer run with the Rust 3D engine: the one compiled file of the wheel in the
+folder VIEWER_TEST_WHEELS, or, when that is not set, one built from src/accel here (needs Rust). It is put
+into the wheel of this checkout, so the Python code under test is always that of the checkout.
 """
 import os
+import platform
+import re
+import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +36,35 @@ GROUP_SIZE = 10  # test files per GUI group
 nox.options.error_on_missing_interpreters = True
 
 
-def _install(session, pytest):
+def _engine_wheel(session, work):
+    """The wheel whose compiled file is the engine: the one given, or one built from src/accel."""
+    given = os.environ.get("VIEWER_TEST_WHEELS")
+    if not given:
+        if not shutil.which("cargo"):
+            session.error("no 3D engine: set VIEWER_TEST_WHEELS (README.md) or install Rust")
+        session.run("uv", "build", "--wheel", "--python", "python", "--out-dir", str(work / "module"),
+                    str(ROOT / "src" / "accel"), external=True)
+        return next((work / "module").glob("*.whl"))
+    version = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
+    found = [path for name in ("brkraw_viewer", "brkraw_viewer_accel") for path in
+             Path(given).glob("%s-%s-cp3*-abi3-*linux*_%s.whl" % (name, version, platform.machine()))]
+    if len(found) != 1:
+        session.error("%s has %d wheels with the engine of brkraw-viewer %s, expected one" % (given, len(found), version))
+    return found[0].resolve()
+
+
+def _wheel_with_engine(session):
+    """The platform wheel of this checkout, made as a release makes it."""
+    work = Path(session.create_tmp()).resolve() / "engine"
+    shutil.rmtree(str(work), ignore_errors=True)
+    session.run("uv", "build", "--wheel", "--out-dir", str(work / "general"), str(ROOT), external=True)
+    general = next((work / "general").glob("*.whl"))
+    session.run("python", "scripts/build_accel.py", "--into", str(general),
+                "--from", str(_engine_wheel(session, work)), "--out", str(work / "platform"))
+    return next((work / "platform").glob("*.whl"))
+
+
+def _install(session, pytest, engine=True):
     # reinstall: never take a cached build of the viewer
     args = ["--refresh-package", "brkraw", "--reinstall-package", "brkraw-viewer"]
     site = os.environ.get("GILJOBY_SITE")
@@ -40,12 +73,10 @@ def _install(session, pytest):
         if not core.is_dir():
             session.error("GILJOBY_SITE is set but %s is missing" % core)
         args += ["-e", str(core)]
-    wheels = os.environ.get("VIEWER_TEST_WHEELS")
-    if wheels:
-        # refresh: a rebuilt wheel keeps its file name
-        args += ["--find-links", os.path.abspath(wheels), "--refresh-package", "brkraw-viewer-accel"]
     session.chdir(str(ROOT))
-    session.install(*args, str(ROOT), pytest)
+    session.install(*args, str(_wheel_with_engine(session)) if engine else str(ROOT), pytest)
+    if engine:  # no test may skip because the engine is absent
+        session.run("python", "-I", "tools/check_accel_engine.py")
 
 
 def _pytest(session):
@@ -58,7 +89,7 @@ def _unit_session(version, major, pytest):
 
     @nox.session(name=name, python="/usr/bin/python" + version, venv_backend="uv")
     def unit(session):
-        _install(session, "pytest==" + pytest)
+        _install(session, "pytest==" + pytest, engine=version != "3.9")  # abi3-py310: 3.9 draws with numpy
         session.run("env", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "BRKRAW_VIEWER_SMOKE",
                     "timeout", UNIT_TIMEOUT, *_pytest(session), external=True)
 

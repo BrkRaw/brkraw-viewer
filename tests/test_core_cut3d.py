@@ -69,12 +69,11 @@ def test_accelerator_path_receives_the_cut_arrays(mode):
 
 
 @pytest.mark.parametrize("mode", ["mip", "composite", "surface"])
-def test_accelerator_image_matches_numpy_with_a_cut(mode):
-    mod = pytest.importorskip("brkraw_viewer_accel")
+def test_accelerator_image_matches_numpy_with_a_cut(mode, rust):
     scene = _scene(mode, clip=((0.25, 0.75), (0.0, 1.0), (0.0, 0.6)))
     camera = r3.Camera().rotated("y", 30.0).rotated("x", -20.0)
     ref = r3.NumpyRenderer().render(scene, camera, SIZE, "full")
-    got = r3.AccelRenderer(mod).render(scene, camera, SIZE, "full")
+    got = r3.AccelRenderer(rust).render(scene, camera, SIZE, "full")
     assert np.abs(got.astype(np.int16) - ref.astype(np.int16)).max() <= 1
 
 

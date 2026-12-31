@@ -2,9 +2,7 @@
 
 ``StylePanelMixin`` is a base of ``ViewerController``. A row of the Layers list (the base scan, the
 underlay row, an image or label layer) is addressed by its row id; every change goes through
-``set_display_style`` (the one style path). With an underlay shown, the shown scan is drawn over it with the
-underlay style (cmap, opacity, sampling), so the base row's cmap/alpha/interpolation edit that style and its
-window stays the base window; the underlay row edits the same style and the underlay's own window.
+``set_display_style``. The scan and underlay rows always edit their own styles.
 """
 from __future__ import annotations
 
@@ -55,25 +53,18 @@ class StylePanelMixin:
     def _style_state(self, row_id: str) -> dict:
         """Style fields, the 3D data the range refers to, and the window in use for a row."""
         target = self._style_target(row_id)
-        ul_on = self._underlay_usable()
         if target == "underlay":
             ul = self._underlay
-            vol3 = np.asarray(ul["data"])
-            used = self._ul_window or ul["window"]
-            return {"target": target, "kind": "image", "cmap": self._ul_cmap, "alpha": float(self._ul_alpha),
-                    "interpolation": self._ul_style.interpolation, "window": self._ul_window,
-                    "used": tuple(used) if used is not None else None, "data": vol3,
-                    **self._signed_fields(None)}
+            st = self._ul_style
+            return {"target": target, "kind": "image", "cmap": st.cmap, "alpha": float(st.alpha),
+                    "interpolation": st.interpolation, "window": st.window, "used": st.window or ul["window"],
+                    "data": np.asarray(ul["data"]), **self._signed_fields(st)}
         if target == "base":
             st = self.state.viewer.style
-            if ul_on:
-                cmap, alpha, interp = self._ul_cmap, float(self._ul_alpha), self._ul_style.interpolation
-            else:
-                cmap, alpha, interp = st.cmap, float(st.alpha), st.interpolation
             base = self._layers.base
-            return {"target": target, "kind": base.kind if base is not None else "image", "cmap": cmap,
-                    "alpha": alpha, "interpolation": interp, "window": st.window, "used": self._window_used,
-                    "data": self._window_frame, **self._signed_fields(self._ul_style if ul_on else st)}
+            return {"target": target, "kind": base.kind if base is not None else "image", "cmap": st.cmap,
+                    "alpha": float(st.alpha), "interpolation": st.interpolation, "window": st.window,
+                    "used": self._window_used, "data": self._window_frame, **self._signed_fields(st)}
         layer = self._layers.get(row_id)
         data = self._layer_data.get(row_id)
         vol3 = None
@@ -91,7 +82,6 @@ class StylePanelMixin:
 
     @staticmethod
     def _signed_fields(style: Any) -> dict:
-        style = style if style is not None else DisplayStyle()
         return {"negative": style.negative, "neg_cmap": style.neg_cmap, "neg_window": style.neg_window}
 
     def viewer_style_info(self, row_id: str) -> dict:
@@ -104,7 +94,7 @@ class StylePanelMixin:
                 span = data_range(vol3)
             except Exception:
                 span = None
-        if s["target"] == "base" and self._window_span is not None and not self._underlay_usable():
+        if s["target"] == "base" and self._window_span is not None:
             span = tuple(self._window_span)
         used = s["used"]
         scope, available, note, computing = "volume", False, "", False
@@ -170,7 +160,10 @@ class StylePanelMixin:
         names = colormaps.all_names()
         if not colormaps.label_map_names():
             return names
-        data = self._layer_data.get(row_id) if s["target"] not in ("base", "underlay") else self._viewer_volume
+        if s["target"] == "underlay":
+            data = s["data"]
+        else:
+            data = self._viewer_volume if s["target"] == "base" else self._layer_data.get(row_id)
         if data is None or self._label_values(row_id, data)[0]:
             return names
         return tuple(n for n in names if n == s["cmap"] or not colormaps.is_labels(n))
@@ -340,13 +333,6 @@ class StylePanelMixin:
         layer_only = () if target in ("base", "underlay") else THRESHOLD_FIELDS + ("border_color",)
         # all-or-nothing: a bad field changes nothing (the layer stack checks the image layer's own fields)
         DisplayStyle().update(**{k: v for k, v in fields.items() if k not in layer_only})
-        if target == "base" and self._underlay_usable():
-            rest = {k: v for k, v in fields.items() if k != "window"}
-            if "window" in fields:
-                self.set_display_style("base", window=fields["window"])
-            if rest:
-                self.set_display_style("underlay", **rest)
-            return
         self.set_display_style(target, **fields)
 
     def on_viewer_style_preset(self, row_id: str, name: str) -> None:
@@ -368,9 +354,9 @@ class StylePanelMixin:
     # ----- Colormap card: positive and negative maps, color bar -----
 
     def viewer_colormap_info(self, row_id: str) -> Optional[dict]:
-        """What the Colormap card shows for a row, None for a row without maps (label, rgb, underlay)."""
+        """What the Colormap card shows for a row, None for a row without continuous maps."""
         s = self._style_state(row_id)
-        if s["target"] == "underlay" or s["kind"] != "image" or colormaps.is_discrete(s["cmap"]) or s["used"] is None:
+        if s["kind"] != "image" or colormaps.is_discrete(s["cmap"]) or s["used"] is None:
             return None
         window = (float(s["used"][0]), float(s["used"][1]))
         pos, neg = effective_ranges(window, s["negative"], s["neg_window"])

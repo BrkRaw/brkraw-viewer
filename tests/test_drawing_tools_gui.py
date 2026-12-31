@@ -277,7 +277,7 @@ def test_the_box_keeps_the_layer_and_ctrl_z_undoes(gui):
 
 def test_undo_takes_back_applied_colors_before_the_stroke(gui):
     _press_button(gui, "brush")
-    data = gui.ctrl._layer_data[gui.ctrl._selected_layer_id]
+    painted = gui.ctrl._selected_layer_id
     _paint(gui)
     _press_button(gui, "brush")
     grid = gui.ctrl._display_grid()
@@ -288,6 +288,7 @@ def test_undo_takes_back_applied_colors_before_the_stroke(gui):
     old = gui.ctrl.label_table(lid)
     gui.ctrl.on_viewer_apply_label_colors(lid, ["#010203"])
     gui.root.update()
+    data = gui.ctrl._layer_data[painted]
     assert gui.ctrl.viewer_paint_state()["can_undo"]
     gui.key("<Control-z>")
     assert gui.ctrl.label_table(lid) == old and data.any()
@@ -295,6 +296,28 @@ def test_undo_takes_back_applied_colors_before_the_stroke(gui):
     gui.key("<Control-z>")
     assert not data.any()
     assert not gui.ctrl.viewer_paint_state()["can_undo"]
+
+
+@pytest.mark.parametrize("unavailable", ["held", "removed"])
+def test_undo_skips_an_unavailable_last_painted_label(gui, unavailable):
+    ctrl = gui.ctrl
+    _press_button(gui, "brush")
+    painted = ctrl._selected_layer_id
+    data = ctrl._layer_data[painted]
+    _paint(gui)
+    stroke = data.copy()
+    _press_button(gui, "brush")
+    ctrl.select_layer(None)
+    state = ctrl.viewer_paint_state()
+    assert state["layer"] is None and state["can_undo"]
+    if unavailable == "held":
+        ctrl._layer_held[painted] = (ctrl._layers.get(painted).space, True)
+    else:
+        ctrl._layer_dirty.discard(painted)  # no unsaved-work dialog
+        assert ctrl.on_viewer_layer_delete(painted)
+    assert not ctrl.viewer_paint_state()["can_undo"]
+    assert not ctrl.on_viewer_paint_undo()
+    np.testing.assert_array_equal(data, stroke)
 
 
 def test_another_row_ends_the_tool_and_stays_chosen(gui):
