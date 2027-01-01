@@ -6582,6 +6582,8 @@ class ViewerController(
         self._clear_viewer_volume()
         if not keep_layers:
             self._clear_all_layers()
+        if not keep_dataset:  # an array has no file (keep_dataset is a NIfTI file of the tab)
+            self._nifti_current = None
         self._external_name = name.strip()
         self._external_tr = tr
         frames = int(arr.shape[3]) if arr.ndim == 4 else 1

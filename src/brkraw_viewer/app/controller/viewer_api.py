@@ -926,8 +926,7 @@ class ViewerAPI:
         ctl = self._ctl
         name = getattr(ctl, "_external_name", None)
         if name is not None:
-            path = getattr(ctl, "_external_path", None)
-            return {"external": str(name), "path": str(path) if path else None}
+            return {"external": str(name), "path": ctl.nifti_shown_path()}
         ds = ctl.state.dataset
         sid, rid = ds.selected_scan_id, ds.selected_reco_id
         if ds.path is None or sid is None or rid is None:
