@@ -68,8 +68,13 @@ The package index receives seven files for `brkraw-viewer`. The installers are s
 ### Linux release files
 
 For a release, `release.yml` starts `publish.yml` with `installers=true`. After the viewer upload succeeds,
-`publish.yml` dispatches **Linux Installer** (`.github/workflows/linux-installer.yml`) at the release tag
-with both `viewer_version` and `attach_tag` set to that tag. By default, `brkraw_version` comes from the
+`publish.yml` calls **Linux Installer** (`.github/workflows/linux-installer.yml`) directly, as a reusable workflow
+(`workflow_call`), with both `viewer_version` and `attach_tag` set to the release tag. It does not dispatch it,
+because `gh workflow run` starts a workflow only when its file is on the default branch. The Linux jobs therefore
+appear in the **Publish Package** run. The called file and its checkouts are those of the tag, since `release.yml`
+runs `publish.yml` at the tag. `publish.yml` passes `prerelease` as an output of its upload job and grants
+`contents: write` and `actions: read`. The workflow can still be run by hand (`workflow_dispatch`) with the same
+inputs. By default, `brkraw_version` comes from the
 lower bound of the `brkraw` requirement in `pyproject.toml`. The `build` job needs the published
 `brkraw` wheel and the x86_64 manylinux viewer wheel. It selects PyPI or TestPyPI by each wheel's
 version, checks both downloads against the SHA-256 digests from the index and builds the x86_64 installer.
@@ -84,6 +89,7 @@ The `packages` job unpacks that installer and builds both system packages from t
 Use the generated names. For example, a release candidate numbered `0.6.1rc3` uses `0.6.1~rc3` in the package names.
 
 The `release` job runs only on `workflow_dispatch` in `BrkRaw/brkraw-viewer` with a nonempty `attach_tag`.
+In a called workflow, `github.event_name` is that of the caller, which is `workflow_dispatch` for a release.
 It requires `build` and all five jobs below to pass.
 
 1. **`smoke`** runs `tools/linux-installer/test.sh` offline on Ubuntu 22.04 and 24.04. It checks installation,
