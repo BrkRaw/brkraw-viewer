@@ -440,6 +440,6 @@ fn _accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     fit::register(m)?;
     m.add_function(wrap_pyfunction!(march, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
-    m.add("__version__", "0.6.1rc4")?;
+    m.add("__version__", "0.6.1rc5")?;
     Ok(())
 }

@@ -298,6 +298,9 @@ jobs:
           PY="$SUPPORT/tools/brkraw/bin/python"
           [ -x "$PY" ] || fail "tool environment python missing: $PY"
           "$PY" "$APP/Contents/Resources/launch-viewer.py" --check || fail "launch-viewer.py --check failed"
+          # The real window, started as Finder starts it: standard input is /dev/null, not a terminal.
+          "$PY" -I "$("$PY" -c 'import brkraw_viewer.app.services.updater as u; print(u.__file__)')" try-window </dev/null \
+            || fail "the viewer cannot open its window without a terminal"
           "$PY" tools/check_accel_engine.py || fail "3D engine of the installed viewer is not the accelerator"
           codesign --verify --deep --strict "$APP" || fail "codesign --verify failed"
           id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
