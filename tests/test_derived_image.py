@@ -6,6 +6,9 @@ import pytest
 
 from test_roi_timecourse import env  # noqa: F401  (fixture: controller on a 4D phantom)
 from test_external_image import _Spy
+from test_5d_frame_groups import _make
+from test_preview_fullload import SCALED, penv  # noqa: F401  (fixture: a scan with a Full load)
+from brkraw_viewer.utils.orientation import reorient_to_ras
 
 AFFINE = np.diag([2.0, 2.0, 2.0, 1.0])
 
@@ -199,3 +202,37 @@ def test_derived_on_external_image(env):
     assert np.array_equal(api.get_series()[0], ext)
     api.close_derived()
     assert np.array_equal(api.layers.get_image()[0], ext)
+
+
+def test_close_after_show_derived_inside_frame_changed_loads_the_selected_frame(penv):
+    assert penv.start_full_load()
+    api = penv.viewer_api
+    ras, _ = reorient_to_ras(SCALED, np.eye(4))
+    values = []
+    penv._view.set_viewer_value_display = lambda text, **kw: values.append(text)
+    penv.on_viewer_frame_change(1)
+    expected = values[-1]  # the crosshair value of frame 1
+    penv.on_viewer_frame_change(0)
+    assert values[-1] != expected
+
+    def derive(**kw):
+        if api.derived_name is None:
+            api.show_derived(np.zeros((4, 5, 6), np.float32), AFFINE, name="summary")
+
+    api.events.subscribe("frame_changed", derive)
+    penv.on_viewer_frame_change(1)
+    assert api.derived_name == "summary"
+    api.close_derived()
+    assert penv.state.viewer.frame_index == 1
+    np.testing.assert_array_equal(np.asarray(penv._viewer_volume)[..., 0], ras[..., 1])
+    assert values[-1] == expected
+
+
+def test_close_while_a_slice_pack_loads_asks_for_the_selected_pack(monkeypatch, tmp_path):
+    ctl = _make(monkeypatch, tmp_path, ("SLICE", "ECHO", "CYCLE"), packs=(2, 2)).ctrl
+    sent = []
+    monkeypatch.setattr(ctl._worker, "submit", sent.append)  # the worker has not answered yet
+    ctl.on_viewer_slicepack_change(1)
+    ctl.show_derived(np.zeros((4, 5, 6), np.float32), AFFINE, name="summary")
+    ctl.close_derived()
+    assert [r.slicepack_index for r in sent] == [1, 1]

@@ -783,3 +783,23 @@ def test_range_scope_choice_shows_computing_then_the_scan_span(gui):
     box._sync_scope({"scope": "volume", "scope_available": False, "scope_note": "needs Full load"})
     assert str(box.scope_scan.cget("state")) == "disabled" and str(box.scope_volume.cget("state")) != "disabled"
     assert box.scope_tip.text.endswith("(needs Full load)")
+
+
+def test_histogram_bars_keep_their_values_when_the_window_is_wider_than_the_frame(gui):
+    grid = gui.ctrl._display_grid()
+    first = np.linspace(0.0, 10.0, int(np.prod(grid.shape)), dtype=np.float32).reshape(grid.shape)
+    lid = gui.ctrl._add_array_layer(np.stack([first, first * 0.5, first * 0.5], axis=-1), grid.affine, name="frames")
+    gui.root.update()
+    _select(gui, lid)
+    gui.ctrl.layers_api.set_style(lid, window=(0.0, 10.0))
+    gui.ctrl._preview = False  # the frame slider moves
+    gui.ctrl.on_viewer_frame_change(1)
+    gui.layers.refresh()
+    gui.root.update()
+    hist = gui.layers.histogram
+    assert hist.span == (0.0, 10.0) and hist.window == (0.0, 10.0)
+    assert (gui.layers.min_var.get(), gui.layers.max_var.get()) == ("0", "10")
+    boxes = [hist.coords(i) for i in hist.find_all() if hist.type(i) == "rectangle"]
+    right = max(x1 for _x0, y0, x1, y1 in boxes if y1 - y0 > 0)
+    width = hist._width()
+    assert abs(right - width / 2) <= width / 64 + 2

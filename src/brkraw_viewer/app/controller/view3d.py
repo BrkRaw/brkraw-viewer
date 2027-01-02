@@ -427,10 +427,12 @@ class View3DMixin:
         base_frame = int(self.state.viewer.frame_index)
         shown = self._display_grid()
         if pos == 0:
-            vol = np.asarray(self._base_frame_view(self._viewer_volume), dtype=np.float32)
+            vol = self._base_frame_view(self._viewer_volume)
+            # saved label values are rounded in the precision of the source, before float32
+            vol = _colormaps._rounded_labels(vol) if nearest else np.asarray(vol, dtype=np.float32)
             if shown is None or (shown.shape == grid.shape and shown.space == grid.space
                                  and np.allclose(shown.affine, grid.affine, rtol=0.0, atol=1e-6)):
-                return _colormaps._rounded_labels(vol) if nearest else vol
+                return np.asarray(vol, dtype=np.float32)
             src_grid = shown
             interp = "nearest" if nearest else self.state.viewer.style.interpolation
             key = ("base", id(self._viewer_volume), self._3d_count("base"), self._3d_base_index(), grid.shape,
@@ -455,11 +457,11 @@ class View3DMixin:
         except SpaceMismatchError:
             return None
         out = np.empty(grid.shape, dtype=np.float32)
+        # A saved label map uses the same indices in Surface and Surfaces modes. The base is rounded above.
+        round_plane = nearest and pos != 0 and lay.kind == "image"
         for k in range(grid.shape[2]):
-            out[:, :, k] = sample_slice(vol, matrix, grid.shape, 2, k, interpolation=interp, fill=fill)
-        if nearest and (pos == 0 or lay.kind == "image"):
-            # A saved label map uses the same indices in Surface and Surfaces modes.
-            out = _colormaps._rounded_labels(out)
+            plane = sample_slice(vol, matrix, grid.shape, 2, k, interpolation=interp, fill=fill)
+            out[:, :, k] = _colormaps._rounded_labels(plane) if round_plane else plane
         # k[1:3] is (id of the array, count): volumes of the layer made from another array or before a change leave
         for old in [k for k in cache if k[0] == key[0] and k[1:3] != key[1:3]]:
             del cache[old]

@@ -451,6 +451,7 @@ class LayersBox(ttk.LabelFrame):
         self.labels_button.grid(row=0, column=3, padx=(6, 0))
         Tooltip(self.mode3d_combo, "draw this layer in the 3D pane")
         self._labels_win: Optional[LabelChecklist] = None
+        self._labels_name = ""  # the layer name in its title
         self._labels_owner: Optional[tuple] = None
         self.row3d.grid_remove()
 
@@ -1108,6 +1109,9 @@ class LayersBox(ttk.LabelFrame):
             self._labels_owner = None
             win.destroy()
             return
+        if row["name"] != self._labels_name:
+            self._labels_name = row["name"]
+            win.title(f"3D labels: {row['name']}")
         items = self._callbacks.viewer_3d_label_choices(layer_id)
         present = {value for value, _ in items}
         selected = row.get("labels3d")
@@ -1145,6 +1149,7 @@ class LayersBox(ttk.LabelFrame):
                 self._labels_changed(layer_id, values)
 
         self._labels_owner = (layer_id, owner)
+        self._labels_name = row["name"]
         win = self._labels_win = LabelChecklist(
             self, items, selected, change, title=f"3D labels: {row['name']}",
         )
@@ -1492,11 +1497,12 @@ class LayersBox(ttk.LabelFrame):
             self._hist_key = None
         else:
             lo, hi = data["lo"], data["hi"]
+            bins = (lo, hi)
             if span is not None:
                 lo, hi = min(lo, span[0]), max(hi, span[1])
             if self._hist_key is None or self._hist_key[0] is not data or self._hist_key[1:] != (lo, hi):
                 self._hist_key = (data, lo, hi)
-                self.histogram.set_data(data["counts"], lo, hi)
+                self.histogram.set_data(data["counts"], lo, hi, bins)
         if used is not None:
             self.histogram.set_window(used[0], used[1])
 

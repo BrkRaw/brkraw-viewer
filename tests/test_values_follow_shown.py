@@ -271,6 +271,32 @@ def test_saved_atlas_slice_list_and_mask_round_the_same_values(scan):
     np.testing.assert_array_equal(alpha > 0, data == 1)
 
 
+@pytest.mark.usefixtures("home")
+@pytest.mark.parametrize("where", ["base", "overlay", "api"])
+def test_float64_labels_beside_half_integers_agree_in_3d(scan, where):
+    scan.on_viewer_save_colormap("atlas", _map())
+    grid = scan._display_grid()
+    line = np.array([0.49999999, 0.50000001, 1.49999999, 1.50000001, 2.49999999, 2.50000001, 0.0])
+    expected = np.array([0, 1, 1, 2, 2, 3, 0])
+    data = np.broadcast_to(line[:, None, None], grid.shape).copy()
+    if where == "base":
+        scan._viewer_frames = 1
+        load(scan, data, np.eye(4))
+        scan.on_viewer_style_change("base", cmap="atlas")
+        lid = "base"
+    elif where == "overlay":
+        lid = scan._add_array_layer(data, grid.affine, name="mask", cmap="atlas")
+    else:
+        lid = scan.layers_api.add_overlay(data, grid.affine, name="mask", kind="image", cmap="atlas")
+        assert scan.layers_api.get_overlay_array(lid).dtype == np.float64
+    scan.on_viewer_layer_3d(lid, mode=scan.viewer_3d_choices(lid)[-1])
+    assert [v for v, _ in scan.viewer_3d_label_choices(lid)] == [1, 2, 3]
+    drawn, = scan.viewer_3d_scene().layers
+    np.testing.assert_array_equal(drawn.volume, np.broadcast_to(expected[:, None, None], grid.shape))
+    _, alpha = colormaps.saved_labels_rgba("atlas", data, np.array([1, 2, 3]))
+    np.testing.assert_array_equal(alpha > 0, drawn.volume > 0)
+
+
 def test_volume_histogram_distinguishes_frames_even_when_view_id_repeats(scan, monkeypatch):
     # Model the allocator immediately reusing the previous temporary slice's address.
     monkeypatch.setattr(style_panel, "id", lambda view: 17, raising=False)

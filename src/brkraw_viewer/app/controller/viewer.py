@@ -298,6 +298,9 @@ class ViewerController(
     _viewer_asked: tuple = (None, None)
     _viewer_answered: Optional[str] = None  # the job id the held volume came with
     _viewer_volume_at: Optional[tuple] = None  # (scan, reco, slice pack) of the held volume; None: not known
+    # frame (or frame-group indices) a held single volume shows; None: not known, or the whole series is held
+    _viewer_volume_pick: Optional[tuple] = None
+    _asked_pick: tuple = (None, None)  # (job id, pick) of the last volume request
     _mosaic_capture: Optional[dict] = None  # set while a movie frame of a slice view is made
     _external_name: Optional[str] = None
     # preview first / Full load (see ``_in_preview``)
@@ -967,6 +970,8 @@ class ViewerController(
             return
         self._send_release([result.shm_name])
         self._viewer_raw_volume = data
+        asked_job, pick = self._asked_pick
+        self._viewer_volume_pick = pick if asked_job == result.job_id else None
         job, at = self._viewer_asked
         self._viewer_volume_at = None
         if at is not None and job == result.job_id:  # a pack the reco does not have: the first one came
@@ -983,6 +988,8 @@ class ViewerController(
         self._viewer_slicepacks = max(int(result.slicepacks or 1), 1)
         self._viewer_frames = max(int(result.frames or 1), 1)
         self._take_fg(result)
+        if self._fg is not None and self._viewer_volume_pick == (0,):
+            self._viewer_volume_pick = (0,) * len(self._fg_sizes())  # the groups were not known when asked
         avail = result.frames_available
         self._frames_available = int(avail) if avail is not None and int(avail) < self._viewer_frames else None
         if not str(result.job_id).startswith("viewer-full-"):
@@ -4310,6 +4317,7 @@ class ViewerController(
         self._viewer_volume = None
         self._viewer_raw_volume = None
         self._viewer_volume_at = None
+        self._viewer_volume_pick = None
         self._viewer_raw_affine = None
         self._viewer_shape = None
         self._viewer_res = (1.0, 1.0, 1.0)
@@ -4349,6 +4357,7 @@ class ViewerController(
         job_id = f"viewer-load-{dt.datetime.now().timestamp()}-{self._viewer_job_seq}"
         self._viewer_job_id = job_id
         self._viewer_asked = (job_id, self._selected_at())
+        self._asked_pick = (job_id, self._frame_pick())
         self.__dict__.setdefault("_asked_jobs", set()).add(job_id)
         logger.debug(
             "Request viewer volume: scan=%s reco=%s frame=%s slicepack=%s space=%s hook=%s",
@@ -4716,7 +4725,7 @@ class ViewerController(
 
     def _label_timecourse(self, layer: Optional[str], label: Optional[int]) -> dict:
         from .layers_api import _main_thread
-        from ...core.labelstats import label_timecourse
+        from ...core.labelstats import label_series_chunked
 
         _main_thread()
         if layer is None:
@@ -4737,7 +4746,11 @@ class ViewerController(
                              "expected a layer of the shown space")
         if self._off_scan_grid(found, np.asarray(data)):
             data = self._labels_on_scan(found, np.asarray(data))
-        out = label_timecourse(np.asarray(self._viewer_volume), np.asarray(data))
+        labels = np.asarray(data)
+        series, _message = self._label_series_data(labels)
+        if series is None:
+            series = np.asarray(self._viewer_volume)  # the shapes do not fit: label_series says which
+        out = {k: s["mean"] for k, s in label_series_chunked(series, labels).items()}
         if label is not None:
             out = {int(label): out[int(label)]} if int(label) in out else {}
         return {k: [float(x) for x in v] for k, v in out.items()}
@@ -5536,15 +5549,29 @@ class ViewerController(
             return None, None, "No label layer."
         if self._off_scan_grid(*target):
             target = (target[0], self._labels_on_scan(target[0], target[1]))
+        data, message = self._label_series_data(target[1])
+        if data is None:
+            return None, None, message
+        if data.ndim == 3 and not self._single_frame():
+            return None, None, _LOADING_FULL
+        return data, target[1], None
+
+    def _label_series_data(self, labels: np.ndarray) -> tuple[Optional[Any], Optional[str]]:
+        """(data 3-D or 4-D, message): the values the labels are measured in, for the Labels tab and the API.
+
+        ``labels`` is on the scan grid. A fully loaded series is the lazy view of the memmap; else the held
+        volume, which can be one frame of a longer series.
+        """
+        grid_differs = "The label layer grid differs from the data grid."
         full_view = self._full_scaled_series() if self._derived_name is None else None
         if full_view is not None and int(full_view.shape[3]) > 1:
-            # fully loaded: the series is the memmap itself (read in chunks by the plot), not a copy in main
-            if target[1].shape != full_view.shape[:3]:
-                return None, None, "The label layer grid differs from the data grid."
-            return full_view, target[1], None
+            # fully loaded: the series is the memmap itself (read in chunks), not a copy in main
+            if labels.shape != full_view.shape[:3]:
+                return None, grid_differs
+            return full_view, None
         vol = self._viewer_volume
         if vol is None:
-            return None, None, "No data"
+            return None, "No data"
         data = np.asarray(vol)
         if self._fg is not None and data.ndim > 4:
             data = self._series_4d(data, None)  # flattened, or the first group at the shown group indices
@@ -5552,14 +5579,11 @@ class ViewerController(
         for i in range(data.ndim - 1, 3, -1):  # reduce extra dimensions to the shown indices
             idx = extra[i - 4] if (i - 4) < len(extra) else 0
             data = np.take(data, min(max(int(idx), 0), int(data.shape[i]) - 1), axis=i)
-        labels = target[1]
         if data.ndim < 3 or labels.shape != data.shape[:3]:
-            return None, None, "The label layer grid differs from the data grid."
+            return None, grid_differs
         if data.ndim == 4 and data.shape[3] == 1:
             data = data[..., 0]
-        if data.ndim == 3 and not self._single_frame():
-            return None, None, _LOADING_FULL
-        return data, labels, None
+        return data, None
 
     def _update_label_plot(self) -> None:
         win = self.label_window()
@@ -5975,6 +5999,7 @@ class ViewerController(
             return False
         self._viewer_raw_volume = vol[..., np.newaxis]
         self._viewer_volume_at = self._selected_at()
+        self._viewer_volume_pick = self._frame_pick(index)
         shown = cast(np.ndarray, self._reorient_viewer_volume())
         self._viewer_volume = shown
         self._viewer_shape = shown.shape
@@ -5993,6 +6018,7 @@ class ViewerController(
             return False
         self._viewer_raw_volume = vol[..., np.newaxis]
         self._viewer_volume_at = self._selected_at()
+        self._viewer_volume_pick = self._frame_pick(index)
         shown = cast(np.ndarray, self._reorient_viewer_volume())
         self._viewer_volume = shown
         self._viewer_shape = shown.shape
@@ -6360,6 +6386,7 @@ class ViewerController(
             return False
         entry = self._frame_cache.pop(frame_index)
         self._frame_cache[frame_index] = entry
+        self._viewer_volume_pick = (int(frame_index),)  # no frame cache with frame groups
         self._viewer_volume = entry.get("volume")
         self._viewer_raw_volume = entry.get("raw")
         self._viewer_raw_affine = entry.get("affine")
@@ -6686,6 +6713,7 @@ class ViewerController(
         frames = int(arr.shape[3]) if arr.ndim == 4 else 1
         self._viewer_raw_volume = arr
         self._viewer_volume_at = None
+        self._viewer_volume_pick = None
         self._viewer_raw_affine = aff
         shown = cast(np.ndarray, self._reorient_viewer_volume())
         self._viewer_slicepacks = 1
@@ -6764,6 +6792,7 @@ class ViewerController(
             "volume": self._viewer_volume,
             "raw": self._viewer_raw_volume,
             "at": self._viewer_volume_at,
+            "pick": self._viewer_volume_pick,
             "affine": self._viewer_raw_affine,
             "shape": self._viewer_shape,
             "frames": self._viewer_frames,
@@ -6815,6 +6844,7 @@ class ViewerController(
         st.frame_index = min(max(st.frame_index, 0), arr.shape[3] - 1) if arr.ndim == 4 else 0
         self._viewer_raw_volume = arr
         self._viewer_volume_at = None
+        self._viewer_volume_pick = None
         self._viewer_raw_affine = aff
         shown = cast(np.ndarray, self._reorient_viewer_volume())
         self._viewer_slicepacks = 1
@@ -6856,6 +6886,7 @@ class ViewerController(
             self._viewer_volume = snap["volume"]
             self._viewer_raw_volume = snap["raw"]
             self._viewer_volume_at = snap["at"]
+            self._viewer_volume_pick = snap["pick"]
             self._viewer_raw_affine = snap["affine"]
             self._viewer_shape = snap["shape"]
             self._viewer_frames = snap["frames"]
@@ -6866,8 +6897,11 @@ class ViewerController(
             st.x_index, st.y_index, st.z_index, st.frame_index, st.slicepack_index = snap["indices"]
             st.extra_indices = list(snap["extra"])
             self._update_viewer_indices_from_shape()
-            if self._viewer_volume is None:
+            at = self._viewer_volume_at
+            if self._viewer_volume is None or (at is not None and at[2] != int(st.slicepack_index or 0)):
                 self._request_viewer_volume()
+            elif self._holds_other_frame():
+                self._show_selected_frame(immediate=True)  # saved between a slider move and its load
             else:
                 self._render_viewer_views()
             if self._view is not None and self._viewer_volume is not None:
@@ -7378,6 +7412,23 @@ class ViewerController(
                     pass
         if self._rois:
             self._publish_rois()  # the list shows the mean of the shown frame
+        self._show_selected_frame(immediate=immediate)
+
+    def _frame_pick(self, frame: Optional[int] = None) -> tuple:
+        """What one volume of the series is named by: its frame, or its frame-group indices."""
+        f = int(self.state.viewer.frame_index if frame is None else frame)
+        return self._fg_tuple(f) if self._fg is not None else (f,)
+
+    def _holds_other_frame(self) -> bool:
+        """True when the held volume is one volume of the series and not the selected one."""
+        held, vol = self._viewer_volume_pick, self._viewer_volume
+        if held is None or vol is None or np.ndim(vol) > 4 or (np.ndim(vol) == 4 and np.shape(vol)[3] > 1):
+            return False
+        now = self._frame_pick()
+        return len(held) == len(now) and held != now
+
+    def _show_selected_frame(self, *, immediate: bool) -> None:
+        """Put the selected frame of the shown image on screen, from memory or by asking the worker."""
         # The same for a converter hook: the worker holds every frame of its result and
         # main shows the frame it was sent.
         if self._external_name is not None or self._derived_name is not None:

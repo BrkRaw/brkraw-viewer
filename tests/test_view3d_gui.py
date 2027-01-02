@@ -364,3 +364,28 @@ def test_global_settings_reach_the_scene(gui, monkeypatch):
     gui.ctrl.__dict__.pop("_3d_settings_cache", None)
     st = gui.ctrl.viewer_3d_settings()
     assert st.step == 2.0 and st.ambient == 0.6 and st.background == (255, 255, 255)
+
+
+def test_open_checklist_title_follows_a_rename(gui):
+    ctrl = gui.ctrl
+    _mask, atlas = _layers(gui)
+    ctrl.on_viewer_layer_3d(atlas, mode="Surfaces")
+    ctrl.select_layer(atlas)
+    gui.root.update()
+    win = gui.layers.open_labels()
+    old = ctrl._layers.get(atlas).name
+    win.search_var.set("2")
+    win.toggle(2)
+    listed, checked = win.tree.get_children(), win.checked
+    ctrl.layers_api.set_overlay(atlas, name="renamed atlas")
+    gui.root.update()
+    assert win.title() == "3D labels: renamed atlas"
+    assert win.search_var.get() == "2" and win.tree.get_children() == listed and win.checked == checked
+    grid = ctrl._display_grid()
+    other = ctrl._add_array_layer(ctrl._layer_data[atlas].copy(), grid.affine, name=old, kind="label")
+    gui.root.update()
+    assert gui.layers._labels_win is win and win.title() == "3D labels: renamed atlas"
+    win.select_none()
+    assert ctrl.viewer_layer_3d(atlas)["labels"] == []
+    assert ctrl.viewer_layer_3d(other)["labels"] is None
+    win.destroy()

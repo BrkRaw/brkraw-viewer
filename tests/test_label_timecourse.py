@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
+from brkraw_viewer.app.controller.underlay import UNDERLAY_ROW_ID
+from brkraw_viewer.core import labelstats
 from brkraw_viewer.core.labelstats import label_timecourse
+from brkraw_viewer.utils.orientation import reorient_to_ras
+from test_label_index_table import _Win
+from test_preview_fullload import SCALED, penv  # noqa: F401  (fixture: a scan with a Full load)
 
 
 def _ref(data, labels, value):
@@ -129,3 +134,47 @@ def test_label_series_3d_and_csv_text():
     lines = text.splitlines()
     assert lines[0] == "# label layer: L" and "# label 2: n voxels 2" in lines
     assert lines[-2] == "frame,mean_2,sd_2,sem_2,n_2" and lines[-1].startswith("0,0.5,")
+
+
+def test_api_and_labels_csv_agree_over_every_frame_of_a_full_load(penv, monkeypatch):
+    assert penv.start_full_load()
+    grid = penv._display_grid()
+    shifted = grid.affine.copy()
+    shifted[0, 3] += 1
+    monkeypatch.setattr(penv, "_refresh_underlay", lambda: None)  # no underlay scan to read
+    penv._ul_choice = (2, 1)
+    penv._ul_visible = True
+    penv._install_underlay(np.ones(grid.shape, np.float32), shifted)
+    penv.on_viewer_paint_draw_on(UNDERLAY_ROW_ID)
+    lid = penv.on_viewer_paint_new_layer()
+    data = penv._layer_data[lid]
+    assert penv.on_viewer_label_add() == 1
+    data[1:4, 1:4, 1:3] = 1
+    penv._paint_refresh(lid)
+    penv._label_win = _Win()
+    penv._label_win.shown = True
+    penv._update_label_plot()
+    ras, _ = reorient_to_ras(SCALED, np.eye(4))
+    on_scan = penv._labels_on_scan(penv._layers.get(lid), data)
+    truth = ras[on_scan == 1].astype(np.float64).mean(axis=0)
+    assert len(set(np.round(truth, 6))) == ras.shape[3]  # the frame means differ
+    for frame in (0, 3):
+        penv.on_viewer_frame_change(frame)
+        api = penv.viewer_api.rois.label_timecourse(lid)[1]
+        rows = [line.split(",") for line in penv.labels_csv().splitlines() if not line.startswith("#")]
+        assert api == pytest.approx(truth)
+        assert [float(r[1]) for r in rows[1:]] == pytest.approx(api)
+    # the API reads the full series a few frames at a time, as the Labels tab does
+    seen = []
+    real_series, real_chunked = labelstats.label_series, labelstats.label_series_chunked
+    voxels = int(np.prod(ras.shape[:3]))
+
+    def spy(series, labels):
+        seen.append(series.shape[3])
+        return real_series(series, labels)
+
+    monkeypatch.setattr(labelstats, "label_series", spy)
+    monkeypatch.setattr(labelstats, "label_series_chunked",
+                        lambda d, l: real_chunked(d, l, chunk_bytes=8 * voxels * 2))
+    assert penv.viewer_api.rois.label_timecourse(lid)[1] == pytest.approx(truth)
+    assert seen and max(seen) <= 2 and sum(seen) == ras.shape[3]

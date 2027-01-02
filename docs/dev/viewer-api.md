@@ -281,7 +281,7 @@ Two module-level helpers on `viewer_api` let an extension write next to where th
   2. The `tr` of an external image, when one is shown. If that `tr` is None, the result is None.
   3. SORDINO and ZTE scans (the method name contains "sordino" or "zte"): NPro x PVM_RepetitionTime from the method file. Old scans without PVM_RepetitionTime: NPro x RepetitionTime.
   4. VisuAcqScanTime / cycles (as in brkraw convert), only for more than one cycle.
-  5. VisuAcqRepetitionTime. It is never used for SORDINO and ZTE scans, where it is the TR of one spoke, or for segmented EPI (`NSegments > 1`), where it is the TR of one shot. For segmented EPI, the result is None unless the scan has more than one recorded cycle.
+  5. VisuAcqRepetitionTime. It is never used for SORDINO and ZTE scans, where it is the TR of one spoke, or for segmented EPI (`NSegments > 1`), where it is the TR of one shot. For segmented EPI, the result is None unless the scan has more than one recorded cycle. When the method file cannot be read, VisuAcqRepetitionTime is not used and only the value from the recorded cycles can apply.
 
   If no derived or external image is shown, the result is None when no scan or reco is selected or no source gives a positive volume TR.
 
