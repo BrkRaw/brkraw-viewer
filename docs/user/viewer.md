@@ -1485,7 +1485,43 @@ outline round the area with **Lasso**. Only the voxels in the range are painted.
 *Figure: Lasso drawn roughly round the brain with **Only values between** 120000 and 300000: only the voxels in the range
 are painted, so voxels inside the outline that are below or above the range stay unlabeled.*
 
-Undo and cancel:
+### Fit to image
+
+**Fit to image** moves a roughly drawn or roughly made label, such as a brain mask, to the edge seen in the image.
+It looks for the edge where the brightness is halfway between the values just inside and outside the label.
+It changes only the active row of the label table. Other labels of the layer stay as they are.
+
+1. In **Segment tool**, select the label layer and the row of the label.
+2. Choose the image in **Draw on**.
+3. Switch on **Preview** to see the fitted edge as a white line. Nothing is changed yet.
+4. Set the options.
+5. Press **Fit to image**.
+
+The **Fit to image** button is off while the viewer calculates the preview.
+This takes about one second for an image of 90 x 90 x 43 voxels.
+
+One **Undo** takes back one press. A second press goes on from the present label.
+
+| Option | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Distance (mm)** | 0.01 to 10 | 0.5 | How far the edge can move. Below the smallest voxel size, nothing changes. |
+| **Direction** | **Grow and shrink**, **Only grow**, **Only shrink** | **Grow and shrink** | Whether the label can grow, shrink or both. |
+| **Smoothness** | 0.1 to 10 | 3 | A higher value gives a smoother edge. |
+| **3D** | on or off | on | Off: each slice is fitted by itself, across the thickest direction of the voxels. Good for thick slices. |
+
+The viewer keeps these options for the next window. It does not keep **Preview**. In a time series, the shown
+frame is used. With a wrong number, the field is marked and nothing is fitted.
+
+Limits:
+
+- The edge moves at most **Distance (mm)** in one press. If a part is missing by more, paint it with the brush
+  first or press **Fit to image** again. If the mask is farther from the edge, try a **Distance** of about
+  1 to 1.5 mm. A large **Distance** can include bright tissue next to the brain. Check the preview.
+- Where tissue of the same brightness touches the label, there is no edge to find. Look at the preview and
+  correct the label by hand.
+- A label layer that was read from a NIfTI file cannot be edited, so the button is off for it.
+
+### Undo, cancel and save
 
 - **Undo** (or **Ctrl+Z** anywhere in the main window outside a text field) reverts the last
   finished stroke. The undo history is kept in memory up to 64 MiB; the oldest steps drop first.

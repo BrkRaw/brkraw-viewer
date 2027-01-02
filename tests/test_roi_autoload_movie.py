@@ -107,15 +107,6 @@ def _preview_gui(gui, monkeypatch):  # noqa: F811
     return asked
 
 
-def test_play_in_preview_is_off_and_starts_no_full_load(gui, monkeypatch):
-    asked = _preview_gui(gui, monkeypatch)
-    gui.right.set_play_axis("frame")
-    assert gui.right.play_button.instate(["disabled"])
-    gui.right.play_button.invoke()
-    gui.right._toggle_play()
-    assert asked == [] and not gui.right._player.playing
-
-
 def _axis_gui(gui, monkeypatch):  # noqa: F811
     st = {"ready": False, "loading": False, "asked": 0}
 

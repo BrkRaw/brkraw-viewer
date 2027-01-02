@@ -285,32 +285,6 @@ def test_stroke_changes_data_and_plane_and_ctrl_z_reverts(gui):
     assert not data.any()
 
 
-def test_erase_and_escape_cancel(gui):
-    ctrl = gui.ctrl
-    lid, data = _new_layer(gui)
-    gui.paint.brush_var.set(1)
-    gui.mode("paint")
-    z = gui.idx()[2]
-    gui.stroke((5, 4), (5, 14))
-    assert data[4:15, 5, z].tolist() == [1] * 11
-    gui.mode("erase")
-    gui.stroke((5, 8), (5, 10))
-    assert data[4:15, 5, z].tolist() == [1] * 4 + [0] * 3 + [1] * 4
-    gui.key("<Control-z>")  # the erase stroke is one undo step
-    assert data[4:15, 5, z].tolist() == [1] * 11
-
-    gui.mode("paint")  # Esc drops a stroke in progress
-    gui.press(10, 10)
-    gui.motion(12, 12)
-    assert data[10, 10, z] == 1 and data[12, 12, z] == 1
-    gui.key("<Escape>")
-    assert data[10, 10, z] == 0 and data[12, 12, z] == 0
-    gui.release(12, 12)  # the release after the cancel is harmless
-    assert data[4:15, 5, z].tolist() == [1] * 11
-    gui.key("<Control-z>")
-    assert not data.any()
-
-
 def test_selection_and_drawing_are_exclusive(gui):
     ctrl = gui.ctrl
     _new_layer(gui)

@@ -2,8 +2,8 @@
 
 GUI tests run under Xvfb with BRKRAW_VIEWER_SMOKE=1; each destroys its Tk root.
 
-- U1 the statistics column sits to the right of the plot (Export CSV in it); the first unfold gives the
-  plot at least 160 px in a 1440x900 window; a narrow body keeps the plot at half of its width
+- U1 the first unfold gives the plot at least 160 px in a 1440x900 window; a narrow body keeps the plot at
+  half of its width (the statistics column beside the plot: tests/test_timecourse_layout_gui.py)
 - U2 y tick labels do not overlap and are distinct; a frame axis shows whole frames
 - U3 the ROI toggle shows the word ROI and is visibly pressed; the list cells hold the whole mean
 """
@@ -32,22 +32,6 @@ def tk_root(gui_gate):
 
 
 # ----- U1 -----
-
-
-def test_statistics_column_is_right_of_the_plot_and_the_plot_has_the_body_height(tk_root):
-    panel = TimecoursePanel(tk_root)
-    panel.pack(fill="both", expand=True)
-    tk_root.geometry("900x400")
-    panel.unfold()
-    page = panel.voxel
-    page.set_lines([0, 1, 2], [[1.0, 2.0, 3.0]])
-    page.set_panel("n voxels: 1\ntemporal mean: 2\ntemporal SD: 1")
-    tk_root.update()
-    assert panel.bar.winfo_rootx() >= panel.plot.winfo_rootx() + panel.plot.winfo_width()
-    assert panel.export_button.master is panel.bar
-    # nothing stands above or under the plot: it takes the whole body height
-    assert abs(panel.plot.winfo_height() - panel.body.winfo_height()) <= 2
-    assert panel.yrange.master is panel.bar
 
 
 def test_narrow_body_keeps_half_of_the_width_for_the_plot(tk_root):

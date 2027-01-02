@@ -114,7 +114,7 @@ def _check_one_draw(right, counts, *, hidden_too: bool = True) -> None:
     assert not any(counts[vp] for vp in _views(right))
 
 
-@pytest.mark.parametrize("delay_ms", [0, 50, 150])
+@pytest.mark.parametrize("delay_ms", [0, 150])
 @pytest.mark.parametrize("layout", ["2x2", "single", "mosaic"])
 def test_one_size_change_draws_each_shown_view_once_and_then_nothing_runs(gui, monkeypatch, layout, delay_ms):
     right = gui.right

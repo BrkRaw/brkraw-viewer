@@ -3,6 +3,8 @@
 //! It reproduces `NumpyRenderer._march` of `brkraw_viewer.core.render3d` pixel by pixel: every pixel is an
 //! independent ray, so rays run in parallel with rayon. The Python side prepares all arrays (the
 //! `_Prepared` layers, pixel coordinates) and quantizes the returned float accumulators.
+mod fit;
+
 use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -435,6 +437,7 @@ fn version() -> &'static str {
 /// One file inside the package, imported as `brkraw_viewer._accel`.
 #[pymodule]
 fn _accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    fit::register(m)?;
     m.add_function(wrap_pyfunction!(march, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add("__version__", "0.6.1rc3")?;

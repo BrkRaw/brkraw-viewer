@@ -14,6 +14,7 @@ from typing import Callable, Optional
 
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_toggle
 from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, two_columns
+from brkraw_viewer.ui.tabs.viewer.fit_box import FitBox
 from brkraw_viewer.ui.tabs.viewer.paint_tool import PaintTool
 
 PAINT_TOOLS = ("brush", "eraser", "fill", "lasso")
@@ -22,6 +23,12 @@ LEAVE_TIP = "press again or Esc to leave"
 
 
 class _SegmentPaintTool(PaintTool):
+    def refresh(self) -> None:
+        super().refresh()
+        # Selecting an index refreshes just the paint table.
+        if hasattr(self.frame.master, "fit"):
+            self.frame.master.fit.refresh()
+
     def _refresh_draw_on(self, state: dict) -> None:
         super()._refresh_draw_on(state)
         # Hiding the chosen image can leave an empty tool label on its own grid.
@@ -44,6 +51,8 @@ class SegmentToolBox(ttk.Frame):
         self.paint = _SegmentPaintTool(self, callbacks=callbacks, master=self, on_activate=self._paint_ended)
         self.paint._draw_on.bind("<<ComboboxSelected>>", lambda _event: self.refresh(), add="+")
         self.paint.frame.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.fit = FitBox(self, callbacks=callbacks)
+        self.fit.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(ROW_GAP, 0))
         self.tool_buttons: dict[str, ttk.Radiobutton] = {}
         names = ("Brush", "Eraser", "Fill", "Lasso / polygon (double-click closes)")
         tips = (f"Brush ({LEAVE_TIP})", f"Eraser ({LEAVE_TIP})", f"Fill ({LEAVE_TIP})",

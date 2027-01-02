@@ -406,6 +406,25 @@ class LabelEditor:
 
         return self._run(go)
 
+    def replace_index(self, index: int, mask: np.ndarray) -> int:
+        """Replace one label in background or its own voxels as a single undo step."""
+        if self._active is not None:
+            self.end_stroke()
+        if (isinstance(index, (bool, np.bool_)) or not isinstance(index, (int, np.integer))
+                or not 1 <= int(index) <= np.iinfo(self.data.dtype).max):
+            raise ValueError(f"index: expected a positive integer that fits {self.data.dtype}")
+        if not isinstance(mask, np.ndarray) or mask.dtype != bool or mask.shape != self.data.shape:
+            raise ValueError(f"mask: expected a boolean array of shape {self.data.shape}")
+        index = int(index)
+        changed = ((self.data == index) & ~mask) | ((self.data == 0) & mask)
+        flat = np.flatnonzero(changed)
+        if not flat.size:
+            return 0
+        self._active = [(flat, self.data[changed])]
+        self.data[changed] = mask[changed].astype(self.data.dtype) * index
+        self.end_stroke()
+        return int(flat.size)
+
     def clear_value(self, value: int) -> int:
         """Set every voxel holding ``value`` to 0 as one undo step; returns how many changed."""
         if self._active is not None:

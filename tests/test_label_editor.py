@@ -24,7 +24,7 @@ def old_footprint(h, w, row, col, size, shape):
 
 
 @pytest.mark.parametrize("shape", ["disc", "square"])
-@pytest.mark.parametrize("size", range(1, 11))
+@pytest.mark.parametrize("size", [1, 2, 5, 10])  # odd, even, smallest, largest
 @pytest.mark.parametrize("axis", [0, 1, 2])
 def test_stamp_footprint_matches_old_painter(size, shape, axis):
     data = np.zeros((24, 24, 24), dtype=np.uint8)

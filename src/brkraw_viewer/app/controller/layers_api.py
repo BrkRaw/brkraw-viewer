@@ -188,3 +188,11 @@ class LayersAPI:
         """Recolor an index with three ints in 0..255; ValueError otherwise."""
         _main_thread()
         self._ctl.set_label_color(layer_id, index, rgb)
+
+    def set_label_table(self, layer_id: str, table: dict) -> None:
+        """Set ``{index: {name, rgb}}`` of many indices and draw once; either key may be missing.
+
+        ValueError on a bad index, name or color; then nothing is changed.
+        """
+        _main_thread()
+        self._ctl.set_label_table(layer_id, table)

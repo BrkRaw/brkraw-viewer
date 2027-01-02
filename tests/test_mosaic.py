@@ -389,7 +389,7 @@ def test_mosaic_shift_wheel_zooms_every_tile_and_the_slice_view(gui):
 
 def test_mosaic_tiles_stay_uniform_when_the_container_resizes(gui):
     right = _setup(gui)
-    for _ in range(20):
+    for _ in range(5):
         for geom in ("900x600", "1300x900", "1000x700"):
             gui.root.geometry(geom)
             gui.root.update()

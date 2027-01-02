@@ -94,6 +94,10 @@ Narrow window
 - The sliders of the 1x3 layout stand each above its view, and the position box and the layout icons one line higher. In 2x2
   the three sliders share a line in equal parts.
 
+Fit to image
+- The new button Fit to image in the Segment tool moves a rough label, such as a brain mask, to the edge in the image.
+- Preview shows the new edge first. One Undo takes back one press.
+
 Volume TR
 - The TR shown is the time from one volume to the next.
 - For SORDINO and ZTE scans it is NPro x PVM_RepetitionTime (old scans: RepetitionTime). It is never the TR of one spoke.

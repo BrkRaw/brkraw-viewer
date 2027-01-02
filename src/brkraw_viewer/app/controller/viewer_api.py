@@ -1074,3 +1074,7 @@ class ViewerAPI:
 
     def set_label_color(self, layer_id: str, index: int, rgb) -> None:
         self.layers.set_label_color(layer_id, index, rgb)
+
+    def set_label_table(self, layer_id: str, table: dict) -> None:
+        """``{index: {name, rgb}}`` of many indices in one call, drawn once."""
+        self.layers.set_label_table(layer_id, table)

@@ -37,6 +37,7 @@ from .registries import RegistriesMixin
 from .view3d import View3DMixin
 from .movie import MovieMixin
 from .background import BackgroundMixin
+from .fit_label import FitLabelMixin
 from .keeping import KeepingMixin
 from ..protocols import ViewerView, TaskPopup
 from ..state import AppState
@@ -279,7 +280,7 @@ def _takes_keep(ask: Any) -> bool:
 class ViewerController(
     UnderlayMixin, StylePanelMixin, NiftiModeMixin, View3DMixin, MovieMixin, BackgroundMixin, LookMixin, PvSessionMixin,
     MosaicTilesMixin, MosaicCenterMixin, PositionMixin, RegistrationMixin, WaitingMixin, KeepingMixin,
-    RegistriesMixin,
+    RegistriesMixin, FitLabelMixin,
 ):
     # class-level defaults so code paths work on instances built without __init__
     _derived_name: Optional[str] = None
@@ -2996,20 +2997,66 @@ class ViewerController(
         self._render_viewer_views()
         self._schedule_label_plot()
 
+    def set_label_table(self, layer_id: str, table: dict) -> None:
+        """Names and colors of many indices, ``{index: {name, rgb}}`` (either key may be missing).
+
+        Every entry is checked first (ValueError, nothing changed); the views are drawn once.
+        """
+        self._label_layer(layer_id)
+        if not isinstance(table, dict):
+            raise ValueError(f"table: got {table!r}, expected a dict of {{index: {{name, rgb}}}}")
+        if table:
+            self._apply_label_table(layer_id, table, self.label_table(layer_id), {})
+
+    def _apply_label_table(self, layer_id: str, table: dict, known: dict, visible: dict[int, bool]) -> None:
+        """``set_label_table`` with the layer's ``label_table`` given, plus indices to show or hide."""
+        names: dict[int, str] = {}
+        colors: dict[int, tuple[int, int, int]] = {}
+        for key, entry in table.items():
+            index = labeltable.check_index(key)
+            if index not in known:
+                raise ValueError(f"index: got {index}, expected one of {sorted(known)}")
+            if not isinstance(entry, dict):
+                raise ValueError(f"entry: got {entry!r} for index {index}, expected a dict with name and/or rgb")
+            if "name" in entry:
+                names[index] = labeltable.check_name(entry["name"])
+            if "rgb" in entry:
+                colors[index] = labeltable.check_rgb(entry["rgb"])
+        if names:
+            present = self._layer_label_names.setdefault(layer_id, {})
+            for index, name in names.items():
+                if name:
+                    present[index] = name
+                else:
+                    present.pop(index, None)
+            self._refresh_layer_list()
+        if colors:
+            self._layer_custom_colors.setdefault(layer_id, {}).update(colors)
+            self._layer_label_colors.pop(layer_id, None)
+        if visible:
+            self._store_labels_visible(layer_id, visible)
+        self._render_viewer_views()
+        self._schedule_label_plot()
+
     def set_label_visible(self, layer_id: str, index: int, visible: bool, _check: bool = True) -> None:
         """Show or hide an index on the image; the voxels stay in the data."""
         if _check:
             index = self._require_index(layer_id, index)
+        self._store_labels_visible(layer_id, {index: visible})
+        self._render_viewer_views()
+
+    def _store_labels_visible(self, layer_id: str, visible: dict[int, bool]) -> None:
+        """Change the hidden indices of a layer in one update; draws nothing."""
         layer = self._layers.get(layer_id)
         rules = dict(layer.transparency or {})
         hidden = {int(v) for v in rules.get("values", [])}
-        hidden.discard(index) if visible else hidden.add(index)
+        for index, shown in visible.items():
+            hidden.discard(index) if shown else hidden.add(index)
         if hidden:
             rules["values"] = sorted(hidden)
         else:
             rules.pop("values", None)
         self._layers.update(layer_id, transparency=rules)
-        self._render_viewer_views()
 
     def _write_label_sidecar(self, layer_id: str, nifti_path: Union[str, Path]) -> Path:
         self._keep_mark()  # the layer is saved to a file: it becomes clean
@@ -3023,12 +3070,10 @@ class ViewerController(
         table = labeltable.read_table_file(path)
         present = self.label_table(lid)
         matched = {i: e for i, e in table.items() if i in present}
-        for index, entry in matched.items():
-            if entry["name"]:
-                self.set_label_name(lid, index, entry["name"])
-            self.set_label_color(lid, index, entry["rgb"])
-            if "visible" in entry:
-                self.set_label_visible(lid, index, bool(entry["visible"]), _check=False)
+        if matched:  # an empty name in the file keeps the present one
+            changes = {i: {k: e[k] for k in ("name", "rgb") if k == "rgb" or e[k]} for i, e in matched.items()}
+            visible = {i: bool(e["visible"]) for i, e in matched.items() if "visible" in e}
+            self._apply_label_table(lid, changes, present, visible)
         return len(matched)
 
     def _apply_label_sidecar(self, layer_id: str, table: Optional[dict[int, dict]]) -> None:
@@ -3767,6 +3812,21 @@ class ViewerController(
                     out[plane].append(LayerPlane(rgb, cut, line))
                 else:
                     out[plane].append((rgb, cut))
+        preview = self._fit_outline()
+        if preview is not None:
+            layer, mask = preview
+            if layer.visible and (only is None or only == layer.id):
+                matrix = grid_matrix(grid, Grid(mask.shape, layer.placed_affine, layer.space))
+                for plane, axis, index, transpose in cuts:
+                    if step:
+                        rim = draft_slice(mask, matrix, grid.shape, axis, index, step, fill=0)
+                    else:
+                        rim = sample_slice(mask, matrix, grid.shape, axis, index, interpolation="nearest")
+                    if transpose:
+                        rim = rim.T
+                    line = outline_plane(rim, "#ffffff")
+                    shape = rim.shape if cross is None else rim[cross].shape
+                    out[plane].append(LayerPlane(np.zeros((*shape, 3), np.float32), np.zeros(shape, np.float32), line))
         return out
 
     def _threshold_volume(self, layer: Layer, grid: Grid, base_frame: int) -> Optional[tuple]:
