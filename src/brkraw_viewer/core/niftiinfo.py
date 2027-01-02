@@ -123,7 +123,11 @@ def read_info(path: Union[str, Path]) -> NiftiInfo:
     tr = sidecar_tr(p)
     tr_src: Optional[str] = "sidecar" if tr is not None else None
     if tr is None and len(shape) >= 4 and len(zooms) >= 4 and zooms[3] > 0:
-        tr, tr_src = float(zooms[3]), "pixdim[4]"
+        unit = hdr.get_xyzt_units()[1]
+        # Headers with no time unit have historically been read as seconds.
+        divisor = {"unknown": 1, "sec": 1, "msec": 1000, "usec": 1000000}.get(unit)
+        if divisor is not None:
+            tr, tr_src = zooms[3] / divisor, "pixdim[4]"
     return NiftiInfo(str(p), p.name, shape, voxel, tr, tr_src, affine_source(hdr), aff)  # type: ignore[arg-type]
 
 

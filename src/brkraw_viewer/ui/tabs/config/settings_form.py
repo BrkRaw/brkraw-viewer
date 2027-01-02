@@ -775,10 +775,9 @@ class SettingsForm(ttk.Frame):
             row._remove() if op == "remove" else row._move(delta)  # type: ignore[attr-defined]
 
     def _build_packages(self, r: int) -> None:
-        box = ttk.Frame(self._body)
-        box.grid(row=r, column=0, columnspan=4, sticky="w")
-        ttk.Label(box, text="CLI plugins installed in this environment.").pack(anchor="w")
-        ttk.Button(box, text="Manage packages...", command=self.open_packages).pack(anchor="w", pady=4)
+        button = ttk.Button(self._body, text="Manage packages...", command=self.open_packages)
+        button.grid(row=r, column=0, columnspan=4, sticky="w", pady=4)
+        Tooltip(button, "Manage CLI plugins in this environment.")
 
     def open_packages(self) -> Any:
         if self._open_manager is not None:
@@ -874,6 +873,8 @@ class SettingsForm(ttk.Frame):
     def edit_as_yaml(self) -> tk.Toplevel:
         """Raw YAML in a separate window; validated before save, the error line is shown."""
         win = tk.Toplevel(self)
+        from brkraw_viewer.ui.assets import apply_window_icon
+        apply_window_icon(win)
         win.title("Edit config.yaml")
         win.columnconfigure(0, weight=1)
         win.rowconfigure(0, weight=1)

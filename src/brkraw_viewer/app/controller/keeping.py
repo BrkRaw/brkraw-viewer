@@ -48,12 +48,14 @@ import numpy as np
 
 from brkraw_viewer.core import niftiinfo
 from brkraw_viewer.core.labelio import load_label_nifti
-from brkraw_viewer.core.layers import Layer
+from brkraw_viewer.core.layer_handle import TemporaryLayer
+from brkraw_viewer.core.layers import DisplayStyle, Layer, check_alpha
 
 from ..services import work_store
 from ..services.viewer_config import keep_work_setting
 from ..workers.shm import release_shared_array
 from .registration import _or_none
+from .underlay import DEFAULT_SCAN_ALPHA_OVER_UNDERLAY
 from .viewer_api import SPACES, visu_uids
 from .waiting import _STYLE_STATE, _UNDERLAY_STATE, _plural
 
@@ -137,6 +139,7 @@ class _Study:
         self.thresholds: Dict[str, tuple] = {}  # layer key -> (key of the threshold layer, threshold)
         self.held_underlay: Optional[Dict[str, Any]] = None  # the kept underlay while it is not shown
         self.underlay_wait: Optional[Dict[str, Any]] = None  # source of the underlay that is being put back
+        self.underlay_key: Optional[tuple] = None  # Space of a file read outside the scan worker
         self.sourced = False  # the last collection found a layer kept by its source
         self.left_out_now: List[str] = []  # layers of the last collection that are not kept
         # what the opening says
@@ -188,6 +191,10 @@ def _roi_of(entry: Any, mask: Optional[np.ndarray]) -> Dict[str, Any]:
     _require(isinstance(entry["where"], str) and type(entry["active"]) is bool, "where")
     scan_id = entry["scan_id"]
     _require(scan_id is None or type(scan_id) is int, "scan_id")
+    derived = entry.get("derived")  # (path of the file, name of the derived image it was drawn on)
+    if derived is not None:
+        derived = tuple(derived)
+        _require(len(derived) == 2 and all(isinstance(text, str) for text in derived), "derived")
     view = entry.get("view")
     if view is not None:
         shape, geometry, view_axis, view_index, render, render_affine = view
@@ -199,7 +206,7 @@ def _roi_of(entry: Any, mask: Optional[np.ndarray]) -> Dict[str, Any]:
         "index": index, "thickness": _int(entry["thickness"], 1), "mask": mask, "n": int(mask.sum()),
         "color": entry["color"], "seq": _int(entry["seq"]),
         "grid": (grid["domain"], grid["frame"], matrix, affine), "scan_id": scan_id, "where": entry["where"],
-        "was_active": entry["active"], "view": view, "series": None, "pending": None, "job_id": None, "win": None,
+        "derived": derived, "was_active": entry["active"], "view": view, "series": None, "pending": None, "job_id": None, "win": None,
         "kept": entry,  # its unknown fields go with it
     }
 
@@ -216,6 +223,10 @@ def _entry_of(roi: Dict[str, Any], active: bool) -> Dict[str, Any]:
         grid={**(kept.get("grid") or {}), "domain": str(domain), "frame": str(frame),
               "matrix": [int(n) for n in matrix], "affine": np.asarray(affine, dtype=float).tolist()},
     )
+    if roi.get("derived"):
+        entry["derived"] = list(roi["derived"])
+    else:
+        entry.pop("derived", None)
     view = roi.get("view")
     if view is None:
         entry.pop("view", None)
@@ -277,8 +288,24 @@ def _layer_of(entry: Any, data: Optional[np.ndarray]) -> Dict[str, Any]:
     return {
         "layer": layer, "data": data, "key": entry["key"], "kept": entry, "order": _int(entry["order"]),
         "unsaved": entry["unsaved"], "selected": entry["selected"], "painted_last": bool(entry.get("painted_last")),
-        "carried": bool(entry.get("carried")), "nifti": bool(entry.get("nifti")), **_state_of(entry),
+        "drawn_on": entry.get("drawn_on", False),  # False: saved before the image of a label was kept
+        "carried": bool(entry.get("carried")), "nifti": bool(entry.get("nifti")),
+        "on_scan": bool(entry.get("on_scan")), "grid": _grid_note_of(entry.get("grid")), **_state_of(entry),
     }
+
+
+def _grid_note_of(value: Any) -> Optional[tuple]:
+    """The kept note of the file's grid (``_file_grids``). None when there is none (work kept by an earlier
+    version) or it is malformed, including an affine that is not a usable matrix: the layer is then carried by a
+    turn like any other."""
+    try:
+        _require(type(value["accepted"]) is bool, "accepted")
+        affine = _matrix(value["affine"])
+        _require(np.array_equal(affine[3], (0.0, 0.0, 0.0, 1.0))
+                 and int(np.linalg.matrix_rank(affine[:3, :3])) == 3, "affine")
+        return tuple(_shape3(value["shape"])), affine, value["accepted"]
+    except Exception:
+        return None
 
 
 def _state_of(entry: Any) -> Dict[str, Any]:
@@ -321,6 +348,8 @@ def _from_of(source: Any) -> Dict[str, Any]:
         _int(source["size"])
         _int(source["mtime"])
         _require(source["kind"] in ("image", "label", "overlay", "underlay"), "kind")
+        if source.get("affine") is not None:  # an underlay that lies on a scan by its voxels
+            _matrix(source["affine"])
     return dict(source)
 
 
@@ -355,7 +384,7 @@ def _source_of(entry: Any) -> Dict[str, Any]:
     return {
         "key": entry["key"], "id": entry["id"], "kept": entry, "layer": probe, "source": source,
         "selected": entry["selected"], "carried": bool(entry.get("carried")), "nifti": bool(entry.get("nifti")),
-        "target": target, "failed": False, **_state_of(entry),
+        "on_scan": bool(entry.get("on_scan")), "target": target, "failed": False, **_state_of(entry),
     }
 
 
@@ -445,12 +474,15 @@ class KeepingMixin:
         """The voxels of a layer may be other ones: they are copied again (constant time)."""
         counts = self.__dict__.setdefault("_layer_voxels", {})
         counts[layer_id] = counts.get(layer_id, 0) + 1
+        self.__dict__.get("_label_values_cache", {}).pop(layer_id, None)
+        self._tiles_changed(layer_id)
         self._keep_mark()
 
     def _keep_changed_in_place(self, layer_id: str) -> None:
-        """An extension changed the voxels of a layer: it is not what its source holds any more."""
+        """An extension changed the voxels of a layer: it is not what its source holds any more. The change
+        itself was counted before it was drawn (``_forget_scan_histogram``)."""
         self.__dict__.get("_layer_source", {}).pop(layer_id, None)
-        self._keep_voxels_changed(layer_id)
+        self._keep_mark()
 
     # ----- the study comes -----
 
@@ -717,16 +749,21 @@ class KeepingMixin:
             self._layers.reserved.add(lid)
             park["layers"].append(layer)
             report.add(lid)
+            image = record["drawn_on"]  # None: it never belonged to an image
+            if isinstance(image, str):
+                dicts.setdefault("_label_images", {})[lid] = image
+            elif image is False:
+                sets.setdefault("_label_image_unknown", set()).add(lid)
             for name, value in (("_layer_data", record["data"]), ("_layer_keys", record["key"]),
                                 ("_layer_kept", record["kept"]), ("_layer_label_names", record["names"]),
                                 ("_layer_custom_colors", record["colors"]),
                                 ("_layer_extra_indices", record["added"]),
                                 ("_layer_active_index", record["active"]), ("_layer_lut_source", record["lut"]),
-                                ("_layer_3d", record["three_d"])):
+                                ("_layer_3d", record["three_d"]), ("_layer_grid", record["grid"])):
                 if name == "_layer_data" or value:  # nothing is made for what the layer does not have
                     dicts.setdefault(name, {})[lid] = value
             for name, value in (("_layer_dirty", record["unsaved"]), ("_layer_carried", record["carried"]),
-                                ("_nifti_layer_ids", record["nifti"])):
+                                ("_nifti_layer_ids", record["nifti"]), ("_layer_on_scan", record["on_scan"])):
                 if value:
                     sets.setdefault(name, set()).add(lid)
             if record["selected"] and layer.editable and self._selected_layer_id is None:
@@ -790,7 +827,9 @@ class KeepingMixin:
             return
         for record in study.pending.values():
             layer, source = record["layer"], record["source"]
-            if self._turn_layer(layer, layer.space, was, source, bool(record["kept"].get("nifti")), set(), at):
+            if self._turn_layer(layer, layer.space, was, source, bool(record["kept"].get("nifti")), set(), at,
+                                record["on_scan"]):
+                record["again"] = self._turn_by_selection
                 carried = record["carried"] or not np.array_equal(
                     layer.affine, _matrix(record["kept"].get("affine", layer.affine)))
                 record["carried"] = carried
@@ -863,6 +902,18 @@ class KeepingMixin:
                            type(exc).__name__, exc)
             return
         of_scan = source["type"] == "scan"
+        alone, over = self._scan_alphas()
+        if "scan_alpha" in kept:
+            try:
+                alone = check_alpha(kept.get("scan_alpha_before", alone))
+                over = check_alpha(kept["scan_alpha"])
+            except ValueError as exc:
+                logger.warning("Kept work: scan opacity: %s", exc)
+        else:
+            # Older work kept the scan's overlay style here. Only the window was the underlay's.
+            style = vars(DisplayStyle(interpolation="nearest", window=style.get("window")))
+            self._apply_look_chosen("underlay", False)
+            over = DEFAULT_SCAN_ALPHA_OVER_UNDERLAY
         for name in _STYLE_STATE:
             if name in style:
                 value = style[name]
@@ -874,10 +925,12 @@ class KeepingMixin:
         self._ul_visible = bool(kept.get("visible", True))
         self._ul_file = None if of_scan else source["path"]
         self._ul_choice = (source["scan"], source["reco"]) if of_scan else (-1, 0)
+        self._restore_scan_alphas(alone, over)
         self._ul_note = study.underlay_wait = source
         if of_scan:
             self._emit_viewer_event("underlay_changed", scan_id=source["scan"], reco_id=source["reco"])
         else:
+            study.underlay_key = self._underlay_space_key()
             study.waiting.appendleft({"underlay": True, "source": source})
         self._refresh_space_lock()
 
@@ -919,11 +972,14 @@ class KeepingMixin:
         """``shown["underlay"]`` of the present state."""
         old = study.shown.get("underlay")
         park = self._park
-        if park is not None and not park["ready"] and "style" in park:
+        shared = park is not None and park.get("shared_underlay")
+        if park is not None and not park["ready"] and not shared and "style" in park:
             state, style = park["underlay"], park["style"]
-        elif self._external_name is None:
+            alone, over = park["scan_alphas"]
+        elif self._external_name is None or shared:
             state = {name: getattr(self, name) for name in _UNDERLAY_STATE}
             style = {name: getattr(self._ul_style, name) for name in _STYLE_STATE}
+            alone, over = self._scan_alphas()
         else:
             return old
         choice = state.get("_ul_choice")
@@ -936,7 +992,7 @@ class KeepingMixin:
                 return study.held_underlay
             source = {"type": "scan", "scan": int(choice[0]), "reco": int(choice[1])}
         return {**old, "from": dict(source), "visible": bool(state.get("_ul_visible", True)),
-                "style": _plain(style)}
+                "style": _plain(style), "scan_alpha_before": alone, "scan_alpha": over}
 
     # ----- reading the sources -----
 
@@ -953,18 +1009,21 @@ class KeepingMixin:
         study.busy = True
         try:
             while study is self._keep:
+                park = self._park
+                shared = park is not None and park.get("shared_underlay")
                 if study.inbox:
                     record, result = study.inbox[0]
                     if record.get("underlay"):
-                        park = self._park
-                        if self._external_name is not None or (park is not None and not park["ready"]):
+                        parked = self._external_name is not None or (park is not None and not park["ready"])
+                        if parked and not shared and study.underlay_wait is record["source"]:
                             break
                     elif not self._keep_stage_clear():
                         break
                     study.inbox.popleft()
                     study.loading = study.job = None
                     self._keep_arrive(study, record, result)
-                elif study.loading is None and study.waiting and self._keep_stage_clear():
+                elif study.loading is None and study.waiting and (
+                        self._keep_stage_clear() or (shared and study.waiting[0].get("underlay"))):
                     record = study.loading = study.waiting.popleft()
                     self._keep_read(study, record)
                 else:
@@ -1046,7 +1105,7 @@ class KeepingMixin:
                 if underlay:
                     data, affine, _partial, path = result
                     self._ul_file = path
-                    self._ul_note = {**record["source"], "path": os.path.abspath(path)}
+                    self._ul_note = {**record["source"], "path": os.path.abspath(path), "restored": True}
                     self._install_underlay(data, affine)
                     self._keep_underlay_done(study, record["source"], None)
                     self._emit_viewer_event("underlay_changed", scan_id=None, reco_id=None, path=str(path))
@@ -1077,10 +1136,29 @@ class KeepingMixin:
         while lid in self._layers.ids() or lid in self._layers.reserved:
             lid += "+"
         frames = int(data.shape[3]) if data.ndim >= 4 else 1
+        own = affine
         if record["carried"] and path is not None:  # moved into another Space: the file's affine is not it
             affine = probe.affine
+        on_scan, transform = record["on_scan"], probe.transform
+        laid = None
+        if record["nifti"] and path is not None and probe.space == base.space and (on_scan or not record["carried"]):
+            laid = self._lay_on_scan(data.shape, own, self._orientation())
+        if laid is not None and not on_scan:  # kept by an earlier version: it stays; on the scan it follows
+            on_scan = np.allclose(laid[0], own, rtol=0.0, atol=1e-3)
+        elif laid is not None and not np.allclose(laid[0], affine, rtol=0.0, atol=1e-6):
+            link = laid[0] @ np.linalg.inv(affine)  # e.g. the flips of that time: they are not kept
+            affine = laid[0]
+            transform = None if transform is None else link @ transform @ np.linalg.inv(link)
+        overlay = path is not None and record["source"].get("kind") == "overlay"
+        if overlay and record.get("again") and probe.space == base.space:  # turned before it was there
+            placed = self._lay_on_scan(data.shape, own, self._orientation())
+            if placed is not None:
+                link = placed[0] @ np.linalg.inv(affine)
+                affine = placed[0]
+                transform = None if transform is None else link @ transform @ np.linalg.inv(link)
         layer = dataclasses.replace(
-            probe, id=lid, shape=data.shape, affine=np.array(affine, dtype=float), dtype=str(data.dtype),
+            probe, id=lid, shape=data.shape, affine=np.array(affine, dtype=float), transform=transform,
+            dtype=str(data.dtype),
             frames=frames, fixed_frame=min(probe.fixed_frame, frames - 1), nbytes=int(data.nbytes),
             threshold=None if record["target"] is not None else probe.threshold)
         for name, value in (("_layer_data", data), ("_layer_keys", record["key"]), ("_layer_kept", record["kept"]),
@@ -1095,8 +1173,12 @@ class KeepingMixin:
         self.__dict__.setdefault("_layer_source", {})[lid] = note
         if partial:
             self.__dict__.setdefault("_layer_partial", set()).add(lid)
-        if record["carried"]:
+        if record["carried"] or on_scan:
             self._layer_carried.add(lid)
+        if on_scan:
+            self._on_scan_ids().add(lid)
+        if on_scan or overlay:
+            self._keep_file_grid(lid, data.shape, own, accepted=overlay)
         if record["nifti"]:
             self.__dict__.setdefault("_nifti_layer_ids", set()).add(lid)
         if layer.space != base.space:
@@ -1153,7 +1235,8 @@ class KeepingMixin:
         if self._external_name is None:
             own = self.__dict__
             out += [(lay, own, own, own) for lay in list(self._layers)[1:]]
-        return out
+        # Omit temporary overlays before assigning keys, copying voxels or recording left-out names.
+        return [item for item in out if not isinstance(item[0], TemporaryLayer)]
 
     def _keep_collect_layers(self, study: _Study, leaving: bool) -> Tuple[list, Dict[str, np.ndarray]]:
         """The entries of the kept layers and the voxel copies of the label layers among them."""
@@ -1220,11 +1303,16 @@ class KeepingMixin:
             affine, carried = layer.affine, has("_layer_carried")
             if self._layer_turn_from is not None:  # the new volume is not there: written as it will lie
                 moved = self._turned(dataclasses.replace(layer, transform=transform), str(own_space),
-                                     self._layer_turn_from, source, has("_nifti_layer_ids"))
+                                     self._layer_turn_from, source, has("_nifti_layer_ids"),
+                                     on_scan=has("_layer_on_scan"), own=of("_layer_grid"))
                 if moved is not None:
                     affine, transform, carried = moved[0], moved[1], carried or moved[2]
             entry = dict(of("_layer_kept") or {})
             entry.pop("from", None)
+            entry.pop("on_scan", None)
+            entry.pop("grid", None)
+            if has("_layer_on_scan"):
+                entry["on_scan"] = True
             entry.update(
                 key=key, id=lid, name=layer.name, space=str(own_space), affine=_plain(affine),
                 frames=layer.frames, frame_policy=layer.frame_policy, fixed_frame=layer.fixed_frame,
@@ -1242,6 +1330,12 @@ class KeepingMixin:
             if voxels:
                 entry.update(shape=_plain(data.shape), dtype=str(data.dtype),
                              unsaved=has("_layer_dirty") or stale, painted_last=ids.get("_paint_last") == lid)
+                entry.pop("drawn_on", None)
+                if not has("_label_image_unknown"):
+                    entry["drawn_on"] = of("_label_images")
+                grid = of("_layer_grid")
+                if grid is not None:  # its source is not kept: a selection asks its place from this
+                    entry["grid"] = {"shape": list(grid[0]), "affine": _plain(grid[1]), "accepted": grid[2]}
             else:
                 study.sourced = True
                 threshold, target = layer.threshold, layer.threshold_layer
@@ -1283,6 +1377,7 @@ class KeepingMixin:
         entries: list = []
         masks: Dict[str, np.ndarray] = {}
         for roi, active in sorted(rois, key=lambda item: item[0].get("seq", 0)):
+            roi = self._nifti_roi_in_file(roi)  # a correction applied to the view only is not kept
             mask = roi["mask"]
             if mask is None or roi.get("grid") is None:
                 continue
@@ -1386,7 +1481,8 @@ class KeepingMixin:
         self._keep_sources_step()
         try:
             study, saved = self._keep, False
-            if (study is not None and self._paint_stroke is None  # never in a stroke
+            # never in a stroke, nor while Reorient... is open: what is due stays due
+            if (study is not None and self._paint_stroke is None and self._nifti_start is None
                     and ((study.changed and time.monotonic() - study.collected >= _INTERVAL)
                          or (self._keep_failing(study) is not None
                              and time.monotonic() - study.collected >= _RETRY))):
@@ -1398,6 +1494,22 @@ class KeepingMixin:
             logger.warning("Kept work: not saved", exc_info=True)
         self._keep_say()
         self._keep_watch()
+
+    def _keep_due_now(self) -> bool:
+        """Write what is due and wait for it. False: a save is still at work after ``_CLOSE_TIMEOUT``. True: none
+        is; a save that failed is told and tried again as any other."""
+        study = self._keep
+        if study is None:
+            return True
+        try:
+            if study.changed:
+                self._keep_save(study, leaving=True)  # with voxels whose copy would wait for its time
+            if study.saver is not None:
+                study.saver.flush(_CLOSE_TIMEOUT)
+        except Exception:
+            study.changed = True
+            logger.warning("Kept work: not saved", exc_info=True)
+        return study.saver is None or not study.saver.busy()
 
     def _keep_failing(self, study: Optional[_Study]) -> Optional[work_store.SaveState]:
         """The state of the saver while the last save of ``study`` failed, else None."""
@@ -1461,6 +1573,7 @@ class KeepingMixin:
         study = self._keep
         if study is None:
             return
+        self._nifti_reorient_stop()  # a preview is never saved
         failed: Optional[work_store.SaveState] = None
         try:
             self._keep_save(study, leaving=True)
@@ -1694,6 +1807,7 @@ class KeepingMixin:
         """The present state is on the disk when this returns; raises when it is not."""
         if self._paint_stroke is not None:
             self.on_viewer_paint_release()
+        self._nifti_reorient_stop()  # a preview is never saved
         self._keep_save(study, leaving=True, whole=True)
         if not study.keeping:
             raise work_store.WorkRefused(study.why)
@@ -1807,6 +1921,7 @@ class KeepingMixin:
         self._keep, self._keep_note, self._roi_reserved, self._keep_subject = None, "", frozenset(), None
         self._keep_clear_screen()
         self._set_pose_hand(hand)  # set before the first picture is asked for
+        self._subject_fresh = True  # the layers come back in the pose of the work, not from the one in use
         self._keep_opening = True
         try:
             self._keep_open(path, store=study.store)

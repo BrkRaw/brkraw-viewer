@@ -17,6 +17,7 @@ from ..workers.protocol import (
     LoadVolumeResult,
     TimecourseRequest,
     TimecourseResult,
+    RegistryProgress,
     RegistryRequest,
     RegistryResult,
     ReleaseSharedRequest,
@@ -36,6 +37,7 @@ class WorkerManager:
         on_volume_result: Optional[Callable[[LoadVolumeResult], None]] = None,
         on_timecourse_result: Optional[Callable[[TimecourseResult], None]] = None,
         on_registry_result: Optional[Callable[[RegistryResult], None]] = None,
+        on_registry_progress: Optional[Callable[[RegistryProgress], None]] = None,
         on_full_load_progress: Optional[Callable[[FullLoadProgress], None]] = None,
         on_full_load_result: Optional[Callable[[FullLoadResult], None]] = None,
     ) -> None:
@@ -48,6 +50,7 @@ class WorkerManager:
         self._on_volume_result = on_volume_result
         self._on_timecourse_result = on_timecourse_result
         self._on_registry_result = on_registry_result
+        self._on_registry_progress = on_registry_progress
         self._on_full_load_progress = on_full_load_progress
         self._on_full_load_result = on_full_load_result
         # Full load checks this flag per block (the worker is busy and cannot read a message).
@@ -55,6 +58,9 @@ class WorkerManager:
         # Set by the worker while a hook call runs that cannot be interrupted: Cancel then restarts the worker.
         self._blocking_event = multiprocessing.Event()
         self._full_job_id: Optional[str] = None
+        # Ends the search of a folder for studies; the jobs that run, to answer them when the worker is restarted.
+        self._registry_cancel = multiprocessing.Event()
+        self._registry_jobs: dict[str, RegistryRequest] = {}
 
     @property
     def log_queue(self) -> multiprocessing.Queue:
@@ -68,7 +74,8 @@ class WorkerManager:
             return
         self._worker = multiprocessing.Process(
             target=run_worker,
-            args=(self._input_queue, self._output_queue, self._log_queue, self._cancel_event, self._blocking_event),
+            args=(self._input_queue, self._output_queue, self._log_queue, self._cancel_event, self._blocking_event,
+                  self._registry_cancel),
             daemon=True,
         )
         self._worker.start()
@@ -100,7 +107,7 @@ class WorkerManager:
 
     def _log_result(self, result: object) -> None:
         """Debug log: one line when a load ends, with the time since it was sent."""
-        if isinstance(result, FullLoadProgress):
+        if isinstance(result, (FullLoadProgress, RegistryProgress)):
             return
         job = getattr(result, "job_id", None)
         began = self.__dict__.get("_debug_began", {}).pop(job, None)
@@ -116,9 +123,17 @@ class WorkerManager:
         if isinstance(request, FullLoadRequest):
             self._cancel_event.clear()  # a Cancel pressed for an earlier load must not stop this one
             self._full_job_id = request.job_id
+        if isinstance(request, RegistryRequest):
+            if request.action == "find":
+                self._registry_cancel.clear()
+            self._registry_jobs[request.job_id] = request
         if debug_log.on():
             self._log_request(request)
         self._input_queue.put(request)
+
+    def cancel_registry_find(self) -> None:
+        """Stop looking for studies in a folder. The worker asks between two folders and between two studies."""
+        self._registry_cancel.set()
 
     def cancel_full_load(self) -> None:
         """Stop the running Full load. It leaves no partial file.
@@ -150,6 +165,9 @@ class WorkerManager:
         logger.info("Worker restarted: an uninterruptible hook call was cancelled.")
         if job is not None and self._on_full_load_result:
             self._on_full_load_result(FullLoadResult(job_id=job, cancelled=True))
+        for request in [r for r in self._registry_jobs.values() if r not in pending]:  # they ended with the process
+            self._handle_result(RegistryResult(
+                job_id=request.job_id, action=request.action, error="stopped with the canceled load; try again"))
 
     def check_results(self) -> None:
         while True:
@@ -182,7 +200,12 @@ class WorkerManager:
             if self._on_full_load_result:
                 self._on_full_load_result(result)
             return
+        if isinstance(result, RegistryProgress):
+            if self._on_registry_progress:
+                self._on_registry_progress(result)
+            return
         if isinstance(result, RegistryResult):
+            self.__dict__.setdefault("_registry_jobs", {}).pop(getattr(result, "job_id", None), None)
             if self._on_registry_result:
                 self._on_registry_result(result)
             return

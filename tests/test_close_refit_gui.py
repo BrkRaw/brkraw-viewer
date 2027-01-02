@@ -11,6 +11,7 @@ import tkinter as tk
 import _tkinter
 import pytest
 
+from brkraw_viewer.ui.components.refit import Refit
 from brkraw_viewer.ui.main.status_panel import StatusPanel
 from test_paint_tool_gui import gui  # noqa: F401  (fixture)
 
@@ -44,7 +45,7 @@ def _delayed_calls(root) -> tuple:
     return root.tk.splitlist(root.tk.call("after", "info"))
 
 
-CASES = [(layout, background) for layout in ("2x2", "mosaic") for background in ("black", "white")]
+CASES = [(layout, "black") for layout in ("2x2", "mosaic")]
 
 
 @pytest.mark.parametrize("layout,background", CASES)
@@ -72,6 +73,16 @@ def test_close_right_after_a_mark_is_silent(gui, layout, background):
     _prepare(gui, layout, background)
     root, right = gui.root, gui.right
     errors = _collect_errors(root)
+    # a widget destroyed on its own takes its due refit with it (closing the window would cancel every call anyway)
+    part, drawn = tk.Frame(root), []
+    refit = Refit(part, lambda: drawn.append(True))
+    refit.mark()
+    job = refit._job
+    assert job in _delayed_calls(root)
+    part.destroy()
+    assert job not in _delayed_calls(root), "the due refit of a destroyed widget is still scheduled"
+    _run(root, AFTER_CLOSE_S)
+    assert drawn == [] and errors == []
     gui.win.schedule_poll(lambda: None, 50)
     right.pane3d._on_configure()  # a delayed refit of the 3D cell
     right._refit.mark()

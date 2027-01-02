@@ -154,7 +154,6 @@ def test_gif_with_more_than_256_colors_is_reported_lossy(tmp_path):
     info = {}
     mv.write_movie(frames, tmp_path / "m.gif", "gif", info=info)
     assert info["lossless"] is False
-    assert "use APNG for lossless" in mv.GIF_WARNING
     apng = {}
     mv.write_movie(frames, tmp_path / "m.png", "apng", info=apng)
     assert apng["lossless"] is True and all(np.array_equal(a, b) for a, b in zip(frames, _read(tmp_path / "m.png")))
@@ -319,11 +318,25 @@ def test_dialog_exports_every_frame_exactly(store, gui, tmp_path, label, suffix)
     dlg.start(path=target)
     assert gui.pump(lambda: dlg.result is not None or "Error" in dlg._msg.cget("text"), 20.0), dlg._msg.cget("text")
     assert dlg.result == target, dlg._msg.cget("text")
+    assert mv.GIF_WARNING not in dlg._msg.cget("text")
     got = _read(target)
     assert len(got) == N
     for want, back in zip(expected, got):
         assert back.shape == want.shape and np.array_equal(back, want)
     assert right._frame_var.get() == origin  # the viewer is back on the frame it showed
+    dlg.destroy()
+
+
+def test_dialog_reports_color_reduction_with_the_saved_file(store, gui, tmp_path, monkeypatch):
+    dlg = gui.right.open_movie_dialog()
+    dlg._fmt.set("GIF")
+    dlg._scale.set(1)
+    rng = np.random.default_rng(1)
+    monkeypatch.setattr(dlg._src, "grab", lambda view: rng.integers(0, 256, size=(20, 20, 3), dtype=np.uint8))
+    dlg.start(path=str(tmp_path / "colors.gif"))
+    assert gui.pump(lambda: dlg.result is not None, 20.0)
+    assert "colors.gif" in dlg._msg.cget("text")
+    assert mv.GIF_WARNING in dlg._msg.cget("text")
     dlg.destroy()
 
 
@@ -339,7 +352,7 @@ def test_dialog_cancel_removes_the_partial_file(store, gui, tmp_path):
     dlg.destroy()
 
 
-def test_dialog_offers_the_frame_range_and_the_note(store, gui, tmp_path):
+def test_dialog_offers_the_frame_range_and_export_tooltips(store, gui, tmp_path):
     dlg = gui.right.open_movie_dialog()
     dlg._start.set(2)
     dlg._end.set(3)
@@ -347,10 +360,11 @@ def test_dialog_offers_the_frame_range_and_the_note(store, gui, tmp_path):
     dlg.start(path=str(tmp_path / "r.png"))
     assert gui.pump(lambda: dlg.result is not None, 20.0)
     assert len(_read(dlg.result)) == 2
-    assert "replication" in dlg._note.cget("text") and "smooth" in dlg._note.cget("text")
-    dlg._fmt.set("GIF")
-    dlg._format_changed()
-    assert mv.GIF_WARNING in dlg._gif_note.cget("text")
+    assert dlg._scale_tip.widget is dlg.scale_spin
+    assert "without smoothing" in dlg._scale_tip.text
+    assert dlg._format_tip.widget is dlg.format_box
+    assert "GIF" in dlg._format_tip.text and "256 colors" in dlg._format_tip.text
+    assert int(dlg.progress.grid_info()["row"]) == int(dlg.scale_spin.grid_info()["row"]) + 1
     dlg.destroy()
 
 

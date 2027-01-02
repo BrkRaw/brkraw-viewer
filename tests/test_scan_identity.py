@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from test_hook_frames import env  # noqa: F401  (fixture: controller on a 4D phantom)
+import nibabel as nib
+import numpy as np
+
+from test_roi_timecourse import env  # noqa: F401  (fixture: controller on a 4D phantom)
 
 
 def _with_visu(env, params):
@@ -36,8 +39,52 @@ def test_none_without_scan(env):
     assert env.viewer_api.scan_identity() is None
 
 
-def test_external_image(env):
-    env._external_name = "demo"
+def _nifti(folder, name):
+    path = folder / name
+    nib.save(nib.Nifti1Image(np.arange(96, dtype=np.float32).reshape(6, 4, 4), np.eye(4)), str(path))
+    return path
+
+
+def _identity(path):
+    return {"external": path.name, "path": str(path)}
+
+
+def test_array_has_no_path_also_after_a_file(env, tmp_path):
+    first = _nifti(tmp_path, "a.nii.gz")
+    env.nifti_show(first)
+    assert env.viewer_api.scan_identity() == _identity(first)
+    env.viewer_api.open_external(np.zeros((4, 4, 4)), np.eye(4), name="demo")
     assert env.viewer_api.scan_identity() == {"external": "demo", "path": None}
-    env._external_path = "/x/y.nii"
-    assert env.viewer_api.scan_identity() == {"external": "demo", "path": "/x/y.nii"}
+
+
+def test_open_file_and_folder_give_the_path_then_none_after_close(env, tmp_path):
+    first, second = _nifti(tmp_path, "a.nii"), _nifti(tmp_path, "b.nii.gz")
+    env.action_close_dataset()  # with no dataset open, the selected file is shown at once
+    env.open_nifti_file(first)
+    assert env.viewer_api.scan_identity() == _identity(first)
+    env.open_nifti_folder(tmp_path, select=second)
+    assert env.viewer_api.scan_identity() == _identity(second)
+    env.viewer_api.close_external()
+    assert env.viewer_api.scan_identity() is None
+
+
+def test_second_file_then_the_scan_again_after_close(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(env.dataset, "reco_entries", lambda sid: [(1, "001")])
+    scan = env.viewer_api.scan_identity()
+    assert scan["scan_id"] == 1
+    first, second = _nifti(tmp_path, "a.nii"), _nifti(tmp_path, "b.nii")
+    env.nifti_show(first)  # "Show as image" and a click in the NIfTI list
+    env.nifti_show(second)
+    assert env.viewer_api.scan_identity() == _identity(second)
+    env.viewer_api.close_external()
+    assert env.viewer_api.scan_identity() == scan
+
+
+def test_path_is_there_when_the_image_change_is_told(env, tmp_path):
+    first, second = _nifti(tmp_path, "a.nii"), _nifti(tmp_path, "b.nii")
+    seen = []
+    for event in ("viewer_ready", "external_opened"):
+        env.viewer_api.events.subscribe(event, lambda **kw: seen.append(env.viewer_api.scan_identity()))
+    env.nifti_show(first)
+    env.nifti_show(second)
+    assert seen == [_identity(first)] * 2 + [_identity(second)] * 2

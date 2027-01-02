@@ -3,10 +3,9 @@
 
 What it changes (and nothing else):
 
-- ``pyproject.toml``: ``version``, the ``Development Status`` classifier (if present) and
-  both engine pins ``brkraw-viewer-accel==<version>`` (``[project].dependencies``,
-  whose environment marker is kept, and the ``[accel]`` extra)
-- ``src/accel/pyproject.toml`` and ``src/accel/Cargo.toml``: the accelerator version
+- ``pyproject.toml``: ``version`` and the ``Development Status`` classifier (if present);
+  the name ``brkraw-viewer-accel`` anywhere in it is refused, because the engine is inside the package
+- ``src/accel/pyproject.toml`` and ``src/accel/Cargo.toml``: the engine's version
   (Cargo form in ``Cargo.toml``: 0.6.0b4 -> 0.6.0-beta.4)
 - ``src/accel/src/lib.rs``: the engine's ``__version__`` line
 - ``src/brkraw_viewer/__init__.py``: ``__version__`` (only if the file defines it)
@@ -120,15 +119,13 @@ def update_pyproject(text: str, version: str) -> str:
     return text
 
 
-def update_accel_pin(text: str, version: str) -> str:
-    """Write ``version`` into both engine pins; refuse when one of them is missing."""
-    pins = _verify.find_accel_pins(text)
-    for what, span in pins:
-        if span is None:
-            raise ReleasePrepError(f"Could not find {what}.")
-    # From the end of the file, so that the earlier span stays valid.
-    for _what, (start, end) in sorted(pins, key=lambda pin: pin[1], reverse=True):
-        text = text[:start] + version + text[end:]
+def refuse_engine_name(text: str) -> str:
+    """The text itself; refuse one that names the separate engine package of 0.6.0."""
+    name = _verify.engine_name(text)
+    if name:
+        raise ReleasePrepError(
+            f"{PYPROJECT_REL} names {name!r}, but the engine is inside the package; remove the name."
+        )
     return text
 
 
@@ -311,7 +308,7 @@ def plan_release(
         raise ReleasePrepError(f"The version is already {version}.")
 
     new: Dict[str, str] = {
-        PYPROJECT_REL: update_accel_pin(update_pyproject(old[PYPROJECT_REL], version), version),
+        PYPROJECT_REL: update_pyproject(refuse_engine_name(old[PYPROJECT_REL]), version),
         NOTES_REL: update_release_notes(old[NOTES_REL], version, date),
     }
     for rel, update in (

@@ -48,18 +48,21 @@ GILJOBY_SITE=/path/to/site tools/test-env/run_suite.sh \
 
 ### The engine wheel
 
-`pyproject.toml` pins the Rust 3D engine, `brkraw-viewer-accel`, on Python 3.10 and newer, and the image has
-no Rust. While the pinned version is not on the index the sessions read (PyPI), the sessions on Python 3.10
-and newer (`unit-3.10`, `unit-3.11`, `unit-3.12` and `gui-3.11`) need a wheel of it in a folder:
+The Rust 3D engine is one compiled file inside the package (`brkraw_viewer/_accel.abi3.so`), and the image has
+no Rust. The sessions on Python 3.10 and newer (`unit-3.10`, `unit-3.11`, `unit-3.12` and `gui-3.11`) run with
+the engine and need a folder with one wheel that holds it: the wheel that maturin makes from `src/accel`, or a
+platform wheel of brkraw-viewer. It is never taken from an index.
 
 ```bash
 VIEWER_TEST_WHEELS=/path/to/wheels GILJOBY_SITE=/path/to/site tools/test-env/run_suite.sh unit-3.12-pytest8
 ```
 
-`run_suite.sh` binds the folder into the image and `noxfile.py` adds it as `--find-links` to the installation.
-The `unit-3.9` sessions do not need it. Once the pinned version is on that index, leave the variable unset.
-For a session on Python 3.10 or newer, a value that is no folder, or a folder without a wheel of the pinned
-version, stops the run with exit status 3 before the suite.
+`run_suite.sh` binds the folder into the image. `noxfile.py` builds the wheel of `HEAD`, puts the compiled file
+of the given wheel into it (`scripts/build_accel.py`) and installs the result, so the Python code under test is
+always that of `HEAD`. The `unit-3.9` sessions run without the engine and do not need the folder. For the other
+sessions a missing value, or a folder without exactly one such wheel of the version of `HEAD`, stops the run
+with exit status 3 before the suite. Outside the image, `noxfile.py` without `VIEWER_TEST_WHEELS` builds the
+engine from `src/accel` when Rust is installed.
 
 Build the wheel from `src/accel` on a machine with Rust (`cargo`) and Python 3.10 or newer (as a scheduler
 job on a cluster), from the repository root:
@@ -141,8 +144,8 @@ there, so read the log before blaming the code.
 None expected in OS, Tk and fonts; this is to be confirmed by running `tkprobe.py` on the CI runner. Python
 patch versions differ (deadsnakes and Ubuntu here, `actions/setup-python` there), packages are installed with
 uv instead of pip, and the groups of GUI tests differ (above). The CI installs brkraw from a git tag and,
-except on Python 3.9, builds the engine from `src/accel` before it installs the viewer; the sessions do not
-build the engine: they take it from the index or from `VIEWER_TEST_WHEELS`. CI's `release-tools`, `accel`, `ecosystem-contract`, `windows-shm` and `gui-slow` jobs have
+except on Python 3.9, builds the engine from `src/accel` into the checkout and installs that editable; the
+sessions take the engine from `VIEWER_TEST_WHEELS` and install a wheel. CI's `release-tools`, `accel`, `ecosystem-contract`, `windows-shm` and `gui-slow` jobs have
 no session here.
 
 ## Fallback (described only, not built)

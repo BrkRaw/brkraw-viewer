@@ -137,54 +137,61 @@ def test_nifti_file_dialog_cancel_does_nothing(gui, monkeypatch):
     assert calls == []
 
 
-def test_underlay_row_shows_the_source_combo_above_the_style_controls(gui, monkeypatch):
-    ctrl, box = gui.ctrl, gui.layers
-    monkeypatch.setattr(ctrl, "underlay_options", lambda: list(OPTIONS))
-    assert not box.source_frame.winfo_manager()
-    _install_underlay(gui)
-    ids = list(box.tree.get_children())
-    assert ids[-1] == "__underlay__"  # the bottom row of the list
-    assert not box.source_frame.winfo_manager()  # only while the underlay row is selected
-    box.tree.selection_set("__underlay__")
-    gui.root.update()
-    assert box.source_frame.winfo_manager()
-    assert list(box.underlay_combo.cget("values")) == ["none"] + [o["label"] for o in OPTIONS]
-    assert int(box.source_frame.grid_info()["row"]) < int(box.cmap_combo.master.master.grid_info()["row"])
-    box.tree.selection_set(ids[0])  # another row: the Source combo goes away
-    gui.root.update()
-    assert not box.source_frame.winfo_manager()
-
-
-def test_source_combo_none_removes_the_underlay_and_a_scan_replaces_it(gui, monkeypatch):
-    ctrl, box = gui.ctrl, gui.layers
-    monkeypatch.setattr(ctrl, "underlay_options", lambda: list(OPTIONS))
+def test_underlay_row_has_no_source_list(gui):
+    box = gui.layers
     _install_underlay(gui)
     box.tree.selection_set("__underlay__")
     gui.root.update()
-    chosen = []
-    monkeypatch.setattr(ctrl, "set_underlay", lambda sid, rid=1: chosen.append((sid, rid)))
-    box.underlay_var.set("S1 R1 PhantomA")
-    box.underlay_combo.event_generate("<<ComboboxSelected>>")
-    gui.root.update()
-    assert chosen == [(1, 1)]
-    box.underlay_var.set("none")
-    box.underlay_combo.event_generate("<<ComboboxSelected>>")
-    gui.root.update()
-    assert ctrl.underlay_choice is None
-    assert "__underlay__" not in box.tree.get_children()
-    assert not box.source_frame.winfo_ismapped()
+    assert box.selected_layer == "__underlay__"
+    assert "Source" not in [str(w.cget("text")) for w in _walk(box._style_parent) if isinstance(w, ttk.Label)]
+    for attr in ("source_frame", "underlay_combo", "underlay_var", "_underlay_synced",
+                 "_refresh_underlay", "_on_underlay_select"):
+        assert not hasattr(box, attr)
 
 
-def test_one_underlay_at_most(gui, monkeypatch):
-    ctrl = gui.ctrl
-    monkeypatch.setattr(ctrl, "_request_underlay", lambda: None)
-    monkeypatch.setattr(ctrl, "underlay_options", lambda: list(OPTIONS))
-    monkeypatch.setattr(ctrl.dataset, "scan_entries", lambda: [(1, "1"), (2, "2")])
+def test_scan_right_click_replaces_the_underlay_chosen_by_plus(gui, monkeypatch):
+    ctrl, box, sb = gui.ctrl, gui.layers, gui.win.sidebar
+    scans = [(1, "A"), (2, "B")]
+    monkeypatch.setattr(ctrl.dataset, "scan_entries", lambda: scans)
     monkeypatch.setattr(ctrl.dataset, "reco_entries", lambda sid: [(1, "1")])
-    ctrl.on_viewer_underlay_select("S1 R1 PhantomA")
+    sb.set_scan_list(scans)
+    before = box.tree.get_children()
+    _invoke(_submenu(box.build_add_menu(), "Underlay"), "S1 R1")
+    gui.root.update()
     assert ctrl.underlay_choice == {"scan_id": 1, "reco_id": 1}
-    ctrl.on_viewer_underlay_select("S2 R1 PhantomB")  # replaces, never adds
+    assert box.tree.get_children() == before + ("__underlay__",)
+    assert box.tree.set("__underlay__", "name") == "S1 R1"
+
+    posted = []
+    monkeypatch.setattr("brkraw_viewer.ui.main.sidebar.post_menu", lambda menu, *, at: posted.append(menu))
+    x, y, _, h = sb.tree.bbox("s2", "protocol")
+    sb.tree.event_generate("<Button-3>", x=x + 5, y=y + h // 2)
+    assert posted == [sb._row_menu]
+    _invoke(posted[0], "Use as underlay")
+    gui.root.update()
     assert ctrl.underlay_choice == {"scan_id": 2, "reco_id": 1}
+    assert box.tree.get_children() == before + ("__underlay__",)
+    assert box.tree.set("__underlay__", "name") == "S2 R1"
+
+
+def test_left_click_on_another_scan_keeps_the_underlay_row(gui, monkeypatch):
+    ctrl, box, sb = gui.ctrl, gui.layers, gui.win.sidebar
+    monkeypatch.setattr(ctrl.dataset, "reco_entries", lambda sid: [(1, "1")])
+    sb.set_scan_list([(1, "A"), (2, "B"), (3, "C")])
+    grid = ctrl._display_grid()
+    ctrl._add_array_layer(np.ones(grid.shape, np.float32), grid.affine, name="overlay")
+    _install_underlay(gui)
+    before = box.tree.get_children()
+    name = box.tree.set("__underlay__", "name")
+
+    x, y, _, h = sb.tree.bbox("s3", "protocol")
+    sb.tree.event_generate("<ButtonPress-1>", x=x + 5, y=y + h // 2)
+    sb.tree.event_generate("<ButtonRelease-1>", x=x + 5, y=y + h // 2)
+    gui.root.update()
+    assert ctrl.state.dataset.selected_scan_id == 3
+    assert ctrl.underlay_choice == {"scan_id": 2, "reco_id": 1}
+    assert box.tree.get_children() == before
+    assert box.tree.set("__underlay__", "name") == name
 
 
 def test_nifti_file_underlay_and_image_layer(gui, tmp_path):
@@ -251,7 +258,7 @@ def test_scan_list_right_click_menu_uses_the_scan_as_underlay(gui):
     seen = []
     sb._on_use_underlay = lambda sid, rid: seen.append((sid, rid))
     sb.set_scan_list([{"id": 1, "protocol": "A", "recos": [(1, "a"), (2, "b")]}, {"id": 2, "protocol": "B", "recos": [(1, "a")]}])
-    assert sb._row_menu.entrycget(0, "label") == "Use as underlay"
+    assert [text for _, _, text in _entries(sb._row_menu)] == ["Use as underlay", "Full load"]
     assert sb.row_ids("s2") == (2, 1) and sb.row_ids("s1r2") == (1, 2) and sb.row_ids("s1") == (1, 1)
     sb._row_target = sb.row_ids("s1r2")
     sb._row_menu.invoke(0)

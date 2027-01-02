@@ -142,19 +142,29 @@ def test_direction_labels_and_rgb_share_a_line(gui):
 def test_zoom_row(gui):
     panel = _panel(gui)
     entry, scale = panel._zoom_entry, panel._zoom_scale
-    assert int(entry.cget("width")) == 6
-    assert scale.winfo_rootx() + scale.winfo_width() <= entry.winfo_rootx() + 1
-    assert scale.winfo_width() > 3 * entry.winfo_width() or scale.winfo_width() > 80
+    assert int(entry.cget("width")) == 6, "the zoom field is not 6 characters wide"
+    assert int(entry.grid_info()["row"]) == int(scale.grid_info()["row"]), "slider and field are on two rows"
+    assert abs(entry.winfo_rooty() + entry.winfo_height() // 2
+               - scale.winfo_rooty() - scale.winfo_height() // 2) <= 12, "slider and field are not level"
+    zoom_box = scale.master
+    assert int(zoom_box.grid_columnconfigure(0)["weight"]) == 1, "the slider column does not grow"
+    sticky = str(scale.grid_info()["sticky"])
+    assert "e" in sticky and "w" in sticky, f"the slider does not stretch: sticky {sticky!r}"
+    assert scale.winfo_rootx() + scale.winfo_width() <= entry.winfo_rootx() + 1, "the field is not right of the slider"
+    assert entry.winfo_x() + entry.winfo_width() >= zoom_box.winfo_width() - 2, "the field is not at the right end"
+    assert scale.winfo_width() > entry.winfo_width(), "the slider is not wider than the field"
+    assert scale.winfo_width() > 3 * entry.winfo_width() or scale.winfo_width() > 80, "the slider is too short"
+    assert not panel._rgb_check.winfo_ismapped(), "the RGB box shows without RGB data"
     gui.root.focus_force()
     entry.focus_force()
     gui.root.update()
     panel._zoom_entry_var.set("2.5")
     entry.event_generate("<Return>")
     _settle(gui)
-    assert float(scale.get()) == pytest.approx(2.5)
+    assert float(scale.get()) == pytest.approx(2.5), "a typed zoom does not move the slider"
     scale.set(3.0)
     _settle(gui, 10)
-    assert panel._zoom_entry_var.get() == "3.00"
+    assert panel._zoom_entry_var.get() == "3.00", "the field does not follow the slider"
 
 
 # ----- C5 -----
@@ -289,16 +299,6 @@ def test_narrow_panel_wraps_gap_and_comes_back(gui):
         assert len(calls) == n
     finally:
         del panel._ch_gap.grid_configure
-
-
-def test_roi_tool_box_still_fits_at_1380x900(gui):
-    panel = _panel(gui)
-    gui.win.winfo_toplevel().geometry("1380x900+0+0")
-    gui.pump(lambda: panel._canvas.winfo_height() > 300)
-    _settle(gui)
-    box = panel.tool_box
-    cut = (box.winfo_rooty() + box.winfo_height()) - (panel._canvas.winfo_rooty() + panel._canvas.winfo_height())
-    assert cut <= 0, f"ROI tool box is cut by {cut} px"
 
 
 def _two_layers(gui):

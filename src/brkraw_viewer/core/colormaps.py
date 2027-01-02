@@ -332,17 +332,25 @@ def label_color_table(n: int) -> np.ndarray:
     return out
 
 
+def _rounded_labels(data) -> np.ndarray:
+    """Round finite label values for slices, lists and surfaces. Nonpositive indices are background."""
+    a = np.asarray(data)
+    if a.dtype.kind in "iub":
+        return a
+    out = np.rint(a)
+    return np.where(np.isfinite(out) & (out > 0), out, 0)
+
+
 def labels_rgba(values, *, alpha: float = 1.0, visible: bool = True, rules=None):
     """Color and alpha of an integer-valued plane with the automatic table: 0, negative and NaN are
     transparent. Returns ``(rgb float32 (h, w, 3), a float32 (h, w))`` like the other ``*_rgba``."""
     from .composite import transparency_mask
 
     v = np.asarray(values, dtype=np.float64)
-    finite = np.isfinite(v)
-    idx = np.where(finite, np.rint(np.where(finite, v, 0.0)), 0).astype(np.int64)
+    idx = _rounded_labels(v).astype(np.int64)
     pal = np.asarray(labeltable.PALETTE, dtype=np.float32)
     rgb = pal[(np.maximum(idx, 1) - 1) % len(pal)]
-    shown = finite & (idx > 0)
+    shown = idx > 0
     if rules:
         shown &= ~transparency_mask(v, rules)
     a = np.where(shown, float(alpha) * (1.0 if visible else 0.0), 0.0).astype(np.float32)
@@ -365,10 +373,7 @@ def is_integer_data(data) -> bool:
 
 def present_labels(data) -> np.ndarray:
     """The label numbers above 0 found in ``data`` (rounded), ascending."""
-    a = np.asarray(data)
-    if a.dtype.kind not in "iub":
-        a = np.rint(a[np.isfinite(a)])
-    values = np.unique(a)
+    values = np.unique(_rounded_labels(data))
     return values[values > 0].astype(np.int64)
 
 
@@ -379,10 +384,9 @@ def saved_labels_rgba(name: str, values, present: np.ndarray, *, alpha: float = 
 
     colors = label_list(name).astype(np.float32)
     v = np.asarray(values, dtype=np.float64)
-    finite = np.isfinite(v)
-    idx = np.where(finite, np.rint(np.where(finite, v, 0.0)), 0).astype(np.int64)
+    idx = _rounded_labels(v).astype(np.int64)
     rank = np.searchsorted(np.asarray(present, dtype=np.int64), idx)
-    shown = finite & (idx > 0)
+    shown = idx > 0
     if rules:
         shown &= ~transparency_mask(v, rules)
     a = np.where(shown, float(alpha), 0.0).astype(np.float32)

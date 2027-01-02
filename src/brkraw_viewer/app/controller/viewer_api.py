@@ -1,5 +1,7 @@
 """Public viewer API for extensions: ``ViewerController.viewer_api`` (version 1.4).
 
+1.4 supports ``layers.add_overlay(..., keep=False)`` for temporary layers that are never restored
+and never prompt to save edits. Check ``"layers.add_overlay.keep" in getattr(api, "features", ())``.
 1.4 adds ``registration`` (the transform of a layer and the registration mode) and the events
 ``registration_action`` and ``registration_finished``.
 1.3 spells the key ``color`` in ``rois.list()`` and ``plots.show``; ``plots.show`` still reads the
@@ -180,6 +182,9 @@ class ROIsAPI:
         if roi.get("view") is not None:
             raise ValueError(f"roi_id: {roi_id!r} was drawn on the underlay, expected a ROI of the shown scan (remove and add)")
         ctl._roi_replace = roi_id
+        # without a new geometry or axis the ROI keeps its very voxels: after a correction of a NIfTI, or drawn on
+        # a mosaic tile, they need not be those its geometry gives
+        ctl._roi_same_mask = roi["mask"] if geometry is None and axis is None else None
         try:
             ctl.set_roi(
                 roi["shape"],
@@ -189,7 +194,7 @@ class ROIsAPI:
                 thickness=int(roi["thickness"]) if thickness is None else _int("thickness", thickness),
             )
         finally:
-            ctl._roi_replace = None
+            ctl._roi_replace = ctl._roi_same_mask = None
 
     def remove(self, roi_id: str) -> None:
         _main_thread()
@@ -810,6 +815,7 @@ class ViewerAPI:
     """The one entry point for viewer extensions (``app.viewer_api``)."""
 
     api_version = API_VERSION
+    features = frozenset({"layers.add_overlay.keep"})
 
     def __init__(self, ctl: "ViewerController") -> None:
         self._ctl = ctl
@@ -920,8 +926,7 @@ class ViewerAPI:
         ctl = self._ctl
         name = getattr(ctl, "_external_name", None)
         if name is not None:
-            path = getattr(ctl, "_external_path", None)
-            return {"external": str(name), "path": str(path) if path else None}
+            return {"external": str(name), "path": ctl.nifti_shown_path()}
         ds = ctl.state.dataset
         sid, rid = ds.selected_scan_id, ds.selected_reco_id
         if ds.path is None or sid is None or rid is None:
@@ -987,13 +992,15 @@ class ViewerAPI:
 
     @property
     def repetition_time(self) -> Optional[float]:
-        """Volume TR (time per frame) in seconds, or None."""
+        """Volume TR in seconds, or None. A derived image without timing has no TR."""
         _main_thread()
         return self._ctl.repetition_time()
 
     def repetition_time_source(self) -> Optional[str]:
-        """Source of repetition_time: "external", "scan time / cycles" (VisuAcqScanTime / cycles, as brkraw
-        convert), "VisuAcqRepetitionTime" or None. Main thread."""
+        """Source of repetition_time: "external", "derived", "NPro x PVM_RepetitionTime" (SORDINO and ZTE),
+        "NPro x RepetitionTime" (the same in old scans without PVM_RepetitionTime), "scan time / cycles" (VisuAcqScanTime /
+        cycles, as brkraw convert), "VisuAcqRepetitionTime" (never for SORDINO, ZTE or segmented EPI)
+        or None. Main thread."""
         _main_thread()
         return self._ctl.repetition_time_source()
 
@@ -1055,7 +1062,7 @@ class ViewerAPI:
 
     @property
     def layers(self):
-        """The existing layers API (``LayersAPI``), unchanged."""
+        """The layers API (``LayersAPI``), including ``add_overlay(..., keep=False)``."""
         _main_thread()
         return self._ctl.layers_api
 
@@ -1068,3 +1075,7 @@ class ViewerAPI:
 
     def set_label_color(self, layer_id: str, index: int, rgb) -> None:
         self.layers.set_label_color(layer_id, index, rgb)
+
+    def set_label_table(self, layer_id: str, table: dict) -> None:
+        """``{index: {name, rgb}}`` of many indices in one call, drawn once."""
+        self.layers.set_label_table(layer_id, table)

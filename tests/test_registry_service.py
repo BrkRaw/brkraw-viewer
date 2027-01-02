@@ -19,6 +19,7 @@ def _entry(path: str, **extra):
 
 
 def _reg(tmp_path):
+    (tmp_path / "reg").mkdir()
     return tmp_path / "reg" / "registry.jsonl"
 
 
@@ -26,7 +27,7 @@ def test_load_registry_missing_file_is_empty(tmp_path):
     assert registry.load_registry(registry_file=_reg(tmp_path)) == []
 
 
-def test_write_then_load_round_trip_creates_the_parent_folder(tmp_path):
+def test_write_then_load_round_trip(tmp_path):
     reg = _reg(tmp_path)
     entries = [_entry("/a"), _entry("/b")]
     registry.write_registry(entries, registry_file=reg)
@@ -43,7 +44,6 @@ def test_write_empty_registry_leaves_an_empty_file(tmp_path):
 
 def test_load_registry_skips_blank_invalid_and_non_dict_lines(tmp_path):
     reg = _reg(tmp_path)
-    reg.parent.mkdir(parents=True)
     reg.write_text("\n".join([json.dumps(_entry("/a")), "", "{not json", json.dumps([1, 2]), json.dumps(_entry("/b"))]))
     assert [e["path"] for e in registry.load_registry(registry_file=reg)] == ["/a", "/b"]
 

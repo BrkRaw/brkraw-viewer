@@ -337,3 +337,96 @@ def test_editor_clear_value_is_one_undo_step():
     assert int(data[0, 0, 0]) == 2 and int(data[1, 1, 1]) == 2
     with pytest.raises(ValueError):
         ed.clear_value(0)
+
+
+# ---- many labels in one call, drawn once ----
+
+def _count(ctrl, monkeypatch, name):
+    calls = []
+    real = getattr(ctrl, name)
+    monkeypatch.setattr(ctrl, name, lambda *a, **k: calls.append(a) or real(*a, **k))
+    return calls
+
+
+def _many_layer(ctrl, n=500):
+    lid = ctrl.on_viewer_paint_new_layer()
+    ctrl._layer_extra_indices[lid] = set(range(1, n + 1))
+    return lid
+
+
+def _state(ctrl, lid):
+    return (ctrl.label_table(lid), dict(ctrl._layer_label_names.get(lid, {})),
+            dict(ctrl._layer_custom_colors.get(lid, {})), ctrl._layers.get(lid).transparency)
+
+
+def test_set_label_table_equals_the_single_calls(ctrl):
+    from brkraw_viewer.app.controller.viewer_api import ViewerAPI
+
+    one, _data = _two_index_layer(ctrl)
+    ctrl.add_label_index(one)
+    ctrl.set_label_name(one, 2, "old")
+    ctrl.set_label_name(one, 1, "kept")
+    ctrl.set_label_name(one, 2, "")
+    ctrl.set_label_color(one, 2, [9, 8, 7])
+    ctrl.set_label_name(one, 3, " wm ")
+    ctrl.set_label_color(one, 3, (1, 2, 3))
+    expected = (ctrl.label_table(one), dict(ctrl._layer_label_names[one]), dict(ctrl._layer_custom_colors[one]))
+    ctrl._layer_label_names[one] = {1: "kept", 2: "old"}
+    ctrl._layer_custom_colors[one] = {}
+    ctrl._layer_label_colors.pop(one, None)
+    ViewerAPI(ctrl).set_label_table(one, {2: {"name": "", "rgb": [9, 8, 7]}, 3: {"name": " wm ", "rgb": (1, 2, 3)}})
+    assert (ctrl.label_table(one), ctrl._layer_label_names[one], ctrl._layer_custom_colors[one]) == expected
+    assert ctrl._label_colors(ctrl._layers.get(one), ctrl._layer_data[one])[2] == (9, 8, 7)
+    ctrl.layers_api.set_label_table(one, {1: {"rgb": (4, 4, 4)}, 3: {"name": "gm"}})  # a missing key stays
+    t = ctrl.label_table(one)
+    assert (t[1]["name"], t[1]["rgb"], t[3]["name"], t[3]["rgb"]) == ("kept", (4, 4, 4), "gm", (1, 2, 3))
+
+
+def test_set_label_table_draws_and_computes_once_for_500_labels(ctrl, monkeypatch):
+    lid = _many_layer(ctrl)
+    draws = _count(ctrl, monkeypatch, "_render_viewer_views")
+    lists = _count(ctrl, monkeypatch, "_refresh_layer_list")
+    plots = _count(ctrl, monkeypatch, "_schedule_label_plot")
+    tables = _count(ctrl, monkeypatch, "label_table")
+    ctrl.layers_api.set_label_table(lid, {i: {"name": f"r{i}", "rgb": (i % 256, 0, 0)} for i in range(1, 501)})
+    assert (len(draws), len(lists), len(plots), len(tables)) == (1, 1, 1, 1)
+    assert ctrl._layer_label_names[lid][500] == "r500" and ctrl._layer_custom_colors[lid][300] == (44, 0, 0)
+
+
+@pytest.mark.parametrize("bad", [
+    {99: {"name": "x"}}, {0: {"name": "x"}}, {"2": {"name": "x"}}, {2: {"name": "a\nb"}},
+    {2: {"name": None}}, {2: {"rgb": (1, 2)}}, {2: {"rgb": (1, 2, 256)}}, {2: "x"},
+])
+def test_set_label_table_bad_entry_changes_nothing(ctrl, monkeypatch, bad):
+    lid, _data = _two_index_layer(ctrl)
+    before = _state(ctrl, lid)
+    draws = _count(ctrl, monkeypatch, "_render_viewer_views")
+    with pytest.raises(ValueError):
+        ctrl.layers_api.set_label_table(lid, {1: {"name": "good", "rgb": (1, 1, 1)}, **bad})
+    assert _state(ctrl, lid) == before and not draws
+
+
+def test_set_label_table_empty_draws_nothing(ctrl, monkeypatch):
+    lid, _data = _two_index_layer(ctrl)
+    before = _state(ctrl, lid)
+    calls = [_count(ctrl, monkeypatch, n) for n in ("_render_viewer_views", "_refresh_layer_list", "_keep_mark")]
+    ctrl.layers_api.set_label_table(lid, {})
+    assert _state(ctrl, lid) == before and not any(calls)
+    with pytest.raises(ValueError):
+        ctrl.layers_api.set_label_table("base", {})
+
+
+def test_import_of_a_label_table_draws_once(ctrl, monkeypatch, tmp_path):
+    lid, _data = _two_index_layer(ctrl)
+    assert ctrl.on_viewer_label_add() == 3
+    ctrl.set_label_name(lid, 2, "kept")
+    ctrl.on_viewer_label_visible(3, False)
+    path = tmp_path / "labels.txt"
+    path.write_text('1 10 20 30 1 0 0 "gm"\n2 40 50 60 1 1 0 ""\n3 70 80 90 1 1 0 "wm"\n9 1 1 1 1 1 0 "no"\n')
+    draws = _count(ctrl, monkeypatch, "_render_viewer_views")
+    assert ctrl.on_viewer_label_import(path) == 3
+    assert len(draws) == 1
+    t = ctrl.label_table(lid)
+    assert [(t[i]["name"], t[i]["rgb"], t[i]["visible"]) for i in (1, 2, 3)] == [
+        ("gm", (10, 20, 30), False), ("kept", (40, 50, 60), True), ("wm", (70, 80, 90), True)]
+    assert ctrl._layers.get(lid).transparency["values"] == [1]

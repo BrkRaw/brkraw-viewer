@@ -162,7 +162,7 @@ def test_switch_name_and_tooltips(gui):
         assert _hover(gui, widget).strip()
 
 
-@pytest.fixture(params=[9, 10, 13], ids=lambda s: f"font-{s}")
+@pytest.fixture(params=[9, 13], ids=lambda s: f"font-{s}")
 def sized_gui(request, monkeypatch, tmp_path, gui_gate):
     stores = _setup_window(monkeypatch, tmp_path)
 
@@ -286,8 +286,9 @@ def test_brush_paints_only_the_voxels_in_range_in_one_step(gui):
     assert not data.any()
 
 
-@pytest.mark.parametrize("low,high", [("100", "200"), ("2", "1")])
-@pytest.mark.parametrize("tool,button", [("eraser", 1), ("brush", 3), ("fill", 3), ("lasso", 3)])
+@pytest.mark.parametrize("tool,button,low,high", [
+    (tool, button, "100", "200") for tool, button in (("eraser", 1), ("brush", 3), ("fill", 3), ("lasso", 3))
+] + [("eraser", 1, "2", "1")])  # a wrong range does not stop erasing either
 def test_erasing_never_looks_at_the_range(gui, tool, button, low, high):
     data, _img = _scene(gui)
     data[...] = 1

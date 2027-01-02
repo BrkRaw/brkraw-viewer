@@ -6,7 +6,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Sequence, Any, cast
+from typing import Callable, Optional, Sequence, Any, cast
 from brkraw.api.types import AffineSpace, SubjectType, SubjectPose
 from brkraw_viewer.app.protocols import MainCallbacks, ViewerView
 
@@ -336,19 +336,28 @@ class MainWindow(ttk.Frame):
         root = self.winfo_toplevel()
         try:
             root.protocol("WM_DELETE_WINDOW", self._on_close)
+            # for a window that must close the viewer the ordinary way (Update all and restart)
+            setattr(root, "close_viewer", lambda before_end=None: self._on_close(before_end))
         except Exception:
             pass
 
-    def _on_close(self) -> None:
+    def _on_close(self, before_end: Optional[Callable[[], object]] = None) -> bool:
+        """Close the viewer; False when it stays open.
+
+        ``before_end`` runs once nothing can keep the window open any more. An error of it is raised, and the
+        window stays.
+        """
         confirm = getattr(self._cb, "on_confirm_close", None)
         if callable(confirm):
             try:
                 if confirm() is False:
-                    return  # Cancel at the unsaved-labels question
+                    return False  # Cancel at the unsaved-labels question
             except Exception:
                 logging.getLogger(__name__).warning(
                     "The unsaved-labels question failed; the window stays open", exc_info=True)
-                return
+                return False
+        if before_end is not None:
+            before_end()
         try:
             save = getattr(self._cb, "on_save_session", None)
             if callable(save):
@@ -366,6 +375,7 @@ class MainWindow(ttk.Frame):
         except Exception:
             pass
         _cancel_delayed_calls(interp)
+        return True
 
     def _required_width(self) -> int:
         """Width at which the side panel with a minimum viewport and the subject bar fit (0 when unknown)."""
@@ -441,6 +451,7 @@ class MainWindow(ttk.Frame):
         look["timecourse"] = right.timecourse_look()
         look["view3d"] = {"quality": right.pane3d.quality, "axis_guide": bool(right.pane3d.guide_var.get())}
         look["mosaic_order"] = right.mosaic_order()
+        look["mosaic_range"] = right.mosaic_range()
         return look
 
     def apply_window_look(self, look: dict) -> None:
@@ -484,6 +495,8 @@ class MainWindow(ttk.Frame):
             right.set_fps(look["fps"])
         if "mosaic_order" in look:
             right.set_mosaic_order(look["mosaic_order"])
+        if "mosaic_range" in look:
+            right.set_mosaic_range(look["mosaic_range"])
         if "quality" in look.get("view3d", {}):
             right.pane3d.set_quality(look["view3d"]["quality"])
         if "axis_guide" in look.get("view3d", {}):
@@ -578,10 +591,13 @@ class MainWindow(ttk.Frame):
             return
         self._registry_window = RegistryWindow(
             self.winfo_toplevel(),
-            list_entries=self._cb.registry_list,
+            registries=self._cb.registries,
             add_paths=self._cb.registry_add_paths,
             remove_paths=self._cb.registry_remove_paths,
-            scan_paths=self._cb.registry_scan_paths,
+            find_studies=self._cb.registry_find_studies,
+            cancel_find=self._cb.registry_cancel_find,
+            add_found=self._cb.registry_add_found,
+            fill=self._cb.registry_fill,
             open_path=self._cb.registry_open_path,
             get_current_path=self._cb.registry_current_path,
         )
@@ -593,6 +609,10 @@ class MainWindow(ttk.Frame):
     def registry_set_status(self, text: str) -> None:
         if self._registry_window is not None and self._registry_window.winfo_exists():
             self._registry_window.set_status(text)
+
+    def registry_found(self, message: Any) -> None:
+        if self._registry_window is not None and self._registry_window.winfo_exists():
+            self._registry_window.on_found(message)
 
     def show_pv_sessions(self, datasets: Sequence[Any], on_open: Any) -> None:
         self.close_pv_sessions()
@@ -794,6 +814,29 @@ class MainWindow(ttk.Frame):
 
     def set_viewer_space_locked(self, locked: bool, tooltip: str = "") -> None:
         self.orientation.set_space_locked(locked, tooltip)
+
+    def set_viewer_nifti_shown(self, path: Optional[str], tooltip: str = "", off: str = "") -> None:
+        """``path``: the NIfTI file that is the image; the position is off and Reorient... on. None: no file is.
+        ``off``: why Reorient... cannot be used although a file is (another image is over it), else empty."""
+        self.orientation.set_position_locked(path is not None, tooltip, off)
+        dialog = getattr(self, "reorient_dialog", None)
+        if dialog is not None and (off or dialog.path != path):  # its file is not shown any more
+            self.close_reorient_dialog()
+
+    def close_reorient_dialog(self) -> None:
+        dialog, self.reorient_dialog = getattr(self, "reorient_dialog", None), None
+        if dialog is not None:
+            dialog.close()
+
+    def open_reorient_dialog(self, controller: Any) -> None:
+        from brkraw_viewer.ui.windows.reorient_dialog import ReorientDialog
+
+        dialog = getattr(self, "reorient_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            return
+        self.reorient_dialog = ReorientDialog(self.winfo_toplevel(), controller,
+                                              anchor=self.orientation.reorient_button)
 
     def set_scan_list(self, scan_ids: Sequence[Any]) -> None:
         self.sidebar.set_scan_list(list(scan_ids))

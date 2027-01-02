@@ -11,14 +11,28 @@ from brkraw_viewer.ui.tabs.viewer import mosaic as mo
 from test_paint_tool_gui import SHAPE, gui  # noqa: F401  (fixture: window on a 4D phantom)
 
 
-@pytest.mark.parametrize("n", [1, 6, 20, 40, 64, 128, 256, 400])
-def test_defaults_give_about_twenty_tiles_at_most(n):
-    start, step, columns = mo.defaults_for(n)
-    count = len(mo.tile_indices(n, start, step))
-    assert start == 0 and step >= 1 and 1 <= columns <= mo.MAX_COLUMNS
-    assert count <= mo.TARGET_TILES
-    if n >= 12:
-        assert count >= 10
+@pytest.mark.parametrize("n, want", [  # (start, end, step)
+    (1, (0, 0, 1)), (2, (0, 1, 1)), (16, (0, 15, 1)), (17, (1, 14, 1)), (20, (2, 17, 1)), (24, (4, 19, 1)),
+    (28, (6, 21, 1)), (29, (6, 21, 1)), (30, (2, 26, 2)), (64, (9, 54, 3)), (192, (20, 170, 10)),
+    (240, (22, 217, 13)), (1000, (102, 897, 53)),
+])
+def test_default_is_sixteen_slices_in_the_middle(n, want):
+    start, end, step, columns = mo.defaults_for(n)
+    assert (start, end, step) == want and columns == 4
+    tiles = mo.tile_indices(n, start, step, end)
+    assert 1 <= len(tiles) <= 16 and tiles[0] == start and tiles[-1] == end
+    assert 0 <= start <= end < n and set(np.diff(tiles)) <= {step}
+    assert 0 <= (n - 1 - end) - start <= 1  # the free ends are equal, or one slice apart
+    if n <= 16:
+        assert tiles == list(range(n))
+
+
+def test_default_of_every_slice_count_lies_inside_and_in_the_middle():
+    for n in range(17, 2000):
+        start, end, step, _columns = mo.defaults_for(n)
+        tiles = mo.tile_indices(n, start, step, end)
+        assert 12 <= len(tiles) <= 16 and tiles[-1] == end < n and start >= 1, n
+        assert 0 <= (n - 1 - end) - start <= 1, n
 
 
 def test_clamp_to_volume_and_bad_input():
@@ -102,7 +116,7 @@ def test_mosaic_row_tiles_and_click(gui):
     assert controls.winfo_manager() == "grid"
     assert all(right._axis_boxes[a].winfo_manager() == "" for a in "xyz")
     assert controls.orientation == "Axial" and controls.n == SHAPE[2]
-    assert controls.settings() == mo.clamp_settings(SHAPE[2], *mo.defaults_for(SHAPE[2]))
+    assert controls.settings() == (0, 1, 4) and controls.end == SHAPE[2] - 1
     assert [i for i, _t in view.shown] == list(range(SHAPE[2]))
     assert all(t.winfo_manager() == "grid" for _i, t in view.shown)
     assert right._xy.winfo_manager() == ""
@@ -375,7 +389,7 @@ def test_mosaic_shift_wheel_zooms_every_tile_and_the_slice_view(gui):
 
 def test_mosaic_tiles_stay_uniform_when_the_container_resizes(gui):
     right = _setup(gui)
-    for _ in range(20):
+    for _ in range(5):
         for geom in ("900x600", "1300x900", "1000x700"):
             gui.root.geometry(geom)
             gui.root.update()

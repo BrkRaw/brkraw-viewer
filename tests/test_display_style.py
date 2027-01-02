@@ -33,9 +33,11 @@ def test_unknown_field_and_layer_style():
 
 
 class _Host(UnderlayMixin):
+    def __init__(self):
+        self.scan = DisplayStyle(interpolation="nearest")
+
     def set_display_style(self, target, **fields):
-        assert target == "underlay"
-        self._ul_style.update(**fields)
+        {"base": self.scan, "underlay": self._ul_style}[target].update(**fields)
         self._render_viewer_views()
 
     def _render_viewer_views(self):
@@ -44,15 +46,18 @@ class _Host(UnderlayMixin):
 
 def test_underlay_setters_use_the_style_model():
     h = _Host()
-    assert (h._ul_cmap, h._ul_alpha, h._ul_smooth, h._ul_window) == ("gray", 0.6, False, None)
+    assert (h._ul_cmap, h._ul_alpha, h._ul_smooth, h._ul_window) == ("gray", 1.0, False, None)
     h.set_underlay_style(cmap="jet", alpha=0.25, smooth=True)
     h.set_underlay_window((1, 5))
-    assert (h._ul_cmap, h._ul_alpha, h._ul_smooth, h._ul_window) == ("jet", 0.25, True, (1.0, 5.0))
+    assert (h.scan.cmap, h.scan.alpha, h.scan.smooth, h.scan.window) == ("jet", 0.25, True, None)
+    assert (h._ul_cmap, h._ul_alpha, h._ul_smooth, h._ul_window) == ("gray", 1.0, False, (1.0, 5.0))
+    h.on_viewer_underlay_style("red", 0.75, False)
+    assert (h._ul_cmap, h._ul_alpha, h._ul_smooth) == ("red", 0.75, False)
     with pytest.raises(ValueError):
         h.set_underlay_style(alpha=1.5)
     with pytest.raises(ValueError):
         h.set_underlay_window((3, 3))
-    assert h._ul_alpha == 0.25 and _Host()._ul_cmap == "gray"  # per instance, not shared
+    assert h.scan.alpha == 0.25 and _Host()._ul_cmap == "gray"  # per instance, not shared
 
 
 # ---- one controller path (set_display_style) and unchanged renders --------------------------------------------
@@ -145,8 +150,7 @@ def test_underlay_planes_and_values_match_numpy_reference(uenv):
         assert np.array_equal(uenv._view.views[plane], ref[plane])
     assert uenv._layer_values()[UNDERLAY_ROW_ID] == _txt(ul_ras[cur])
     # the scan drawn over the underlay: a fixed window through the one path equals the numpy reference
-    uenv.set_display_style("base", window=(0.0, 320.0))
-    uenv.set_display_style("underlay", cmap="gray", alpha=0.6)
+    uenv.set_display_style("base", window=(0.0, 320.0), cmap="gray", alpha=0.6)
     rgb, alpha = uenv._view.kw["layers"]["xy"][0]
     zi = uenv.state.viewer.z_index
     cols, rows = np.meshgrid(np.arange(20), np.arange(16))
@@ -161,8 +165,10 @@ def test_underlay_planes_and_values_match_numpy_reference(uenv):
     # the underlay setters are wrappers of the same path
     uenv.set_underlay_style(alpha=0.25, smooth=True)
     uenv.set_underlay_window((1, 5))
-    assert (uenv._ul_style.alpha, uenv._ul_style.interpolation, uenv._ul_style.window) == (0.25, "linear", (1.0, 5.0))
-    uenv.set_display_style("underlay", interpolation="nearest")
-    assert uenv._ul_smooth is False
+    scan = uenv.state.viewer.style
+    assert (scan.alpha, scan.interpolation, scan.window) == (0.25, "linear", (0.0, 320.0))
+    assert (uenv._ul_style.alpha, uenv._ul_style.interpolation, uenv._ul_style.window) == (1.0, "nearest", (1.0, 5.0))
+    uenv.set_display_style("underlay", interpolation="linear")
+    assert uenv._ul_smooth is True
     uenv.clear_underlay()
     assert uenv._ul_window is None

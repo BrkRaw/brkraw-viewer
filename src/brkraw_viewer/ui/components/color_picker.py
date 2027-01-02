@@ -7,6 +7,7 @@ from tkinter import ttk
 from typing import Optional, Sequence, Tuple, Union
 
 from brkraw_viewer.core import labeltable
+from brkraw_viewer.ui.assets import apply_window_icon
 
 RGB = Tuple[int, int, int]
 PALETTE_COLUMNS = 6  # 12 palette colors -> 2 rows
@@ -41,6 +42,7 @@ class ColorPicker(tk.Toplevel):
 
     def __init__(self, parent: tk.Misc, initial: Union[str, Sequence[float], None] = None, title: str = "Color") -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title(title)
         self.result: Optional[RGB] = None
         self._old: RGB = parse_color(initial) or (255, 0, 0)

@@ -8,6 +8,7 @@ from .protocol import (
     LoadVolumeResult,
     TimecourseRequest,
     TimecourseResult,
+    RegistryProgress,
     RegistryRequest,
     RegistryResult,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "LoadVolumeResult",
     "TimecourseRequest",
     "TimecourseResult",
+    "RegistryProgress",
     "RegistryRequest",
     "RegistryResult",
     "create_shared_array",

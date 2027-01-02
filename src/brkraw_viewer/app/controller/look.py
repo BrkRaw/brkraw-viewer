@@ -11,10 +11,11 @@ import logging
 from typing import Any
 
 from brkraw_viewer.core import background as bg
-from brkraw_viewer.core.layers import DEFAULT_NEG_CMAP
+from brkraw_viewer.core.layers import DEFAULT_NEG_CMAP, DisplayStyle
 from brkraw_viewer.core.window import data_range
 
 from ..services import look_store
+from .underlay import DEFAULT_SCAN_ALPHA_OVER_UNDERLAY
 
 logger = logging.getLogger("brkraw.viewer")
 
@@ -40,6 +41,7 @@ class LookMixin:
         """The current look (see ``look_store.default_look`` for the fields)."""
         st = self.state.viewer
         base = st.style
+        alone, over = self._scan_alphas()
         window = base.window
         if getattr(self, "_window_frame", None) is None:
             window = self.__dict__.get("_pending_base_window") or window
@@ -80,7 +82,8 @@ class LookMixin:
             "display": {
                 "base": {"cmap": saved_cmap("base", base.cmap), "chosen": "base" in chosen,
                          "window": None if window is None else [float(v) for v in window],
-                         "alpha": float(base.alpha), "interpolation": base.interpolation, **signed(base)},
+                         "alpha": alone, "interpolation": base.interpolation, **signed(base)},
+                "alpha_over_underlay": over,
                 "underlay": {"cmap": saved_cmap("underlay", underlay.cmap), "chosen": "underlay" in chosen,
                              "alpha": float(underlay.alpha),
                              "window": None if underlay_window is None else [float(v) for v in underlay_window],
@@ -124,6 +127,15 @@ class LookMixin:
     def _apply_look_display(self, look: dict) -> None:
         display = look.get("display", {})
         base = dict(display.get("base") or {})
+        under = dict(display.get("underlay") or {})
+        over = display.get("alpha_over_underlay")
+        if over is None and "alpha" in base and "alpha" in under:
+            # Through 0.6 the underlay controls described the scan over it, except for the window.
+            under = dict(vars(DisplayStyle(interpolation="nearest", window=under.get("window"))), chosen=False)
+            over = DEFAULT_SCAN_ALPHA_OVER_UNDERLAY
+        if over is not None or "alpha" in base:
+            alone, current_over = self._scan_alphas()
+            self._restore_scan_alphas(base.pop("alpha", alone), current_over if over is None else over)
         if "window" in base:
             window = base.pop("window")
             window = None if window is None else tuple(window)
@@ -136,7 +148,6 @@ class LookMixin:
         self._apply_look_chosen("base", base.pop("chosen", None))
         if base:
             self.state.viewer.style.update(**base)
-        under = dict(display.get("underlay") or {})
         self._apply_look_chosen("underlay", under.pop("chosen", None))
         if "window" in under:
             window = under.pop("window")
@@ -311,6 +322,8 @@ class LookMixin:
                 self._layers.update(lay.id, threshold=None, below="fade", outline=False, border_color=None)
             elif lay.kind == "label" and (not lay.fill or lay.borders or lay.border_color is not None):
                 self._layers.update(lay.id, fill=True, borders=False, border_color=None)
+        # With an underlay chosen, apply_look updates the live scan opacity only.
+        self._scan_alpha_over_underlay = DEFAULT_SCAN_ALPHA_OVER_UNDERLAY
         self.apply_look(look_store.default_look())
         self._look_status("View settings reset to defaults.")
 

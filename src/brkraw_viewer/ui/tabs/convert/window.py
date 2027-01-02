@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Optional, Any
 
 from brkraw import api as brkapi
+from brkraw_viewer.ui.components.tooltip import Tooltip
 
 
 class ConvertTab:
@@ -269,11 +270,10 @@ class ConvertTab:
         self._flatten_check.pack(side=tk.LEFT, padx=(18, 0))
 
         # The hook state (name, Apply, options) is the one in the top bar; this line only shows it.
-        hook_frame = ttk.LabelFrame(convert_left, text="", padding=(6, 6))
-        hook_frame.grid(row=7, column=0, sticky="ew", pady=(0, 0))
         self._hook_line_var = tk.StringVar(master=self.frame, value="")
-        self._hook_line = ttk.Label(hook_frame, textvariable=self._hook_line_var)
-        self._hook_line.grid(row=0, column=0, sticky="w")
+        self._hook_line = ttk.Label(convert_left, textvariable=self._hook_line_var)
+        self._hook_line.grid(row=7, column=0, sticky="w", pady=(6, 0))
+        self._hook_tip = Tooltip(self._hook_line, "Use Apply and the gear in the top bar to change hook settings")
         self._refresh_hook_line()
 
         actions = ttk.Frame(convert_left)
@@ -591,9 +591,9 @@ class ConvertTab:
         if not name or name == "None":
             text = "Hook: none for this scan"
         elif self._hook_enabled_var.get():
-            text = f"Hook: {name} (applied; set in the top bar)"
+            text = f"Hook (top bar): {name} (applied)"
         else:
-            text = f"Hook: {name} (not applied; set in the top bar)"
+            text = f"Hook (top bar): {name} (not applied)"
         self._hook_line_var.set(text)
 
     def set_hook_state(self, hook_name: str, enabled: bool, hook_args: Optional[dict]) -> None:

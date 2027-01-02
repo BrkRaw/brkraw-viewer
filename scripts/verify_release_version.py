@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Check that a release tag is exactly the package version, accelerator included.
+"""Check that a release tag is exactly the package version, the engine in src/accel included.
 
 Used by the release workflows before tagging, releasing and publishing:
 the tag must be X.Y.Z or X.Y.Z(a|b|rc)N, with no leading "v", and equal to
 ``project.version`` in ``pyproject.toml`` of the checked-out commit.
-The accelerator (brkraw-viewer-accel) is released with the viewer, so
+The Rust 3D engine is built from ``src/accel`` into the viewer's own wheels, so
 ``src/accel/pyproject.toml``, ``src/accel/Cargo.toml`` (Cargo form of the
-version), the ``__version__`` line of ``src/accel/src/lib.rs`` and both
-``brkraw-viewer-accel==`` pins of ``pyproject.toml`` (the one in
-``[project].dependencies`` and the one of the ``[accel]`` extra) must carry the
-same version.
+version) and the ``__version__`` line of ``src/accel/src/lib.rs`` must carry
+the same version. The name of ``brkraw-viewer-accel``, the separate engine
+package of 0.6.0, is refused anywhere in ``pyproject.toml``, comments included.
 Exit 0 when they match, 1 otherwise. The tag comes from ``--tag`` or the
 ``TAG`` environment variable.
 """
@@ -21,7 +20,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?$")
@@ -29,17 +28,8 @@ ACCEL_PYPROJECT_REL = "src/accel/pyproject.toml"
 ACCEL_CARGO_REL = "src/accel/Cargo.toml"
 ACCEL_LIB_REL = "src/accel/src/lib.rs"
 CARGO_PRE = {"a": "alpha", "b": "beta", "rc": "rc"}
-# One quoted requirement, with or without an environment marker.
-ACCEL_PIN_RE = re.compile(
-    r"""(?P<q>["'])brkraw-viewer-accel\s*==\s*(?P<version>[^"'\s;,]+)\s*(?:;(?:(?!(?P=q))[^\n])*)?(?P=q)"""
-)
-# The two arrays of pyproject.toml that pin the engine: (name in messages, start of the array).
-ACCEL_PIN_PLACES = (
-    ("the brkraw-viewer-accel== pin in [project].dependencies of pyproject.toml", r"^dependencies\s*=\s*"),
-    ("the brkraw-viewer-accel== pin of the [accel] extra in pyproject.toml", r"^accel\s*=\s*"),
-)
-# A TOML array of strings; a "]" inside a string or a comment does not end it.
-ARRAY_RE = r"""\[(?:\s|,|#[^\n]*|"[^"\n]*"|'[^'\n]*')*\]"""
+# The name of the separate engine package, in any spelling pip takes for the same name.
+ENGINE_NAME_RE = re.compile(r"brkraw[-_.]+viewer[-_.]+accel", re.IGNORECASE)
 # The ``version`` line of the [package] table (dependency versions are not at a line start).
 CARGO_VERSION_RE = re.compile(
     r"""(^\[package\][^\n]*\n(?:(?!\[)[^\n]*\n)*?version\s*=\s*)["']([^"']+)["']""", re.MULTILINE
@@ -73,18 +63,14 @@ def _search(root: Path, rel: str, pattern: "re.Pattern[str]", group: int = 1) ->
     return match.group(group) if match else None
 
 
-def find_accel_pins(text: str) -> "List[Tuple[str, Optional[Tuple[int, int]]]]":
-    """Return (name, span of the pinned version or None) for each place in ACCEL_PIN_PLACES."""
-    pins = []
-    for what, start in ACCEL_PIN_PLACES:
-        array = re.search(start + "(" + ARRAY_RE + ")", text, re.MULTILINE)
-        match = ACCEL_PIN_RE.search(text, *array.span(1)) if array else None
-        pins.append((what, match.span("version") if match else None))
-    return pins
+def engine_name(text: str) -> Optional[str]:
+    """The name of brkraw-viewer-accel as it stands anywhere in the text of pyproject.toml, or None."""
+    match = ENGINE_NAME_RE.search(text)
+    return match.group(0) if match else None
 
 
 def check_accel(version: str, root: Path) -> Optional[str]:
-    """Return None when the accelerator versions and both pins agree with ``version``."""
+    """Return None when the engine versions agree with ``version`` and the old package is not named."""
     project_version = re.compile(r"""^version\s*=\s*["']([^"']+)["']""", re.MULTILINE)
     found = (
         ("the version in " + ACCEL_PYPROJECT_REL, version,
@@ -94,13 +80,10 @@ def check_accel(version: str, root: Path) -> Optional[str]:
         ("the __version__ line in " + ACCEL_LIB_REL, version,
          _search(root, ACCEL_LIB_REL, LIB_VERSION_RE, 2)),
     )
-    path = root / "pyproject.toml"
-    text = path.read_text(encoding="utf-8").lstrip("\ufeff")
-    found += tuple(
-        (what, version, text[slice(*span)] if span else None)
-        for what, span in find_accel_pins(text)
-    )
     wrong = [f"{what} is {got!r}, expected {want!r}" for what, want, got in found if got != want]
+    name = engine_name((root / "pyproject.toml").read_text(encoding="utf-8"))
+    if name:
+        wrong.append(f"pyproject.toml names {name!r}, but the engine is inside the package")
     return "; ".join(wrong) or None
 
 

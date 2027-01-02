@@ -1,0 +1,341 @@
+name: Linux Installer
+
+on:
+  push:
+    branches:
+      - "feat/linux-installer**"
+      - "import/**"
+    paths:
+      - "tools/linux-installer/**"
+      - ".github/workflows/linux-installer.yml"
+      - "tools/installer-tests/update_from_inside.py"
+      - "src/**"
+      - "scripts/build_accel.py"
+      - "pyproject.toml"
+  workflow_dispatch:
+    inputs:
+      viewer_version:
+        description: "brkraw-viewer version to install (empty: version in pyproject.toml)"
+        required: false
+        type: string
+      brkraw_version:
+        description: "brkraw version to install (empty: lower bound of the brkraw requirement)"
+        required: false
+        type: string
+      prerelease:
+        description: "Prerelease build (the version itself decides which index has the wheels)"
+        required: true
+        type: boolean
+        default: false
+      attach_tag:
+        description: "Release tag to attach the installer to (empty: artifact only)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve versions
+        id: ver
+        shell: python
+        env:
+          IN_VIEWER: ${{ inputs.viewer_version }}
+          IN_BRKRAW: ${{ inputs.brkraw_version }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          import os, re, tomllib
+          with open("pyproject.toml", "rb") as f:
+              proj = tomllib.load(f)["project"]
+          viewer = os.environ["IN_VIEWER"] or proj["version"]
+          brkraw = os.environ["IN_BRKRAW"]
+          if not brkraw:
+              for dep in proj["dependencies"]:
+                  m = re.match(r"brkraw\s*>=\s*([^,;\s]+)", dep)
+                  if m:
+                      brkraw = m.group(1)
+          assert brkraw, "cannot resolve brkraw version"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              app = viewer
+              if os.environ["EVENT"] == "push":
+                  app = "%s-dev.%s" % (viewer, os.environ["SHA"][:7])
+              out.write("viewer=%s\nbrkraw=%s\napp=%s\n" % (viewer, brkraw, app))
+      # A push builds the viewer and its engine from the branch (build.sh does it); a run by hand takes the published
+      # wheels. Everything else comes from tools/linux-installer/lock.json.
+      - name: Download and verify our wheels
+        if: ${{ github.event_name != 'push' }}
+        shell: python
+        env:
+          VIEWER: ${{ steps.ver.outputs.viewer }}
+          BRKRAW: ${{ steps.ver.outputs.brkraw }}
+        run: |
+          import hashlib, json, os, re, time, urllib.error, urllib.request
+          from pathlib import Path
+          out = Path("wheels")
+          out.mkdir()
+          def get_json(url, deadline):
+              last = None
+              while True:
+                  try:
+                      return json.load(urllib.request.urlopen(url))
+                  except urllib.error.HTTPError as e:
+                      last = "HTTP %s" % e.code
+                      if e.code != 404:
+                          raise
+                  except urllib.error.URLError as e:
+                      last = str(e)
+                  if time.time() > deadline:
+                      raise SystemExit("gave up after 20 minutes waiting for %s (%s)" % (url, last))
+                  print("attempt: %s not available yet (%s), retry in 30 s" % (url, last))
+                  time.sleep(30)
+          def fetch(name, version, tag):
+              # tag: regular expression of the wheel's python-abi-platform tag
+              pre = bool(re.search(r"(a|b|rc|dev)\d*$", version))
+              host = "https://test.pypi.org" if pre else "https://pypi.org"
+              url = "%s/pypi/%s/%s/json" % (host, name, version)
+              wanted = r"%s-%s-%s\.whl" % (name, re.escape(version), tag)
+              deadline = time.time() + 20 * 60
+              while True:
+                  meta = get_json(url, deadline)
+                  hits = [f for f in meta["urls"] if re.fullmatch(wanted, f["filename"])]
+                  if hits:
+                      break
+                  if time.time() > deadline:
+                      raise SystemExit("gave up after 20 minutes: wheel %s not found at %s" % (wanted, url))
+                  print("attempt: wheel %s not listed at %s yet, retry in 30 s" % (wanted, url))
+                  time.sleep(30)
+              assert len(hits) == 1, "expected one wheel %s, found %s" % (wanted, [f["filename"] for f in hits])
+              f = hits[0]
+              fname = f["filename"]
+              while True:
+                  try:
+                      data = urllib.request.urlopen(f["url"]).read()
+                      break
+                  except urllib.error.URLError as e:
+                      if time.time() > deadline:
+                          raise SystemExit("gave up after 20 minutes downloading %s (%s)" % (f["url"], e))
+                      print("attempt: download of %s failed (%s), retry in 30 s" % (f["url"], e))
+                      time.sleep(30)
+              got = hashlib.sha256(data).hexdigest()
+              want = f["digests"]["sha256"]
+              assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
+              (out / fname).write_bytes(data)
+              print("ok", fname, got)
+          fetch("brkraw", os.environ["BRKRAW"], "py3-none-any")
+          fetch("brkraw_viewer", os.environ["VIEWER"], r"cp310-abi3-(?:manylinux[0-9_]+_x86_64\.?)+")
+      - name: Build the installer
+        env:
+          BRKRAW_APP_VERSION: ${{ steps.ver.outputs.app }}
+        run: |
+          if [ -d wheels ]; then bash tools/linux-installer/build.sh dist wheels
+          else bash tools/linux-installer/build.sh dist; fi
+          { ls -l dist; sha256sum dist/*.run; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrkRaw-Linux
+          path: dist/BrkRaw-*-linux-x86_64.run
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrkRaw-Linux
+          path: dist
+      - name: Install Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth desktop-file-utils
+      # Ubuntu 24.04 lets only root cut off the network, so root does it and the runner's own user goes on.
+      - name: Install without network, check, fail on purpose, uninstall
+        run: |
+          sudo unshare --net sudo -u "$USER" env -u DISPLAY HOME="$HOME" \
+            bash tools/linux-installer/test.sh dist/BrkRaw-*-linux-x86_64.run
+      # The next steps use the network: an update gets the dependencies of the new version from PyPI.
+      - name: Install for the update
+        timeout-minutes: 15
+        run: |
+          sh dist/BrkRaw-*-linux-x86_64.run
+          sh dist/BrkRaw-*-linux-x86_64.run --unpack "$RUNNER_TEMP/content"
+      - name: Update the viewer and uv from inside the viewer
+        timeout-minutes: 30
+        run: |
+          xvfb-run -a python3 tools/installer-tests/update_from_inside.py update --newer-uv \
+            --app "${XDG_DATA_HOME:-$HOME/.local/share}/BrkRaw" --resources "$RUNNER_TEMP/content"
+      - name: The same installer again over the updated installation
+        timeout-minutes: 30
+        run: |
+          app="${XDG_DATA_HOME:-$HOME/.local/share}/BrkRaw"
+          fail() {
+            echo "::error::$1"
+            for f in "$app/install.log" "$app/viewer.log" "$app"/update/*.log; do
+              if [ -f "$f" ]; then tail -n 30 "$f" | while IFS= read -r l; do echo "::error::${f##*/}: $l"; done; fi
+            done
+            exit 1
+          }
+          sh dist/BrkRaw-*-linux-x86_64.run || fail "the installer over the update failed"
+          xvfb-run -a python3 tools/installer-tests/update_from_inside.py again --app "$app" \
+            --resources "$RUNNER_TEMP/content" || fail "the installation over the update is not right"
+      - name: Uninstall and check removal
+        run: |
+          app="${XDG_DATA_HOME:-$HOME/.local/share}/BrkRaw"
+          sh "$app/uninstall.sh"
+          if [ -e "$app" ]; then echo "::error::$app still exists after uninstall.sh"; find "$app" | head; exit 1; fi
+
+  # The oldest supported system (glibc 2.17), without a display: ParaVision consoles run CentOS 7.
+  smoke-centos7:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrkRaw-Linux
+          path: dist
+      - name: Install in CentOS 7 without network
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" centos:7 sh -euxc '
+            useradd user
+            su user -c "sh /work/dist/BrkRaw-*-linux-x86_64.run"
+            app=/home/user/.local/share/BrkRaw
+            su user -c "$app/bin/brkraw --version"
+            su user -c "$app/tools/brkraw/bin/python -I /work/tools/check_accel_engine.py"
+            su user -c "$app/tools/brkraw/bin/python -c \"import _tkinter\""
+            su user -c "sh /work/dist/BrkRaw-*-linux-x86_64.run --uninstall"
+            [ ! -e "$app" ]'
+
+  # The .deb and the .rpm, from the content of the installer built above (what the .run file unpacks).
+  packages:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: BrkRaw-Linux
+          path: dist
+      - name: Install rpmbuild and Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm rpm2cpio cpio xvfb xauth desktop-file-utils
+      - name: Build both packages and test what they hold
+        run: |
+          sh dist/BrkRaw-*-linux-x86_64.run --unpack "$RUNNER_TEMP/content"
+          bash tools/linux-installer/packages/build.sh packages "$RUNNER_TEMP/content"
+          { ls -l packages; sha256sum packages/*; } | tee -a "$GITHUB_STEP_SUMMARY"
+          # As in the smoke job: only root may cut off the network, and the runner's own user goes on.
+          sudo unshare --net sudo -u "$USER" env -u DISPLAY HOME="$HOME" \
+            bash tools/linux-installer/packages/test.sh packages/*.deb packages/*.rpm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: BrkRaw-Linux-packages
+          path: |
+            packages/*.deb
+            packages/*.rpm
+          if-no-files-found: error
+
+  # A real installation with apt-get, the first start as an ordinary user, and the removal.
+  packages-deb:
+    needs: packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: BrkRaw-Linux-packages
+          path: packages
+      - name: Install, start, check, remove
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth
+          sudo apt-get install -y ./packages/*.deb
+          app="$HOME/.local/share/BrkRaw"
+          xvfb-run -a brkraw-viewer --check
+          "$app/bin/brkraw" --version
+          sudo apt-get remove -y brkraw-viewer
+          [ ! -e /opt/brkraw ] && [ ! -e /usr/bin/brkraw-viewer ]
+          xvfb-run -a "$app/bin/brkraw-viewer" --check
+          sh "$app/uninstall.sh"
+          [ ! -e "$app" ]
+
+  packages-rpm:
+    needs: packages
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # By the digest of the multi-platform index, read from Docker Hub on 2026-12-30:
+        # rockylinux:9 (9.9.20261112) and fedora:latest (Fedora 45).
+        image:
+          - "rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4"
+          - "fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c"
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: BrkRaw-Linux-packages
+          path: packages
+      - name: Install, start, check, remove
+        run: |
+          docker run --rm -v "$PWD/packages:/packages:ro" "${{ matrix.image }}" sh -euxc '
+            dnf install -y /packages/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth util-linux shadow-utils which
+            useradd -m user
+            app=/home/user/.local/share/BrkRaw
+            su user -c "cd && xvfb-run -a brkraw-viewer --check"
+            su user -c "$app/bin/brkraw --version"
+            dnf remove -y brkraw-viewer
+            [ ! -e /opt/brkraw ] && [ ! -e /usr/bin/brkraw-viewer ]
+            su user -c "cd && xvfb-run -a $app/bin/brkraw-viewer --check"
+            su user -c "sh $app/uninstall.sh"
+            [ ! -e $app ]'
+
+  release:
+    needs: [build, smoke, smoke-centos7, packages, packages-deb, packages-rpm]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.attach_tag != '' && github.repository == 'BrkRaw/brkraw-viewer' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrkRaw-Linux
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: BrkRaw-Linux-packages
+          path: packages
+      - name: Attach installer and packages to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.attach_tag }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=()
+          require_one() {
+            local suffix=$1
+            shift
+            if [[ $# != 1 || ! -f "$1" ]]; then
+              echo "::error::Expected exactly one $suffix file, found $#. Nothing was uploaded."
+              exit 1
+            fi
+            files+=("$1")
+          }
+          require_one .run dist/BrkRaw-*-linux-x86_64.run
+          require_one .deb packages/*.deb
+          require_one .rpm packages/*.rpm
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"

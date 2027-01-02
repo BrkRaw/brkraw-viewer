@@ -19,6 +19,10 @@ from .layers import EDITABLE_FIELDS, Layer, LayerStack
 HANDLE_KINDS = ("image", "label")
 
 
+class TemporaryLayer(Layer):
+    """An overlay excluded from study work, even when parked or copied with dataclasses.replace."""
+
+
 @dataclass(frozen=True)
 class LayerInfo:
     """Read-only summary of one layer; the affine is a copy, no voxel data."""
@@ -72,9 +76,10 @@ class LayerHandle:
 
     def add_overlay(self, data, affine, *, name: str, kind: str = "image", editable: bool = False,
                     layer_id: Optional[str] = None, copy: bool = True, space: Optional[str] = None,
-                    **fields: Any) -> str:
+                    keep: bool = True, **fields: Any) -> str:
         """Add an overlay layer and return its id.
 
+        With keep=False the viewer leaves the layer and its edits out of the study's kept work.
         Ownership: with copy=True the handle owns its own copy; with copy=False the caller keeps
         ownership and the handle holds a reference to the caller's numpy.ndarray (no conversion).
         Lifetime: the stored array lives until remove_overlay or the layer is dropped.
@@ -87,6 +92,8 @@ class LayerHandle:
         of another image layer whose absolute values are compared), outline (bool) and border_color.
         """
         _check_copy(copy)
+        if not isinstance(keep, bool):
+            raise ValueError(f"keep: got {keep!r}, expected True or False")
         if kind not in HANDLE_KINDS:
             raise ValueError(f"kind: got {kind!r}, expected one of {list(HANDLE_KINDS)}")
         if editable and kind != "label":
@@ -118,7 +125,8 @@ class LayerHandle:
         lid = layer_id or f"layer-{len(self._stack)}"
         while lid in self._stack.ids() or lid in self._stack.reserved:
             lid += "+"
-        layer = Layer(
+        layer_type = Layer if keep else TemporaryLayer
+        layer = layer_type(
             id=lid, name=name, kind=kind, source="array", space=base.space,
             shape=tuple(arr.shape), affine=aff, dtype=str(arr.dtype),
             frames=int(arr.shape[3]) if arr.ndim >= 4 else 1,

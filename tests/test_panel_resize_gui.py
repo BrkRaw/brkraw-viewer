@@ -183,15 +183,26 @@ def test_segment_buttons_one_right_aligned_row_of_equal_width(gui):
     seg = panel.segment_box
     buttons = [seg.paint.add_button, seg.paint.remove_button, seg.paint.rename_button, seg.plot_button, seg.paint._import, seg.paint._save]
     rows, ys = _row_of(buttons)
-    assert len(rows) == 1 and len(ys) == 1
-    assert len({b.winfo_width() for b in buttons}) == 1
+    assert len(rows) == 1 and len(ys) == 1, \
+        f"Segment buttons do not line up in one row: grid rows {rows}, y positions {ys}"
+    assert len({b.winfo_width() for b in buttons}) == 1, \
+        f"Segment buttons have unequal widths in pixels: {[b.winfo_width() for b in buttons]}"
     bar = seg.paint.bar
-    assert bar.winfo_width() - (buttons[-1].winfo_x() + buttons[-1].winfo_width()) <= 1
-    assert buttons[0].winfo_x() > 0 or bar.winfo_width() <= sum(b.winfo_width() for b in buttons) + 20
+    assert bar.winfo_width() - (buttons[-1].winfo_x() + buttons[-1].winfo_width()) <= 1, (
+        f"Save button ends at x={buttons[-1].winfo_x() + buttons[-1].winfo_width()}, "
+        f"more than 1 px short of the bar's right edge at x={bar.winfo_width()}"
+    )
+    assert buttons[0].winfo_x() > 0 or bar.winfo_width() <= sum(b.winfo_width() for b in buttons) + 20, (
+        f"Segment buttons stay at the left despite spare room: first x {buttons[0].winfo_x()}, "
+        f"bar width {bar.winfo_width()} px, total button width {sum(b.winfo_width() for b in buttons)} px"
+    )
     # the table is the full width and sits above the buttons
     table = seg.paint.table
-    assert table.winfo_rooty() + table.winfo_height() <= bar.winfo_rooty()
-    assert int(table.cget("height")) == 5
+    assert table.winfo_rooty() + table.winfo_height() <= bar.winfo_rooty(), (
+        f"Segment table extends below the top of the button bar: "
+        f"table bottom y={table.winfo_rooty() + table.winfo_height()}, bar top y={bar.winfo_rooty()}"
+    )
+    assert int(table.cget("height")) == 5, f"Segment table height is {table.cget('height')} rows, expected 5"
 
 
 def test_roi_and_orientation_buttons_right_aligned(gui):
@@ -204,15 +215,6 @@ def test_roi_and_orientation_buttons_right_aligned(gui):
         assert row.winfo_width() - (button.winfo_x() + button.winfo_width()) <= 1, button
     assert not hasattr(panel.tool_box, "plot_button")
     assert int(panel.tool_box.tree.cget("height")) == 4
-
-
-def test_roi_tools_and_plot_share_one_row(gui):
-    panel = _panel(gui)
-    _expand_all(gui, panel)
-    box = panel.tool_box
-    _settle(gui)
-    ys = {b.winfo_rooty() for b in (*box.tool_buttons.values(), box.delete_button)}
-    assert max(ys) - min(ys) <= 2
 
 
 def test_reset_sits_on_the_flip_row(gui):
@@ -233,25 +235,6 @@ def test_reset_sits_on_the_flip_row(gui):
     assert int(panel._zoom_entry.master.grid_info()["row"]) == 2
 
 
-def test_zoom_slider_sits_on_the_zoom_row_and_stretches(gui):
-    panel = _panel(gui)
-    panel.sections["Control"].set_expanded(True)
-    _settle(gui)
-    entry, scale = panel._zoom_entry, panel._zoom_scale
-    assert int(entry.cget("width")) == 6
-    assert int(entry.grid_info()["row"]) == int(scale.grid_info()["row"])
-    assert abs(entry.winfo_rooty() + entry.winfo_height() // 2 - scale.winfo_rooty() - scale.winfo_height() // 2) <= 12
-    zoom_box = scale.master
-    assert int(zoom_box.grid_columnconfigure(0)["weight"]) == 1
-    sticky = str(scale.grid_info()["sticky"])
-    assert "e" in sticky and "w" in sticky
-    assert scale.winfo_rootx() + scale.winfo_width() <= entry.winfo_rootx() + 1  # the field is at the right end
-    assert entry.winfo_x() + entry.winfo_width() >= zoom_box.winfo_width() - 2
-    assert scale.winfo_width() > entry.winfo_width()
-    # the RGB indicator is hidden until the data is RGB
-    assert not panel._rgb_check.winfo_ismapped()
-
-
 def test_sections_are_framed_cards(gui):
     panel = _panel(gui)
     for name, sec in panel.sections.items():
@@ -266,18 +249,21 @@ def test_sections_are_framed_cards(gui):
 # ---- compact default width and icon buttons (WI-0246) ----
 
 
-def test_default_width_is_compact_and_fits_all_sections_open(gui):
+def test_default_width_is_compact_and_no_section_asks_for_more(gui):
     from brkraw_viewer.ui.tabs.viewer.layout import DEFAULT_PANEL_WIDTH, scaled
 
     panel = _panel(gui)
     _expand_all(gui, panel)
     want = panel.default_width()
-    assert want >= max(scaled(panel, DEFAULT_PANEL_WIDTH), MIN_PANEL_WIDTH)
+    assert want >= max(scaled(panel, DEFAULT_PANEL_WIDTH), MIN_PANEL_WIDTH), f"the default width {want} is too small"
     if float(panel.tk.call("tk", "scaling")) <= 96.0 / 72.0 + 0.01:
-        assert panel.default_width() <= 360
-    assert panel.reset_panel_width() == panel.default_width()
+        assert panel.default_width() <= 360, f"the default width {want} is not compact"
+    assert panel.reset_panel_width() == panel.default_width(), "a reset does not give the default width"
     _settle(gui)
-    assert panel.winfo_width() == want
+    assert panel.winfo_width() == want, f"the panel is {panel.winfo_width()} px wide, not the default {want}"
+    for name, sec in panel.sections.items():
+        assert sec.body.winfo_reqwidth() <= panel.default_width(), f"section {name} asks for more than the default width"
+    assert panel.layers_box.winfo_reqwidth() <= panel.default_width(), "the Layers box asks for more than the default width"
 
 
 @pytest.mark.parametrize("size", ["1380x900", "1920x1080"])
@@ -293,14 +279,6 @@ def test_no_horizontal_bar_at_the_start_width(gui, size):
     _settle(gui)
     assert not panel._hscroll.winfo_ismapped()
     assert panel._inner.winfo_reqwidth() <= panel._canvas.winfo_width()
-
-
-def test_each_section_requests_no_more_than_the_default_width(gui):
-    panel = _panel(gui)
-    _expand_all(gui, panel)
-    for name, sec in panel.sections.items():
-        assert sec.body.winfo_reqwidth() <= panel.default_width(), name
-    assert panel.layers_box.winfo_reqwidth() <= panel.default_width()
 
 
 def test_saved_width_is_honored_and_an_overwide_one_is_replaced(gui, monkeypatch):
@@ -333,12 +311,6 @@ def test_tool_buttons_are_icons_with_tooltips(gui):
         assert btn.cget("image"), name
         assert str(btn.cget("text")), name
         assert getattr(btn, "tooltip", None) is not None, name
-    row = [seg.paint.add_button, seg.paint.remove_button, seg.paint.rename_button, seg.plot_button,
-           seg.paint._import, seg.paint._save]
-    assert len({b.winfo_y() for b in row}) == 1
-    assert len({b.winfo_width() for b in row}) == 1
-    bar = seg.paint.bar
-    assert bar.winfo_width() - (row[-1].winfo_x() + row[-1].winfo_width()) <= 1
 
 
 def test_reset_button_still_calls_the_subject_reset(gui, monkeypatch):

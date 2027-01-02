@@ -143,9 +143,9 @@ def test_u3_mosaic_and_its_screenshot_over_an_underlay(gui, monkeypatch, tmp_pat
         _mark(gui, ("xy",)) if marked else _unmark(gui)
         view = gui.right._mosaic
         tiles = list(view.shown)
-        assert {2 * slice_of_scan, 2 * slice_of_scan + 1, 0} <= {index for index, _tile in tiles}
-        for index, tile in tiles:  # only the two underlay slices of the voxel's slice
-            _check_view(tile, "xy", marked=marked and index // 2 == slice_of_scan)
+        assert [index for index, _tile in tiles] == list(range(SCAN[2]))  # the slices of the scan
+        for index, tile in tiles:  # only the tile of the voxel's slice
+            _check_view(tile, "xy", marked=marked and index == slice_of_scan)
         path = tmp_path / f"mosaic-{int(marked)}.png"
         _save_to(gui, monkeypatch, path)
         gui.right._on_mosaic_capture()
@@ -156,7 +156,7 @@ def test_u3_mosaic_and_its_screenshot_over_an_underlay(gui, monkeypatch, tmp_pat
         assert saved.shape[:2] == (rows * th, cols * tw)
         want = np.zeros(saved.shape[:2], bool)
         for k, (index, tile) in enumerate(tiles):
-            if not (marked and index // 2 == slice_of_scan):
+            if not (marked and index == slice_of_scan):
                 continue
             _h, _w, ox, oy, pw, ph = tile._render_state
             canvas = Image.new("L", (tile._canvas.winfo_width(), tile._canvas.winfo_height()))
@@ -180,8 +180,8 @@ def test_u3_movie_frames_over_an_underlay(gui):  # noqa: F811
             frame = np.asarray(ctrl.viewer_movie_plane(plane))
             assert frame.shape[:2] == RENDER[plane]
             np.testing.assert_array_equal(_is(frame, RED), np.flipud(_block(plane)) & marked)
-        for tile in ctrl.viewer_mosaic_tiles("z", list(range(UNDER[2]))):
-            want = np.flipud(_block("xy")) & (marked and tile["index"] // 2 == slice_of_scan)
+        for tile in ctrl.viewer_mosaic_tiles("z", list(range(SCAN[2]))):
+            want = np.flipud(_block("xy")) & (marked and tile["index"] == slice_of_scan)
             np.testing.assert_array_equal(_is(ctrl.viewer_movie_tile(tile), RED), want)
 
 
@@ -235,15 +235,17 @@ def test_u2_underlay_scan_layer_overlays_and_borders_from_bottom_to_top(gui):  #
     ctrl._render_viewer_views()
     _settle(gui)
 
-    def screen(picture):
-        """``at(col, y)``: the drawn color at underlay column ``col`` of shown row ``y``."""
+    def screen(picture, *, underlay=True):
+        """Read the color at (x, y) in world mm. Both grids start at the same edge, -0.5 mm."""
         img_h, img_w, _ox, _oy, tw, th = view._render_state
-        assert (img_h, img_w) == (56, 80)
+        assert (img_h, img_w) == ((56, 80) if underlay else ARRAY["xy"])
         assert picture.shape[:2] == (th, tw)
+        mm_per_pixel = 0.5 if underlay else 1.0
 
-        def at(col, y):
-            return tuple(int(v) for v in picture[int((img_h - 1 - 2 * y + 0.5) * th / img_h),
-                                                 int((col + 0.5) * tw / img_w)])
+        def at(x, y):
+            col = int((x + 0.5) * tw / (img_w * mm_per_pixel))
+            row = int(th - (y + 0.5) * th / (img_h * mm_per_pixel))
+            return tuple(int(v) for v in picture[row, col])
 
         return at
 
@@ -251,10 +253,10 @@ def test_u2_underlay_scan_layer_overlays_and_borders_from_bottom_to_top(gui):  #
     label = tuple(int(v) for v in labeltable.palette_color(1))
     assert label not in (RED, YELLOW, GREEN)
     y = 14
-    assert at(2 * 22, y) == label  # the layer is above the shown scan
-    assert at(2 * 16, y) == YELLOW  # an extension overlay is above the layer
-    assert at(2 * 10, y) == RED  # the higher zindex is above the lower one
-    assert len(set(at(2 * 2, y))) == 1  # scan and underlay, both gray
+    assert at(22, y) == label  # the layer is above the shown scan
+    assert at(16, y) == YELLOW  # an extension overlay is above the layer
+    assert at(10, y) == RED  # the higher zindex is above the lower one
+    assert len(set(at(2, y))) == 1  # scan and underlay, both gray
 
     # region borders on top of the extension overlay: the left edge of the region lies under the red one
     img_h, img_w, _ox, _oy, tw, th = view._render_state
@@ -272,20 +274,21 @@ def test_u2_underlay_scan_layer_overlays_and_borders_from_bottom_to_top(gui):  #
     def with_and_without_underlay():
         pictures = []
         for visible in (True, False):
-            ctrl._ul_visible = visible
-            ctrl._render_viewer_views()
+            ctrl.on_viewer_layer_visible("__underlay__", visible)
             _settle(gui)
-            pictures.append(screen(_drawn(view)))
-        ctrl._ul_visible = True
-        ctrl._render_viewer_views()
+            pictures.append(screen(_drawn(view), underlay=visible))
+        ctrl.on_viewer_layer_visible("__underlay__", True)
         _settle(gui)
         return pictures
 
     ctrl.set_underlay_style(alpha=1.0)
     shown, hidden = with_and_without_underlay()
-    assert all(shown(2 * x, y) == hidden(2 * x, y) for x in range(4))
-    assert shown(70, y) != hidden(70, y) == (0, 0, 0)  # outside the scan: the underlay and nothing over it
+    assert all(shown(x, y) == hidden(x, y) for x in range(4))
+    outside_xy = (34.75, 13.75)  # center of underlay pixel (70, 28), outside the scan
+    outside = shown(*outside_xy)
+    assert outside != (0, 0, 0)
     ctrl.set_underlay_style(alpha=0.5)
     shown, hidden = with_and_without_underlay()
-    assert any(shown(2 * x, y) != hidden(2 * x, y) for x in range(4))
-    assert shown(2 * 10, y) == hidden(2 * 10, y) == RED and shown(2 * 16, y) == YELLOW
+    assert shown(*outside_xy) == outside
+    assert any(shown(x, y) != hidden(x, y) for x in range(4))
+    assert shown(10, y) == hidden(10, y) == RED and shown(16, y) == YELLOW

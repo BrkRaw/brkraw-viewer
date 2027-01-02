@@ -226,6 +226,9 @@ class ViewportCanvas(ttk.Frame):
         # colors a part of the screen picture before Tk gets it; set only during a turn drag
         self.picture_tint: Optional[Callable[[Image.Image], Image.Image]] = None
         self._picture: Optional[Image.Image] = None  # the screen picture, without the tint
+        self._tk_of: Optional[Image.Image] = None  # the picture ``_tk_img`` holds unchanged
+        self.resting = False  # True while the mosaic takes the place of the slice views: they do not draw
+        self._blind = False  # not seen (set_view picture=False): laid out, no picture
         self._pan_offset = (0.0, 0.0)
         self._last_cursor: Optional[Tuple[int, int]] = None
         self._focus_rc: Optional[Tuple[int, int]] = None
@@ -300,15 +303,16 @@ class ViewportCanvas(ttk.Frame):
 
     # -------- public API --------
 
-    def set_white_background(self, white: bool) -> None:
-        """White or the widget's own dark background; texts drawn on it follow."""
+    def set_white_background(self, white: bool, *, draw: bool = True) -> None:
+        """White or the widget's own dark background; texts drawn on it follow. ``draw`` False: the next
+        render shows them."""
         color = WHITE_HEX if white else self._dark_background
         if color == self._background:
             return
         self._background = color
         self._canvas.configure(background=color)
         self._colorbar.set_background(color)
-        if self._last_base is not None:
+        if draw and self._last_base is not None:
             self._render()
 
     def set_click_callback(self, cb: Optional[ClickCallback]) -> None:
@@ -341,17 +345,7 @@ class ViewportCanvas(ttk.Frame):
         cw = max(int(self._canvas.winfo_width()), 1)
         ch = max(int(self._canvas.winfo_height()), 1)
         img_h, img_w, ox, oy, tw, th = state
-        base = np.asarray(self._last_base)
-        if np.iscomplexobj(base):
-            base = np.abs(base)
-        rgb = self._base_to_rgb(base, self._last_window)
-        rgb = self._composite_layers(rgb, self._last_layers)
-        if self._last_overlay is not None:
-            rgb = self._apply_overlay(rgb, self._last_overlay)
-        resampling = getattr(Image, "Resampling", Image)
-        resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
-        pic = Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample)
-        pic = self._with_borders(pic, (img_h, img_w))
+        pic = self._screen_picture(tw, th, int(ox), int(oy))
         ground = (255, 255, 255) if self._background == WHITE_HEX else (0, 0, 0)
         out = Image.new("RGB", (cw, ch), ground)
         out.paste(pic, (int(ox), int(oy)))
@@ -444,7 +438,6 @@ class ViewportCanvas(ttk.Frame):
 
     def canvas_to_image(self, x: int, y: int) -> Optional[Tuple[int, int]]:
         # Map canvas pixel coords to image (row, col) in image index space.
-        # Uses normalized coords to avoid any integer-quantization artifacts.
         state = self._render_state
         if state is None:
             return None
@@ -460,12 +453,9 @@ class ViewportCanvas(ttk.Frame):
         if xx < 0.0 or yy < 0.0 or xx >= tw_f or yy >= th_f:
             return None
 
-        # Normalize to [0, 1) then scale to image indices.
-        u = xx / tw_f
-        v = yy / th_f
-
-        col = int(np.floor(u * float(img_w)))
-        disp_row = int(np.floor(v * float(img_h)))
+        # Sample the screen pixel center, as in _screen_picture's NEAREST resize.
+        col = int(np.floor((xx + 0.5) * img_w / tw_f))
+        disp_row = int(np.floor((yy + 0.5) * img_h / th_f))
         row = int(img_h - 1 - disp_row)
 
         # Clamp for safety at boundaries.
@@ -727,7 +717,11 @@ class ViewportCanvas(ttk.Frame):
         zoom_fit: bool = False,
         window: Optional[Tuple[float, float]] = None,
         layers: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
+        picture: bool = True,
     ) -> None:
+        """Show ``base``. ``picture`` False (a view that is not seen): what the next drawing builds on, the
+        place of the image and the pan, is kept up to date, but no picture is made and an old one is removed."""
+        self._blind = not picture
         self._zoom_fit = bool(zoom_fit)  # no shared scale: enlarge the fitted image by the zoom (mosaic tiles)
         self._last_base = np.asarray(base)
         self._last_title = str(title)
@@ -1135,8 +1129,10 @@ class ViewportCanvas(ttk.Frame):
                             cw, ch, state[4], state[5], (time.perf_counter() - began) * 1000.0)
 
     def _render_now(self) -> None:
+        if self._blind:
+            self._delete_items()  # before any return: an old picture must not come back with the view
         # A shown view waits for a pending refit; a view not shown takes no part in one.
-        if self.refit.due if self.winfo_manager() else self.refit.running:
+        if self.resting or (self.refit.due if self.winfo_manager() else self.refit.running):
             self._rendered_size = None  # drawn when the step runs, or when it is shown
             return
 
@@ -1151,35 +1147,13 @@ class ViewportCanvas(ttk.Frame):
 
         self._rendered_size = self._render_key()
         self._draft = None
-        self._picture = None
-        self._canvas.delete("all")
-        # After delete("all"), all canvas items are gone - reset stored ids so layers recreate.
-        self._img_id = None
-        self._title_id = None
-        self._overlay_img_id = None
-        self._brush_preview_img_id = None
-        self._brush_preview_tk_img = None
-        self._markers = []
-        self._boxes = []
-        self._shape_id = None
-        self._roi_shape_ids = []
+        self._delete_items()
 
         if self._last_base is None:
             return
 
-        base = np.asarray(self._last_base)
-        if np.iscomplexobj(base):
-            base = np.abs(base)
-
-        # Render base -> RGB uint8, then the layers over it
-        base_rgb = self._base_to_rgb(base, self._last_window)
-        base_rgb = self._composite_layers(base_rgb, self._last_layers)
-
-        # Apply overlay if present -> RGB uint8
-        if self._last_overlay is not None:
-            base_rgb = self._apply_overlay(base_rgb, self._last_overlay)
-
-        pil_img = Image.fromarray(np.flipud(base_rgb), mode="RGB")
+        base = self._last_base
+        img_h, img_w = int(base.shape[0]), int(base.shape[1])
 
         # cw/ch already computed at the start of _render()
         base_cw, base_ch = cw, ch
@@ -1190,8 +1164,8 @@ class ViewportCanvas(ttk.Frame):
 
         # aspect from physical resolution if meaningful
         res_row, res_col = self._last_res
-        width_mm = float(base.shape[1]) * res_col if base.ndim >= 2 else float(pil_img.width)
-        height_mm = float(base.shape[0]) * res_row if base.ndim >= 2 else float(pil_img.height)
+        width_mm = float(img_w) * res_col
+        height_mm = float(img_h) * res_row
         lock_mm_per_px = self._lock_mm_per_px
         if lock_mm_per_px is not None and width_mm > 0 and height_mm > 0:
             mm_per_px = max(float(lock_mm_per_px), 1e-6)
@@ -1201,7 +1175,7 @@ class ViewportCanvas(ttk.Frame):
             if width_mm > 0 and height_mm > 0:
                 aspect = width_mm / height_mm
             else:
-                aspect = pil_img.width / max(pil_img.height, 1)
+                aspect = img_w / max(img_h, 1)
 
             canvas_aspect = cw / max(ch, 1)
             if canvas_aspect >= aspect:
@@ -1216,8 +1190,8 @@ class ViewportCanvas(ttk.Frame):
 
         # Pixel-perfect mode: do not enlarge beyond native pixel size.
         if not self._allow_upsample:
-            tw = min(int(tw), int(pil_img.width))
-            th = min(int(th), int(pil_img.height))
+            tw = min(int(tw), img_w)
+            th = min(int(th), img_h)
             tw = max(int(tw), 1)
             th = max(int(th), 1)
 
@@ -1251,19 +1225,22 @@ class ViewportCanvas(ttk.Frame):
                     pan_y = float(ty) - float(base_oy) - (v * float(th))
         self._pan_offset = (pan_x, pan_y)
 
-        resampling = getattr(Image, "Resampling", Image)
-        resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
-        pil_img = pil_img.resize((tw, th), resample)
-        pil_img = self._with_borders(pil_img, base.shape[:2])
-
         ox = base_ox
         oy = base_oy
         ox = int(round(float(ox) + self._pan_offset[0]))
         oy = int(round(float(oy) + self._pan_offset[1]))
-        self._render_state = (int(base.shape[0]), int(base.shape[1]), int(ox), int(oy), int(tw), int(th))
+        if self._blind:
+            self._render_state = (img_h, img_w, int(ox), int(oy), int(tw), int(th))
+            self._rendered_size = used_key
+            self._zoom_changed = False
+            return
+        pil_img = self._screen_picture(int(tw), int(th), ox, oy)
+        self._render_state = (img_h, img_w, int(ox), int(oy), int(tw), int(th))
         self._rendered_size = used_key
         self._picture = pil_img
-        self._tk_img = ImageTk.PhotoImage(self._tinted(pil_img), master=self._canvas)
+        if self._tk_img is None or self._tk_of is not pil_img:  # the same picture stays in Tk
+            self._tk_img = ImageTk.PhotoImage(self._tinted(pil_img), master=self._canvas)
+        self._tk_of = pil_img if self.picture_tint is None else None
 
         self._img_id = self._canvas.create_image(ox, oy, anchor="nw", image=self._tk_img)
 
@@ -1296,6 +1273,37 @@ class ViewportCanvas(ttk.Frame):
         if self.handle_painter is not None:
             self.handle_painter()
         self._raise_direction_labels()
+
+    def _delete_items(self) -> None:
+        """Empty the canvas. The stored ids go too, so that layers are made anew."""
+        self._picture = None
+        self._canvas.delete("all")
+        if self._blind:  # no picture is held for a view that is not seen
+            self._tk_img = None
+            self._tk_of = None
+        self._img_id = None
+        self._title_id = None
+        self._overlay_img_id = None
+        self._brush_preview_img_id = None
+        self._brush_preview_tk_img = None
+        self._markers = []
+        self._boxes = []
+        self._shape_id = None
+        self._roi_shape_ids = []
+        self._dir_label_ids = {}
+
+    def _screen_picture(self, tw: int, th: int, ox: int, oy: int) -> Image.Image:
+        """The image with its layers and border lines at its size on the screen, placed at ``(ox, oy)``."""
+        base = np.asarray(self._last_base)
+        if np.iscomplexobj(base):
+            base = np.abs(base)
+        rgb = self._composite_layers(self._base_to_rgb(base, self._last_window), self._last_layers)
+        if self._last_overlay is not None:
+            rgb = self._apply_overlay(rgb, self._last_overlay)
+        resampling = getattr(Image, "Resampling", Image)
+        resample = getattr(resampling, "BILINEAR" if self._smooth else "NEAREST")
+        picture = Image.fromarray(np.flipud(rgb), mode="RGB").resize((tw, th), resample)
+        return self._with_borders(picture, base.shape[:2])
 
     def draft_draw(self, under: list, moved: Optional[tuple], over: list, step: int) -> None:
         """Put a new picture on the view while a layer is dragged, without drawing the view anew.
@@ -1358,6 +1366,7 @@ class ViewportCanvas(ttk.Frame):
     def repaint_picture(self) -> None:
         """Hand the screen picture to Tk again, with ``picture_tint`` as it is now."""
         if self._picture is not None and self._tk_img is not None:
+            self._tk_of = None
             self._tk_img.paste(self._tinted(self._picture))
 
     def _draft_prepare(self, state: tuple, parts: list, under: list, over: list) -> dict:

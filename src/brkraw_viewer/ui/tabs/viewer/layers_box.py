@@ -36,6 +36,7 @@ from brkraw_viewer.ui.components.column_fit import (
 from brkraw_viewer.ui.components.label_checklist import LabelChecklist
 from brkraw_viewer.ui.components.opacity_curve import OpacityCurve
 from brkraw_viewer.ui.components.popup import place_popup
+from brkraw_viewer.ui.components.popup_menu import post_menu
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.ui import icons
 from brkraw_viewer.ui.components import color_picker
@@ -297,21 +298,8 @@ class LayersBox(ttk.LabelFrame):
             _FrameTitle(style_parent, "Layer") if isinstance(style_parent, ttk.LabelFrame) else None
         )
         style_parent.columnconfigure(0, weight=1)
-        # Underlay row: its Source (a scan of the study or none) sits above the style controls.
-        self.source_frame = ttk.Frame(style_parent)
-        self.source_frame.grid(row=0, column=0, sticky="ew", pady=(0, gap))
-        self.source_frame.columnconfigure(1, weight=1)
-        ttk.Label(self.source_frame, text="Source").grid(row=0, column=0, sticky="w", padx=(0, 4))
-        self.underlay_var = tk.StringVar(master=self, value="none")
-        self.underlay_combo = ttk.Combobox(
-            self.source_frame, textvariable=self.underlay_var, values=("none",), state="readonly", width=16
-        )
-        self.underlay_combo.grid(row=0, column=1, sticky="ew")
-        self.underlay_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_underlay_select())
-        self.source_frame.grid_remove()
-        self._underlay_synced: Optional[tuple] = None
         style = ttk.Frame(style_parent)
-        style.grid(row=1, column=0, sticky="ew")
+        style.grid(row=0, column=0, sticky="ew")
         style.columnconfigure(1, weight=1)
         self.cmap_title = ttk.Label(style, text="Colormap")
         self.cmap_title.grid(row=0, column=0, sticky="w", padx=(0, 4))
@@ -416,20 +404,21 @@ class LayersBox(ttk.LabelFrame):
         Tooltip(self.curve, "opacity of the value bands in the Composite 3D view: drag a point, double-click to add one, right-click to remove one")
         self.curve_frame.grid_remove()
 
-        # Opacity of the selected non-base layer (any kind), in the same Control section.
+        # Opacity of the selected row, in the same Control section.
         opacity = ttk.Frame(style_parent)
-        opacity.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
+        opacity.grid(row=1, column=0, sticky="ew", pady=(gap, 0))
         opacity.columnconfigure(1, weight=1)
         self.opacity_title = ttk.Label(opacity, text="Opacity")
         self.opacity_title.grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.underlay_opacity_label = self.opacity_title
-        Tooltip(self.opacity_title, "opacity of the layer; for the underlay row: of the scan drawn over the underlay (0 shows only the underlay)")
         self.opacity_var = tk.DoubleVar(master=self, value=100.0)
         self.opacity_text_var = tk.StringVar(master=self, value="100 %")
         self.opacity_scale = ttk.Scale(
             opacity, from_=0.0, to=100.0, orient=tk.HORIZONTAL, variable=self.opacity_var,
             command=lambda _v: self._on_opacity_move(),
         )
+        self.opacity_tip = Tooltip(self.opacity_scale, "Adjust the opacity of the selected row's own image.")
+        Tooltip(self.opacity_title, self.opacity_tip.text)
         self.opacity_scale.state(["disabled"])
         self.opacity_scale.bind("<ButtonRelease-1>", lambda e: self._end_opacity_drag(e), add="+")
         self.opacity_scale.grid(row=0, column=1, sticky="ew")
@@ -447,7 +436,7 @@ class LayersBox(ttk.LabelFrame):
 
         # One row under Opacity: how the selected layer is drawn in the 3D pane.
         self.row3d = ttk.Frame(style_parent)
-        self.row3d.grid(row=3, column=0, sticky="ew", pady=(gap, 0))
+        self.row3d.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
         self.row3d.columnconfigure(1, weight=1)
         ttk.Label(self.row3d, text="3D").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.mode3d_var = tk.StringVar(master=self, value=r3d.OFF)
@@ -462,6 +451,8 @@ class LayersBox(ttk.LabelFrame):
         self.labels_button.grid(row=0, column=3, padx=(6, 0))
         Tooltip(self.mode3d_combo, "draw this layer in the 3D pane")
         self._labels_win: Optional[LabelChecklist] = None
+        self._labels_name = ""  # the layer name in its title
+        self._labels_owner: Optional[tuple] = None
         self.row3d.grid_remove()
 
         self.refresh()
@@ -614,7 +605,7 @@ class LayersBox(ttk.LabelFrame):
         Built into ``card_parent`` (the side panel's Colormap section), else under the style controls.
         """
         holder = ttk.Frame(self._style_parent if card_parent is None else card_parent)
-        holder.grid(row=4 if card_parent is None else 0, column=0, sticky="ew", pady=(gap, 0))
+        holder.grid(row=3 if card_parent is None else 0, column=0, sticky="ew", pady=(gap, 0))
         holder.columnconfigure(0, weight=1)
         self.colormap_holder = holder
         self._colormap_name = ("", "")  # the layer's name and its marks
@@ -749,10 +740,15 @@ class LayersBox(ttk.LabelFrame):
         return menu
 
     def build_layer_menu(self, layer_id: str) -> tk.Menu:
-        """The menu of one layer row: registration and its files. What a row cannot do is off, with why."""
+        """The menu of one layer row: registration and its files; the underlay's row can be removed first.
+
+        What a row cannot do is off, with why."""
         if self.layer_menu is not None:
             self.layer_menu.destroy()
         menu = self.layer_menu = tk.Menu(self, tearoff=0)
+        if layer_id == UNDERLAY_ROW_ID:
+            menu.add_command(label="Remove underlay", command=lambda: self._delete_layer(layer_id))
+            menu.add_separator()
         reason, off = self._register_reasons(layer_id)
         register = "Register to the scan..."
         menu.add_command(
@@ -811,25 +807,11 @@ class LayersBox(ttk.LabelFrame):
         if not layer_id:
             return None
         menu = self.build_layer_menu(layer_id)
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            try:
-                menu.grab_release()
-            except tk.TclError:
-                pass
+        post_menu(menu, at=(event.x_root, event.y_root), temporary=True)
         return "break"
 
     def _post_add_menu(self) -> None:
-        menu = self.build_add_menu()
-        btn = self.new_button
-        try:
-            menu.tk_popup(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height())
-        finally:
-            try:
-                menu.grab_release()
-            except tk.TclError:
-                pass
+        post_menu(self.build_add_menu(), button=self.new_button, temporary=True)
 
     def add_underlay_scan(self, option: dict) -> None:
         """Choose a scan as the underlay (one at most: choosing again replaces it)."""
@@ -949,6 +931,7 @@ class LayersBox(ttk.LabelFrame):
             if chosen["kind"] == "label" and chosen["editable"]:
                 self._selected = None  # the paint target was cleared elsewhere
         self._rows = rows
+        self._sync_open_labels()
         if self.rows_sink is not None:
             self.rows_sink(rows)
         self._busy = True
@@ -970,7 +953,6 @@ class LayersBox(ttk.LabelFrame):
             self._busy = False
         self._refresh_buttons()
         self._refresh_style()
-        self._refresh_underlay()
         self._refresh_3d()
         row = self._row(self._selected)
         if row is not None and row.get("moved") and row["kind"] == "label":
@@ -1111,6 +1093,35 @@ class LayersBox(ttk.LabelFrame):
         if name in r3d.TF_PRESETS:
             self._set_3d(tf=[tuple(p) for p in r3d.TF_PRESETS[name]])
 
+    def _sync_open_labels(self) -> None:
+        """Refresh only an open checklist, including when another row is selected."""
+        win = self._labels_win
+        if win is None or self._labels_owner is None:
+            return
+        if not win.winfo_exists():
+            self._labels_win = None
+            self._labels_owner = None
+            return
+        layer_id, owner = self._labels_owner
+        row = self._row(layer_id)
+        if row is None or row.get("_owner3d") != owner:
+            self._labels_win = None
+            self._labels_owner = None
+            win.destroy()
+            return
+        if row["name"] != self._labels_name:
+            self._labels_name = row["name"]
+            win.title(f"3D labels: {row['name']}")
+        items = self._callbacks.viewer_3d_label_choices(layer_id)
+        present = {value for value, _ in items}
+        selected = row.get("labels3d")
+        checked = present if selected is None else present.intersection(selected)
+        if items != win._items or checked != win._checked:
+            # Refill the existing tree so the search text and window position survive.
+            win._items = items
+            win._checked = checked
+            win._fill()
+
     def open_labels(self) -> Optional[LabelChecklist]:
         """The "Labels..." checklist of the selected atlas layer (All / None / search)."""
         row = self._row(self._selected)
@@ -1123,9 +1134,24 @@ class LayersBox(ttk.LabelFrame):
             except Exception:
                 pass
         layer_id = row["id"]
-        self._labels_win = LabelChecklist(
-            self, getter(layer_id), row.get("labels3d"),
-            lambda sel, lid=layer_id: self._labels_changed(lid, sel), title=f"3D labels: {row['name']}",
+        owner = row.get("_owner3d")
+        items = getter(layer_id)
+        selected = row.get("labels3d")
+        if selected is not None:
+            selected = [v for v, _ in items if v in selected]
+
+        def change(values):
+            if self._labels_win is not win or not win.winfo_exists():
+                return
+            # A queued click can arrive before the refresh that closes a removed layer's popup.
+            current = next((r for r in self._callbacks.viewer_layer_rows() if r["id"] == layer_id), None)
+            if current is not None and current.get("_owner3d") == owner:
+                self._labels_changed(layer_id, values)
+
+        self._labels_owner = (layer_id, owner)
+        self._labels_name = row["name"]
+        win = self._labels_win = LabelChecklist(
+            self, items, selected, change, title=f"3D labels: {row['name']}",
         )
         return self._labels_win
 
@@ -1137,32 +1163,6 @@ class LayersBox(ttk.LabelFrame):
             return
         if self._on_changed is not None:
             self._on_changed()
-
-    # ----- underlay -----
-
-    def _refresh_underlay(self) -> None:
-        """Show the Source combo while the underlay row is selected and keep it in step with the controller."""
-        if self._selected != UNDERLAY_ROW_ID:
-            self.source_frame.grid_remove()
-            return
-        getter = getattr(self._callbacks, "viewer_underlay_state", None)
-        state = getter() if callable(getter) else None
-        if not state:
-            self.source_frame.grid_remove()
-            return
-        self.source_frame.grid()
-        key = (tuple(state["options"]), state["selected"])
-        if key == self._underlay_synced:
-            return
-        self._underlay_synced = key
-        self.underlay_combo.configure(values=tuple(state["options"]))
-        self.underlay_var.set(state["selected"])
-
-    def _on_underlay_select(self) -> None:
-        handler = getattr(self._callbacks, "on_viewer_underlay_select", None)
-        if callable(handler):
-            handler(self.underlay_var.get())
-        self._after_change()
 
     def _refresh_buttons(self) -> None:
         row = self._row(self._selected)
@@ -1184,7 +1184,6 @@ class LayersBox(ttk.LabelFrame):
         self._opacity_syncing = True
         try:
             if row is None or not row.get("can_opacity"):
-                self.opacity_title.configure(text="Opacity")
                 self.opacity_scale.state(["disabled"])
                 self.opacity_var.set(100.0)
                 self.opacity_text_var.set("")
@@ -1193,7 +1192,6 @@ class LayersBox(ttk.LabelFrame):
                 return
             self.opacity_scale.state(["!disabled"])
             self.opacity_entry.configure(state="normal")
-            self.opacity_title.configure(text="Scan opacity" if row["id"] == UNDERLAY_ROW_ID else "Opacity")
             if self._opacity_pending is None:  # do not fight a value not yet applied
                 pct = round(float(row["alpha"]) * 100.0)
                 self.opacity_var.set(float(pct))
@@ -1499,11 +1497,12 @@ class LayersBox(ttk.LabelFrame):
             self._hist_key = None
         else:
             lo, hi = data["lo"], data["hi"]
+            bins = (lo, hi)
             if span is not None:
                 lo, hi = min(lo, span[0]), max(hi, span[1])
-            if self._hist_key != (id(data), lo, hi):
-                self._hist_key = (id(data), lo, hi)
-                self.histogram.set_data(data["counts"], lo, hi)
+            if self._hist_key is None or self._hist_key[0] is not data or self._hist_key[1:] != (lo, hi):
+                self._hist_key = (data, lo, hi)
+                self.histogram.set_data(data["counts"], lo, hi, bins)
         if used is not None:
             self.histogram.set_window(used[0], used[1])
 
@@ -1593,14 +1592,20 @@ class LayersBox(ttk.LabelFrame):
         self._after_change()
 
     def _on_click(self, event: tk.Event) -> None:
-        if not self._in_box_cell(event):
-            return  # only the box cell toggles; a click on the name just selects
         layer_id = self.tree.identify_row(event.y)
-        if layer_id:
-            row = self._row(layer_id)
-            if row is not None and row["base"]:
-                return  # the base check box is disabled
-            self.toggle_visible(layer_id)
+        row = self._row(layer_id)
+        if row is None:
+            return
+        if self._in_box_cell(event):
+            if not row["base"]:
+                self.toggle_visible(layer_id)
+            return
+        # Draw on can change without moving the highlight. Only a deliberate
+        # name click should repeat the selection that _on_select filters out.
+        drawable = row["base"] or (layer_id == UNDERLAY_ROW_ID and row["visible"])
+        if (drawable and layer_id == self._selected and self.tree.identify_column(event.x) == "#1"
+                and self.tree.identify_region(event.x, event.y) == "cell"):
+            self._choose(layer_id)
 
     def _in_box_cell(self, event: tk.Event) -> bool:
         return self.tree.identify_region(event.x, event.y) in ("tree", "cell") and self.tree.identify_column(event.x) == "#0"
@@ -1671,10 +1676,12 @@ class LayersBox(ttk.LabelFrame):
         self._after_change()
 
     def delete(self) -> None:
-        if self._selected is None:
-            return
+        if self._selected is not None:
+            self._delete_layer(self._selected)
+
+    def _delete_layer(self, layer_id: str) -> None:
         try:
-            self._call("on_viewer_layer_delete", self._selected)
+            self._call("on_viewer_layer_delete", layer_id)
         except ValueError as exc:
             messagebox.showerror("Layers", str(exc), parent=self)
         self._after_change()

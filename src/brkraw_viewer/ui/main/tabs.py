@@ -4,6 +4,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Dict, Optional, Tuple
 
+from ..components.popup_menu import post_menu
+
 
 TAB_TOOLTIPS: Dict[str, str] = {"Addons": "rules, specs, layouts"}
 
@@ -209,13 +211,7 @@ class TabsArea(ttk.Frame):
         else:
             menu.add_command(label="Detach", command=lambda t=title: self.detach_tab(t))
 
-        try:
-            menu.tk_popup(int(event.x_root), int(event.y_root))
-        finally:
-            try:
-                menu.grab_release()
-            except Exception:
-                pass
+        post_menu(menu, at=(event.x_root, event.y_root), temporary=True)
 
     def detach_tab(self, title: str) -> None:
         if title in self._detached:

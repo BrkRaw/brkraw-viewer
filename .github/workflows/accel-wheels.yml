@@ -1,18 +1,25 @@
-name: Accelerator wheels
+name: Release files
 
-# Builds abi3 wheels and an sdist of src/accel (brkraw-viewer-accel) with maturin.
-# Called by publish.yml (same tag as the main release); the publish job uploads the artifacts.
-# Also runnable by hand for a build check. No secrets are used here.
+# Builds every file of a release once: the general wheel (py3-none-any) and the sdist, the Rust 3D engine of
+# src/accel with maturin for five platforms, and from both the five platform wheels (scripts/build_accel.py).
+# Called by publish.yml, which checks and uploads the files. Also runnable by hand for a build check.
+# No secrets are used here.
 
 on:
   push:
-    branches: ["release/**"]
+    branches: [main, "release/**"]
     paths:
       - "src/accel/**"
+      - "pyproject.toml"
+      - "scripts/build_accel.py"
+      - "tools/check_accel_engine.py"
       - ".github/workflows/accel-wheels.yml"
   pull_request:
     paths:
       - "src/accel/**"
+      - "pyproject.toml"
+      - "scripts/build_accel.py"
+      - "tools/check_accel_engine.py"
       - ".github/workflows/accel-wheels.yml"
   workflow_call:
     inputs:
@@ -31,51 +38,75 @@ permissions:
   contents: read
 
 jobs:
-  wheels:
-    name: wheels ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: linux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: auto}
-          - {name: linux-aarch64, os: ubuntu-latest, target: aarch64, manylinux: auto}
-          - {name: macos-x86_64, os: macos-15-intel, target: x86_64, manylinux: ""}
-          - {name: macos-arm64, os: macos-15-intel, target: aarch64, manylinux: ""}
-          - {name: windows-x86_64, os: windows-latest, target: x64, manylinux: ""}
+  general:
+    name: general wheel and sdist
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
-      - name: Build wheel (abi3)
+          python-version: "3.12"
+      - name: Build the general wheel and the sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-general
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+
+  wheels:
+    name: wheel ${{ matrix.name }}
+    needs: [general]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # run: the runner can load the wheel it built. The macOS arm64 wheel is cross-built on the Intel
+        # runner, because Apple Silicon runners were not assigned in time.
+        include:
+          - {name: linux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: auto, run: true}
+          - {name: linux-aarch64, os: ubuntu-latest, target: aarch64, manylinux: auto, run: false}
+          - {name: macos-x86_64, os: macos-15-intel, target: x86_64, manylinux: "", run: true}
+          - {name: macos-arm64, os: macos-15-intel, target: aarch64, manylinux: "", run: false}
+          - {name: windows-x86_64, os: windows-latest, target: x64, manylinux: "", run: true}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the engine (abi3)
         uses: PyO3/maturin-action@v1
         with:
           working-directory: src/accel
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release --out dist
+          args: --release --out module
+      - name: Download the general wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: release-general
+          path: general/
+      - name: Put the engine into the platform wheel
+        shell: bash
+        run: python scripts/build_accel.py --into general/*-py3-none-any.whl --from src/accel/module/*.whl --out platform
+      - name: Install the wheel in a new environment and draw with the engine
+        if: ${{ matrix.run }}
+        shell: bash
+        run: |
+          python -m venv fresh
+          if [ -d fresh/Scripts ]; then bin=fresh/Scripts; else bin=fresh/bin; fi
+          "$bin/python" -m pip install platform/*.whl
+          "$bin/python" -I tools/check_accel_engine.py
       - uses: actions/upload-artifact@v4
         with:
-          name: accel-wheels-${{ matrix.name }}
-          path: src/accel/dist/*.whl
-
-  sdist:
-    name: sdist
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - name: Build sdist
-        uses: PyO3/maturin-action@v1
-        with:
-          working-directory: src/accel
-          command: sdist
-          args: --out dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: accel-sdist
-          path: src/accel/dist/*.tar.gz
+          name: release-${{ matrix.name }}
+          path: platform/*.whl
+          if-no-files-found: error
+          overwrite: true

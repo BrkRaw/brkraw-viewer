@@ -13,7 +13,6 @@ import pytest
 
 from brkraw_viewer.core import registration as reg
 from brkraw_viewer.ui.tabs.viewer.layout import MIN_PANEL_WIDTH
-from brkraw_viewer.ui.tabs.viewer.registration_box import HELP_TEXT
 from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phantom)
 from test_registration_gui import _add, _enter, _numbers, _panel, _places
 from test_window_fits_gui import sized_gui  # noqa: F401  (fixture: the window at font sizes 9, 10 and 13)
@@ -132,11 +131,6 @@ def test_the_hint_stays_inside_and_off_the_pointer():
             left, top = reg.hint_place((x, y), plate, canvas)
             assert 0 <= left <= canvas[0] - plate[0] and 0 <= top <= canvas[1] - plate[1]
             assert not (left <= x <= left + plate[0] and top <= y <= top + plate[1]), (x, y)
-
-
-def test_help_text():
-    assert HELP_TEXT == ("Inside the circle: move. Outside it: turn. Squares: stretch. Shift: finer. "
-                         "Ctrl+click: crosshair.")
 
 
 # ----- in a window -----
@@ -317,16 +311,15 @@ def test_a_system_without_a_pointer_shape(gui, monkeypatch):  # noqa: F811
         assert str(canvas.cget("cursor")) == expected
 
 
-def test_help_line_wraps_in_the_narrowest_panel(sized_gui):  # noqa: F811
+def test_registration_panel_ends_at_the_grid_button_at_minimum_width(sized_gui):  # noqa: F811
     gui = sized_gui
     _ready(gui)
     top = gui.win.tabs.get_tab("Viewer")._tab_instance.top
-    label = _panel(gui).help_label
+    panel = _panel(gui)
     top.set_panel_width(MIN_PANEL_WIDTH, save=False)
     for _ in range(5):
         gui.root.update()
-    assert str(label.cget("text")) == HELP_TEXT
-    assert int(str(label.cget("wraplength"))) <= label.winfo_width()
-    assert label.winfo_reqheight() <= label.winfo_height()  # every line has its room
-    right = label.winfo_rootx() + int(str(label.cget("wraplength")))
-    assert right <= top._canvas.winfo_rootx() + top._canvas.winfo_width()
+    button = panel.grid_button
+    assert panel.grid_size()[1] == int(button.master.grid_info()["row"]) + 1
+    assert button.winfo_width() >= button.winfo_reqwidth()
+    assert button.winfo_rooty() + button.winfo_height() <= panel.winfo_rooty() + panel.winfo_height()

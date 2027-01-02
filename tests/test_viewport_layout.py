@@ -7,6 +7,7 @@ import pytest
 from brkraw_viewer.app.controller import viewer as viewer_module
 from brkraw_viewer.ui.tabs.viewer import viewport_layout as vl
 from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phantom)
+from test_view3d_gui import _base_id, _wait_render
 
 
 def test_default_is_1x3_and_2x2_keeps_its_3d_cell():
@@ -208,6 +209,53 @@ def test_wrong_saved_value_gives_1x3_and_a_saved_2x2_stays(gui, monkeypatch):
         lay = vl.ViewportLayout(host, {k: vl.tk.Frame(host) for k in "yzx"}, callbacks=gui.ctrl)
         assert lay.layout == want
         host.destroy()
+
+
+@pytest.mark.parametrize("mode", ["Off", "MIP"])
+def test_single_3d_fills_the_stationary_host(gui, mode):
+    gui.root.geometry("1440x940+0+0")
+    right = _right(gui)
+    lay = right._layout
+    pane = right.pane3d
+    host = pane.master
+    base = _base_id(gui)
+    if mode == "MIP":
+        gui.ctrl.on_viewer_layer_3d(base, mode=mode)
+        _wait_render(gui, pane)
+    assert gui.ctrl.viewer_layer_3d(base)["mode"] == mode
+
+    def click(button):
+        button.event_generate("<Button-1>")
+        _settle(gui)
+
+    def check_pane(layout):
+        assert lay.layout == layout
+        assert pane.winfo_ismapped()
+        assert (host.winfo_width(), host.winfo_height()) == (w, h)
+        bounds = pane.winfo_x(), pane.winfo_y(), pane.winfo_width(), pane.winfo_height()
+        if layout == "2x2":
+            assert bounds == (w // 2, h // 2, w - w // 2, h - h // 2)
+        else:
+            assert lay.single == "3d"
+            assert bounds == (0, 0, w, h)
+
+    buttons = lay.toggles.buttons
+    lay.set_single("3d")  # The single-view button recalls the last pick.
+    click(buttons["1x3"])
+    assert lay.layout == "1x3" and not pane.winfo_ismapped()
+    click(buttons["2x2"])
+    w, h = host.winfo_width(), host.winfo_height()
+    check_pane("2x2")
+    click(buttons["single"])
+    check_pane("single")
+    click(right._picker_buttons["z"])
+    assert lay.single == "z" and right._xy.winfo_ismapped() and not pane.winfo_ismapped()
+    click(right._picker_buttons["3d"])
+    check_pane("single")
+    click(buttons["2x2"])
+    check_pane("2x2")
+    click(buttons["single"])
+    check_pane("single")
 
 
 def test_real_window_1x3_row_and_every_change_between_layouts(gui):

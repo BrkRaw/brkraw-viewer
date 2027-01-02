@@ -15,16 +15,15 @@ from typing import Callable, Optional
 import numpy as np
 
 from brkraw_viewer.core import colormaps, randomcolors
+from brkraw_viewer.ui.assets import apply_window_icon
 from brkraw_viewer.ui.components import color_picker
 from brkraw_viewer.ui.components.color_bar import _photo
+from brkraw_viewer.ui.components.tooltip import Tooltip
 
-ONE_WAY_NOTE = "one-direction map: Low at the left, High at the right"
 LOW_LABELS = (("map", "Map color"), ("white", "White"), ("transparent", "Transparent"))
-NOTE = "A signed layer uses two of these maps, one per side, chosen in the Colormap section."
 NEW_STOP = (0.5, "#c2410c")
 STOPS_KIND = "stops"
 LABELS_TITLE = "Labels (N colors)"
-LABELS_NOTE = "each label takes one color, in index order"
 DEFAULT_N = 24
 _PAD = 8  # room for the stop triangles at Low and High
 _BAR_HEIGHT = 44
@@ -36,6 +35,7 @@ class ColormapEditor(tk.Toplevel):
     def __init__(self, parent: tk.Misc, *, callbacks, start: str = "reds-w",
                  on_saved: Optional[Callable[[], None]] = None) -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title("Colormap editor")
         self.geometry("780x640")
         self.minsize(680, 560)
@@ -90,16 +90,6 @@ class ColormapEditor(tk.Toplevel):
         self._stops_canvas.configure(height=1)
         self.geometry(f"{max(780, width)}x{max(640, height, rows)}")
 
-    def _place_note(self, width: int) -> None:
-        """The note stands beside the Name field, or on a line of its own when there is no room there."""
-        row = self._top_row
-        padding = 6 + 16 + 6 + 8  # the padx between the widgets of the first line
-        need = sum(w.winfo_reqwidth() for w in row) + padding + self.note_label.winfo_reqwidth()
-        if need <= width:
-            self.note_label.grid_configure(row=0, column=len(row), columnspan=1, padx=(8, 0), pady=0)
-        else:
-            self.note_label.grid_configure(row=1, column=0, columnspan=len(row) + 1, padx=0, pady=(4, 0))
-
     def _place_foot(self) -> None:
         """The saved path stands left of the buttons, or above them (wrapped) when both do not fit."""
         width = self._foot.winfo_width()
@@ -127,9 +117,11 @@ class ColormapEditor(tk.Toplevel):
         self.stops_radio = ttk.Radiobutton(head, text="Stops", value=STOPS_KIND, variable=self.kind_var,
                                            command=self._sync_kind)
         self.stops_radio.pack(side=tk.LEFT, padx=(16, 0))
+        self._stops_tip = Tooltip(self.stops_radio, "One map from Low to High, left to right")
         self.labels_radio = ttk.Radiobutton(head, text=LABELS_TITLE, value=colormaps.LABELS_KIND,
                                             variable=self.kind_var, command=self._sync_kind)
         self.labels_radio.pack(side=tk.LEFT, padx=(8, 0))
+        self._labels_tip = Tooltip(self.labels_radio, "One color per label in index order, left to right")
 
         top = ttk.Frame(body)
         top.grid(row=1, column=0, sticky="ew", pady=(10, 0))
@@ -139,15 +131,11 @@ class ColormapEditor(tk.Toplevel):
                                         values=tuple(self._callbacks.viewer_colormap_names()))
         self.start_combo.grid(row=0, column=1)
         self.start_combo.bind("<<ComboboxSelected>>", lambda _e: self.load(self.start_var.get()))
-        name_label = ttk.Label(top, text="Name")
-        name_label.grid(row=0, column=2, padx=(16, 6))
+        # Keep the top-row label handle used by the window fit check.
+        self.note_label = ttk.Label(top, text="Name")
+        self.note_label.grid(row=0, column=2, padx=(16, 6))
         self.name_entry = ttk.Entry(top, textvariable=self.name_var, width=18)
         self.name_entry.grid(row=0, column=3)
-        top.columnconfigure(4, weight=1)
-        self.note_label = ttk.Label(top, text=ONE_WAY_NOTE)
-        self.note_label.grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
-        self._top_row = (start_label, self.start_combo, name_label, self.name_entry)
-        top.bind("<Configure>", lambda e: self._place_note(int(e.width)))
 
         box = self._ramp_box = ttk.Frame(body, relief="solid", borderwidth=1, padding=8)
         box.grid(row=2, column=0, sticky="ew", pady=(10, 0))
@@ -189,6 +177,7 @@ class ColormapEditor(tk.Toplevel):
         self.save_button.pack(side=tk.RIGHT)
         self.pair_button = ttk.Button(buttons, text="Save as pair\u2026", command=self.open_pair_dialog)
         self.pair_button.pack(side=tk.RIGHT, padx=(0, 8))
+        self._pair_tip = Tooltip(self.pair_button, "Pick both maps for a signed layer in Colormap")
         self.cancel_button = ttk.Button(buttons, text="Cancel", command=self.destroy)
         self.cancel_button.pack(side=tk.RIGHT, padx=(0, 8))
         self.apply_button = ttk.Button(buttons, text="Apply to labels", command=self.apply_to_labels)
@@ -214,8 +203,7 @@ class ColormapEditor(tk.Toplevel):
         self.swatches.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         self.swatches.bind("<Configure>", lambda _e: self._draw_swatches())
         self.swatches.bind("<Button-1>", self._on_swatch_click)
-        ttk.Label(box, text="Index order, left to right. Click a color to change it.",
-                  font="TkSmallCaptionFont").grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self._swatches_tip = Tooltip(self.swatches, "Click a color to change it")
         box.grid_remove()
 
     def _build_stops(self, parent: ttk.Frame) -> None:
@@ -261,7 +249,6 @@ class ColormapEditor(tk.Toplevel):
         self.steps_radio.pack(side=tk.LEFT)
         self.steps_entry = ttk.Entry(line, textvariable=self.steps_var, width=4)
         self.steps_entry.pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Label(box, text=NOTE, wraplength=230, justify=tk.LEFT).grid(row=7, column=0, sticky="w", pady=(10, 0))
 
     # ----- the stops -----
 
@@ -390,7 +377,6 @@ class ColormapEditor(tk.Toplevel):
         self.start_combo.configure(values=names)
         if self.start_var.get() not in names:
             self.start_var.set("")
-        self.note_label.configure(text=LABELS_NOTE if labels else ONE_WAY_NOTE)
         self.pair_button.configure(state="disabled" if labels else "normal")
         if labels and self.layer_id is not None:
             self.apply_button.pack(side=tk.RIGHT, padx=(0, 8))
@@ -549,7 +535,7 @@ class ColormapEditor(tk.Toplevel):
 
     def _sync_path(self) -> None:
         name = self.name_var.get().strip()
-        self.path_var.set(f"saves {self._callbacks.viewer_colormap_path(name)}" if name else "")
+        self.path_var.set(f"Path: {self._callbacks.viewer_colormap_path(name)}" if name else "")
         self._place_foot()
 
     def _confirm_replace(self, names: list) -> bool:
@@ -592,12 +578,13 @@ class ColormapEditor(tk.Toplevel):
         if self.pair_dialog is not None and self.pair_dialog.winfo_exists():
             self.pair_dialog.destroy()
         dialog = self.pair_dialog = tk.Toplevel(self)
+        apply_window_icon(dialog)
         dialog.title("Save as pair")
         dialog.resizable(False, False)
         dialog.transient(self)
         body = ttk.Frame(dialog, padding=10)
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text=f"Saves {name}-pos (this map) and {name}-neg.").grid(
+        ttk.Label(body, text=f"Positive: {name}-pos    Negative: {name}-neg").grid(
             row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(body, text="Negative side from").grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.negative_var = tk.StringVar(master=dialog, value="blues-w")

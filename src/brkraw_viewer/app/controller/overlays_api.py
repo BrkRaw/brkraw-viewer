@@ -164,17 +164,28 @@ class OverlaysAPI:
             self._grid_key = None
         self._store.clear()  # viewer_invalidated was announced by the caller
 
+    def held(self) -> tuple:
+        """Everything that is set now, for ``put_back``."""
+        return dict(self._store), self._grid_key
+
+    def put_back(self, held: tuple) -> None:
+        """The overlays of ``held`` again, on the grid they were set for (nothing is drawn or announced)."""
+        store, self._grid_key = held
+        self._store = dict(store)
+
     def planes(self, grid_shape: Tuple[int, ...], onto: Optional[tuple] = None,
-               tile: Optional[tuple] = None) -> Dict[str, list]:
+               tile: Optional[tuple] = None, only: Optional[str] = None,
+               pick: Optional[tuple] = None) -> Dict[str, list]:
         """(rgb 0..255 float, alpha) tuples per plane in zindex order; a bad entry is skipped.
 
         ``onto`` (an underlay is shown) is ``(render grid, shown grid, render cursor, shown indices,
         linear)``: each array is sampled onto the render slice drawn, nearest unless ``linear`` and the
         array has no hard transparency; an array of another slice than the shown one is left out.
         ``tile`` (a mosaic tile without an underlay) is the shown indices of the tile: the same rule.
+        ``only``: that plane alone. ``pick``: ``(rows, columns)`` index arrays, only these pixels are made.
         """
         out: Dict[str, list] = {p: [] for p in PLANES}
-        for plane in PLANES:
+        for plane in PLANES if only is None else (only,):
             items = sorted(((k, e) for k, e in self._store.items() if k[1] == plane),
                            key=lambda ke: (ke[1].zindex, ke[1].seq))
             coords = None  # shown indices of the render pixels, computed once per plane
@@ -187,7 +198,7 @@ class OverlaysAPI:
 
                         if tile is not None and e.slice_index != int(tile[OVERLAY_PLANES[plane][0]]):
                             continue
-                        out[plane].append(self._colored(e, e.data))
+                        out[plane].append(self._colored(e, e.data if pick is None else e.data[np.ix_(*pick)]))
                         continue
                     from ...core import underlay as _ul
 
@@ -197,6 +208,9 @@ class OverlaysAPI:
                         continue
                     if coords is None:
                         coords = _ul.overlay_coords(render, shown, plane, cursor[axis])
+                        if pick is not None:  # a side of length 1 holds for every row or column
+                            coords = [c[pick[0] if c.shape[0] > 1 else slice(None)]
+                                      [:, pick[1] if c.shape[1] > 1 else slice(None)] for c in coords]
                     values, inside = _ul.sample_overlay(
                         e.data, coords, plane, e.slice_index, shown.shape, bool(linear) and self._soft(e))
                     rgb, a = self._colored(e, values)

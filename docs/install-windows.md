@@ -31,14 +31,13 @@ written to `Program Files`.
 | `%LOCALAPPDATA%\BrkRaw\tools` | the environment holding `brkraw-viewer` and `brkraw` |
 | `%LOCALAPPDATA%\BrkRaw\bin` | the `brkraw` command |
 | `%LOCALAPPDATA%\BrkRaw\install.log` | the install log |
+| `%LOCALAPPDATA%\BrkRaw\update` | files and the log `update.log` of updates from the viewer |
 
 Your own Python installations are not touched. The installer needs an internet connection: during the
 install, `uv` downloads Python 3.12 and the packages, which can take a few minutes.
 
-The installer includes the Rust engine for the 3D view. With `pip`, the engine comes with
-`pip install brkraw-viewer` on CPython 3.10 or newer on Windows (64-bit Intel/AMD), macOS and Linux (x86_64,
-aarch64); no extra option is needed. Elsewhere, and with `BRKRAW_VIEWER_3D=numpy`, the 3D view is drawn with
-numpy: the same picture, but slower.
+The installer includes the Rust engine for the 3D view, which is inside the package `brkraw-viewer`. For an install with
+`pip`, see [Rust engine and numpy](user/viewer.md#rust-engine-and-numpy).
 
 ## Desktop icon and Start menu
 
@@ -62,10 +61,20 @@ sees the change. Without this option the viewer still works from the shortcut.
 
 ## Updating
 
-Download the newer `BrkRaw-Setup-<version>.exe` and run it. It installs into the same folder and
+You can update from inside the viewer: open **Extensions** > **Install extensions...** and press **Update all and
+restart**. It updates `brkraw`, `brkraw-viewer`, your plugins and `uv`, without downloading a new installer; see
+[Update all and restart](user/plugins.md#update-all-and-restart).
+
+You can also use a newer installer. Download the newer `BrkRaw-Setup-<version>.exe` and run it. It installs into the same folder and
 replaces the installed versions of `brkraw-viewer` and `brkraw`. The installer reinstalls the tool environment
 with `uv tool install ... --force`, so running it over an existing installation (the same or a newer version)
-works without uninstalling first. If an update still fails, uninstall and run the new installer again.
+works without uninstalling first. This is also true over an installation that was updated from the viewer: the
+installer installs the versions it carries, which can be older than the ones you updated to (update from the viewer
+again then). If an update still fails, uninstall and run the new installer again.
+
+If an update from the viewer was cut off (for example the computer was shut down) and BrkRaw no longer starts, run
+the installer again: it first puts the unfinished update right. If the installer fails because an update is running
+or a file is in use, close BrkRaw, restart the computer and run it again.
 
 The installers are built by the release workflow, which waits (up to 20 minutes, retrying every 30 seconds)
 until the matching `brkraw` and `brkraw-viewer` wheels are listed on the package index before it bundles them.
@@ -74,8 +83,8 @@ This only affects when a release's installer appears on the releases page; it ch
 ## Uninstalling
 
 Open **Settings > Apps > Installed apps**, select **BrkRaw** and choose **Uninstall**. This removes the
-whole `%LOCALAPPDATA%\BrkRaw` folder (Python, tools, `uv`, shortcuts) and the PATH entry, if you added
-one. It never touches your data folders or the brkraw configuration in `~/.brkraw`.
+whole `%LOCALAPPDATA%\BrkRaw` folder (Python, tools, `uv`, shortcuts, and what updates from the viewer left)
+and the PATH entry, if you added one. It never touches your data folders or the brkraw configuration in `~/.brkraw`.
 
 ## Install log
 

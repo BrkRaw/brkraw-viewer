@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "brkraw-viewer-accel"
-version = "0.6.1rc2"
+version = "0.6.1rc3"
 description = "Rust 3D engine of the brkraw viewer"
 requires-python = ">=3.10"
 dependencies = ["numpy"]
@@ -14,5 +14,5 @@ classifiers = [
 ]
 
 [tool.maturin]
-module-name = "brkraw_viewer_accel"
+module-name = "_accel"
 features = ["pyo3/extension-module"]

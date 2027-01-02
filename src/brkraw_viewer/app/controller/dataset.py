@@ -10,6 +10,7 @@ from brkraw.specs import context_map as context_map_core
 from brkraw.specs import remapper as remapper_core
 from brkraw.specs.context_map import output as context_map_output
 from .helper import format_value as _format_value
+from ...core.volume_tr import is_radial_family, is_segmented_epi, volume_tr
 
 if TYPE_CHECKING:
     from brkraw.api.types import (
@@ -186,7 +187,7 @@ class DatasetController:
                     "method_full": full,
                     "frames": _frames_text(info),
                     "matrix": _matrix_text(info.get("Shape")),
-                    "tr": _tr_text(info.get("TR (ms)")),
+                    "tr": self._tree_tr(sid, full, info.get("TR (ms)")),
                     "time": self._acq_time_text(sid),
                     "recos": self.reco_rows(sid),
                 }
@@ -194,6 +195,27 @@ class DatasetController:
         rows.extend(self._disabled_scan_rows({int(r["id"]) for r in rows}))
         rows.sort(key=lambda r: int(r["id"]))
         return rows
+
+    def _tree_tr(self, scan_id: int, method: str, listed: object) -> str:
+        override = self._volume_tr_text(scan_id, method)
+        return _tr_text(listed) if override is None else override
+
+    def _volume_tr_text(self, scan_id: int, method: str) -> Optional[str]:
+        """Volume TR in ms or "-" for a spoke or shot TR, None to keep the listed value."""
+        radial = is_radial_family(method)
+        if not radial and "epi" not in method.lower():
+            return None
+        scan = self.get_scan(scan_id)
+        if not radial:
+            try:
+                if not is_segmented_epi(getattr(scan, "file_method", None)):
+                    return None
+            except Exception:
+                return None  # Keep the listed TR when the method file is unreadable.
+        if scan is None or not scan.avail:
+            return "-"
+        tr = volume_tr(scan, min(scan.avail))[0]
+        return "-" if tr is None else f"{tr * 1000.0:g}"
 
     def _disabled_scan_rows(self, listed: set[int]) -> list[dict]:
         """Scan folders of a folder dataset that brkraw does not list (acqp present, no reconstructed data)."""
@@ -523,9 +545,16 @@ class DatasetController:
         if scan is None:
             return {}
         try:
-            return brkapi.info_resolver.scan(scan)
+            summary = brkapi.info_resolver.scan(scan)
         except Exception:
             return {}
+        if isinstance(summary, dict):
+            method = _format_value(summary.get("Method", "")).strip()
+            override = self._volume_tr_text(scan_id, method)
+            if override is not None:
+                summary = dict(summary)
+                summary["TR (ms)"] = override
+        return summary
 
     def search_params(self, scan_id: int, reco_id: int, scope: str, query: str, *, limit: int = 500) -> dict:
         """Search parameters through `BrukerLoader.search_params` and adapt for the UI.

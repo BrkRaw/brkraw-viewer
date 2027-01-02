@@ -1,4 +1,4 @@
-"""Tests for release_on_merge.yml (unittest and pyyaml: the CI runs no pytest here)."""
+"""Tests for release_on_merge.yml."""
 import unittest
 from pathlib import Path
 

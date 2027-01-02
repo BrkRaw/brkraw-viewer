@@ -23,6 +23,7 @@ class HistogramRange(tk.Canvas):
         self._on_change = on_change
         self._counts: Optional[np.ndarray] = None
         self._lo, self._hi = 0.0, 1.0
+        self._bins: Tuple[float, float] = (0.0, 1.0)  # the range the counts were binned over
         self._win: Tuple[float, float] = (0.0, 1.0)
         self._grab: Optional[int] = None  # 0 = min handle, 1 = max handle
         self._job: Optional[str] = None
@@ -36,11 +37,13 @@ class HistogramRange(tk.Canvas):
 
     # ----- data and window -----
 
-    def set_data(self, counts, lo: float, hi: float) -> None:
+    def set_data(self, counts, lo: float, hi: float, bins: Optional[Tuple[float, float]] = None) -> None:
+        """``lo`` and ``hi`` end the axis; ``bins`` is the range of ``counts`` (None: the whole axis)."""
         self._counts = None if counts is None else np.asarray(counts, dtype=np.float64)
         self._lo, self._hi = float(lo), float(hi)
         if not self._hi > self._lo:
             self._hi = self._lo + 1.0
+        self._bins = (self._lo, self._hi) if bins is None else (float(bins[0]), float(bins[1]))
         self._message = ""
         self._draw()
 
@@ -101,9 +104,12 @@ class HistogramRange(tk.Canvas):
             c = self._counts
             top = float(c.max()) or 1.0
             n = int(c.size)
+            per_unit = w / (self._hi - self._lo)
+            start = (self._bins[0] - self._lo) * per_unit
+            step = (self._bins[1] - self._bins[0]) * per_unit / n
             for i, v in enumerate(c):
-                bx0 = i * w / n
-                bx1 = (i + 1) * w / n
+                bx0 = start + i * step
+                bx1 = start + (i + 1) * step
                 bh = (float(v) / top) * (h - 4)
                 inside = x0 <= (bx0 + bx1) / 2 <= x1
                 self.create_rectangle(bx0, h - 2 - bh, max(bx1 - 1, bx0 + 1), h - 2,

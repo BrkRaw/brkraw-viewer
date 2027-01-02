@@ -14,14 +14,16 @@ switches it off.
 
 from __future__ import annotations
 
-import base64
 import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 from typing import Any, Callable, Optional
 
+from PIL import Image, ImageTk
+
 from brkraw_viewer.core import axisguide as ag
 from brkraw_viewer.core import render3d as r3d
+from brkraw_viewer.ui.components.popup_menu import post_menu
 from brkraw_viewer.ui.components.range_slider import HistogramRange
 from brkraw_viewer.core.background import WHITE_HEX
 from brkraw_viewer.utils import debug_log
@@ -47,14 +49,17 @@ class View3DPane(tk.Frame):
     """Fourth cell of the 2x2 layout (or the single view "3D")."""
 
     def __init__(self, parent: tk.Misc, *, callbacks: Any = None) -> None:
-        super().__init__(parent, background="#111111")
+        # Placed children request no space. Give grid a size above 1x1 so it
+        # rearranges this pane even when the host stays the same size.
+        super().__init__(parent, background="#111111", width=16, height=16)
         self._callbacks = callbacks
         # The hint is the first child (the layout contract of the empty pane).
         self._hint = tk.Label(self, text=HINT, foreground="#777777", background="#111111")
         self.turn_on_button: Optional[ttk.Button] = None
         self._canvas = tk.Canvas(self, background="#111111", highlightthickness=0, bd=0)
         self._canvas_id: Optional[int] = None
-        self._photo: Optional[tk.PhotoImage] = None
+        self._photo: Optional[ImageTk.PhotoImage] = None
+        self._frame: Optional[Image.Image] = None
         self._worker = r3d.RenderWorker()
         self._provider: Optional[Callable[[], Optional[r3d.Scene]]] = None
         self._key: Any = None
@@ -67,6 +72,7 @@ class View3DPane(tk.Frame):
         self._poll_job: Optional[str] = None
         self._full_job: Optional[str] = None
         self._resize_job: Optional[str] = None
+        self._resize_pending = False
         self._asked_at: Optional[float] = None  # debug log: when the awaited image was asked for
         self.rendered = 0  # images drawn so far (tests)
         self.last_quality: Optional[str] = None
@@ -92,9 +98,9 @@ class View3DPane(tk.Frame):
         self._canvas.bind("<Double-Button-1>", self._double)
         self._canvas.bind("<Motion>", self._hover)
         self._canvas.bind("<Leave>", self._leave)
-        self._canvas.bind("<MouseWheel>", self._wheel)
-        self._canvas.bind("<Button-4>", lambda e: self._zoom(WHEEL_STEP))
-        self._canvas.bind("<Button-5>", lambda e: self._zoom(1.0 / WHEEL_STEP))
+        for modifier in ("", "Shift-"):
+            for event in ("MouseWheel", "Button-4", "Button-5"):
+                self._canvas.bind(f"<{modifier}{event}>", self._wheel)
         self.bind("<Configure>", self._on_configure)
         self.bind("<Map>", lambda _e: self._ensure())
         self.bind("<Destroy>", self._on_destroy, add="+")
@@ -213,8 +219,7 @@ class View3DPane(tk.Frame):
         menu.add_separator()
         menu.add_checkbutton(label="Axis guide", variable=self.guide_var, command=self._draw_guide)
         self._menu = menu
-        b = self.buttons["menu"]
-        menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+        post_menu(menu, button=self.buttons["menu"], temporary=True)
 
     def apply_preset(self, name: str) -> None:
         handler = getattr(self._callbacks, "on_viewer_3d_preset", None)
@@ -314,6 +319,7 @@ class View3DPane(tk.Frame):
     def reset_view(self) -> None:
         self._end_turn()
         self.camera = r3d.default_camera()
+        self._notify_zoom()
         self.request(self.quality)
 
     def snapshot(self, path: Optional[str] = None) -> Optional[str]:
@@ -358,7 +364,7 @@ class View3DPane(tk.Frame):
     def _ensure(self) -> None:
         if not self.winfo_ismapped():
             return
-        moving = self._drag is not None or self._cut_drag or self._turn is not None
+        moving = self._drag is not None or self._cut_drag or self._turn is not None or self._resize_job is not None
         self.request("fast" if moving else self.quality)
 
     def request(self, quality: str) -> None:
@@ -375,7 +381,7 @@ class View3DPane(tk.Frame):
             self._canvas.place(x=0, y=0, relwidth=1.0, relheight=1.0)
             self._corner.lift()
             self.cut_panel.lift()
-        self._last_size = (w, h)
+        self._resize_pending = False
         self._draw_guide()
         if debug_log.on():
             self._asked_at = time.perf_counter()
@@ -385,6 +391,8 @@ class View3DPane(tk.Frame):
 
     def _show_empty(self, empty: bool) -> None:
         if empty:
+            self._frame = None
+            self._photo = None
             self._end_turn(finish=True)
             self.guide.clear()
             self._pointer = None
@@ -408,22 +416,38 @@ class View3DPane(tk.Frame):
             got = self._worker.poll()
             if got is not None:
                 self._draw(got[2], got[1])
+            if self._resize_pending:
+                self._ensure()
 
     def _draw(self, img: Any, quality: str) -> None:
-        data = base64.b64encode(r3d.png_bytes(img))
-        self._photo = tk.PhotoImage(master=self, data=data, format="png")
         w, h = self.winfo_width(), self.winfo_height()
+        # A completed frame can still be waiting in the worker when the pane changes size.
+        if img.shape[:2] != (h, w) or self._scene is None:
+            return
+        self._frame = Image.fromarray(img).convert("RGB")
+        self._show_frame(w, h)
+        self.rendered += 1
+        self.last_quality = quality
+        if debug_log.on():
+            ms = -1.0 if self._asked_at is None else (time.perf_counter() - self._asked_at) * 1000.0
+            debug_log.event("3d", "render drawn canvas=%dx%d quality=%s ms=%.1f", w, h, quality, ms)
+
+    def _show_frame(self, w: int, h: int) -> None:
+        """Fit the last render around its center. Pan also scales with the shorter side."""
+        frame = self._frame
+        if frame is None:
+            return
+        if frame.size != (w, h):
+            scale = min(w, h) / min(frame.size)
+            size = (round(frame.width * scale), round(frame.height * scale))
+            frame = frame.resize(size, Image.Resampling.NEAREST)
+        self._photo = ImageTk.PhotoImage(frame, master=self)
         if self._canvas_id is None:
             self._canvas_id = self._canvas.create_image(w // 2, h // 2, image=self._photo)
             self._canvas.tag_raise(GUIDE_TAG)
         else:
             self._canvas.itemconfigure(self._canvas_id, image=self._photo)
             self._canvas.coords(self._canvas_id, w // 2, h // 2)
-        self.rendered += 1
-        self.last_quality = quality
-        if debug_log.on():
-            ms = -1.0 if self._asked_at is None else (time.perf_counter() - self._asked_at) * 1000.0
-            debug_log.event("3d", "render drawn canvas=%dx%d quality=%s ms=%.1f", w, h, quality, ms)
 
     def wait_idle(self, timeout: float = 30.0) -> bool:
         """Block until the worker finished and its image is drawn (tests)."""
@@ -476,12 +500,24 @@ class View3DPane(tk.Frame):
         self._drag = None
         self._schedule_full()
 
-    def _wheel(self, event: tk.Event) -> None:
-        self._zoom(WHEEL_STEP if event.delta > 0 else 1.0 / WHEEL_STEP)
+    def _wheel(self, event: tk.Event) -> str:
+        up = event.num == 4 if event.num in (4, 5) else event.delta > 0
+        self._zoom(WHEEL_STEP if up else 1.0 / WHEEL_STEP)
+        return "break"
+
+    def set_zoom(self, value: float) -> None:
+        """Apply the Zoom control's absolute value without changing rotation or pan."""
+        self._zoom(value / self.camera.zoom)
+
+    def _notify_zoom(self) -> None:
+        handler = getattr(self._callbacks, "on_viewer_3d_zoom", None)
+        if callable(handler):
+            handler(self.camera.zoom)
 
     def _zoom(self, factor: float) -> None:
         self._end_turn()
         self.camera = self.camera.zoomed(factor)
+        self._notify_zoom()
         self.request("fast")
         self._schedule_full()
 
@@ -499,18 +535,26 @@ class View3DPane(tk.Frame):
             self._full_job = None
 
     def _on_configure(self, event: Optional[tk.Event] = None) -> None:
-        debug_log.event("3d", "configure %sx%s", getattr(event, "width", "?"), getattr(event, "height", "?"))
+        w, h = self.winfo_width(), self.winfo_height()
+        debug_log.event("3d", "configure %sx%s", w, h)
+        if (w, h) == self._last_size:
+            return
+        self._last_size = (w, h)
+        if self._provider is None:
+            return
+        self._show_frame(w, h)
+        self._cancel_full()
         if self._resize_job is not None:
-            try:
-                self.after_cancel(self._resize_job)
-                debug_log.event("3d", "refit cancelled")
-            except Exception:
-                pass
+            self.after_cancel(self._resize_job)
         self._resize_job = self.after(80, self._resized)
-        debug_log.event("3d", "refit armed delay_ms=80")
+        # During a continuous resize, let the worker finish and pick up the latest size in _poll.
+        self._resize_pending = self._worker.busy
+        if not self._resize_pending and self.winfo_ismapped():
+            self.request("fast")
 
     def _resized(self) -> None:
         self._resize_job = None
+        self._resize_pending = False
         debug_log.event("3d", "refit fired")
         if self._scene is not None or self._provider is not None:
             self._ensure()

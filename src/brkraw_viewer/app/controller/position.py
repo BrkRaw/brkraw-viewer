@@ -12,6 +12,7 @@ from typing import Any, Optional, Tuple
 import numpy as np
 
 from brkraw_viewer.core import position as pos
+from brkraw_viewer.core.resample import SNAP_TOL
 from brkraw_viewer.core.slice_distance import slice_distances
 
 logger = logging.getLogger("brkraw.viewer")
@@ -44,6 +45,8 @@ class PositionMixin:
 
     def on_viewer_position_zero(self) -> None:
         """The one button: zero at the crosshair, or clear the zero point."""
+        if self._viewer_volume is None:
+            return
         if self._center is None:
             self.on_viewer_mosaic_center_set()
         else:
@@ -53,11 +56,17 @@ class PositionMixin:
         return "World" if self._nifti_current is not None or self._external_name is not None else "Scanner"
 
     def _position_cursor(self) -> Optional[tuple]:
-        """``(grid, voxel)`` of the crosshair on the grid the views show, or None."""
+        """Center and coordinate entry need a scan, even when the underlay is still drawn."""
+        return None if self._viewer_volume is None else self._display_cursor()
+
+    def _display_cursor(self, *, pixel: bool = False) -> Optional[tuple]:
+        """Crosshair on the displayed grid, fractional when its subdivision has changed."""
+        if self._ul_active():
+            if pixel or self._ul_cursor_key is None:
+                return self._ul_grid, self._ul_cursor
+            return self._ul_grid, tuple(self._ul_point_in(self._ul_grid.affine))
         if self._viewer_volume is None:
             return None
-        if self._ul_active():
-            return self._ul_grid, tuple(int(v) for v in self._ul_cursor)
         grid = self._display_grid()
         if grid is None:
             return None
@@ -131,16 +140,30 @@ class PositionMixin:
         if frame is None:
             return
         point = pos.coords(frame, voxel)
-        point[pos.frame_axes(frame)["xyz".index(axis)]] = float(value)
-        self.on_viewer_jump(*pos.voxel_at(frame, grid.shape, point))
+        component = pos.frame_axes(frame)["xyz".index(axis)]
+        delta = float(value) - point[component]
+        point[component] = float(value)
+        target = pos.voxel_at(frame, grid.shape, point)
+        if not self._ul_active():
+            self.on_viewer_jump(*target)
+            return
+        # A typed mm change can move all three axes on a tilted grid, even to the
+        # center of the current pixel. Ignore axes with no displacement before rounding.
+        shift = np.linalg.inv(frame)[:3, component] * delta
+        changes = {k: target[k] for k in range(3) if abs(shift[k]) >= SNAP_TOL}
+        st = self.state.viewer
+        before = (st.x_index, st.y_index, st.z_index)
+        self._ul_set_cursor(changes, current=voxel)
+        self._render_viewer_views()
+        self._emit_crosshair(before)
 
     def _position_state(self) -> dict:
         """What the panel writes: the choice, the fields and the slice texts."""
         mode = self._position_mode
-        cursor = self._position_cursor()
+        cursor = self._display_cursor(pixel=mode == "number")
         state: dict = {
             "mode": mode, "world": self._position_world_name(), "has_zero": self._center is not None,
-            "ready": cursor is not None, "space": str(self.state.viewer.space),
+            "ready": self._viewer_volume is not None and cursor is not None, "space": str(self.state.viewer.space),
             "axes": None, "values": None, "titles": None, "crosshair": None,
         }
         if cursor is None or mode == "number":
@@ -152,12 +175,14 @@ class PositionMixin:
         places = pos.decimals(frame)
         point = pos.coords(frame, voxel)
         axes = pos.frame_axes(frame)
+        # Slice titles name the displayed planes, while the fields give the exact point.
+        indices = self._ul_cursor if self._ul_active() else voxel
         titles = {}
         for plane, (name, k) in PLANE_TITLES.items():
             if mode == "zero":  # as the mosaic tiles: from the slice of the zero point
-                value = slice_distances(frame, grid.shape[k], k, (0.0, 0.0, 0.0))[0][voxel[k]]
+                value = slice_distances(frame, grid.shape[k], k, (0.0, 0.0, 0.0))[0][indices[k]]
             else:
-                value = pos.plane_values(frame, grid.shape[k], k)[voxel[k]]
+                value = pos.plane_values(frame, grid.shape[k], k)[indices[k]]
             titles[plane] = f"{name} ({pos.plane_name(frame, k)}={pos.format_mm(value, places)} mm)"
         state.update(
             axes=[pos.AXIS_NAMES[a].upper() for a in axes],
@@ -180,7 +205,7 @@ class PositionMixin:
                     self._position_zero_here()
             state = self._position_state()
             place = state["crosshair"]
-            cursor = self._position_cursor()
+            cursor = self._display_cursor(pixel=True)
             if place is None:
                 place = "-" if cursor is None else ", ".join(str(v) for v in cursor[1])
             if cursor is not None and not self.state.viewer.show_crosshair:

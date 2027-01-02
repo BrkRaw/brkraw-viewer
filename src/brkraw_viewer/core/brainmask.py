@@ -23,7 +23,7 @@ def otsu_threshold(values: np.ndarray, bins: int = 256) -> Optional[float]:
     return float(edges[int(np.argmax(between)) + 1])
 
 
-def _components(mask: np.ndarray) -> Tuple[List[Tuple[int, int, int, int]], List[int]]:
+def _components(mask: np.ndarray, *, three_d: bool = True) -> Tuple[List[Tuple[int, int, int, int]], List[int]]:
     """Runs ``(i, j, start, stop)`` of True voxels along axis 2 and the component id of each (6-connected)."""
     nx, ny, nz = mask.shape
     pad = np.zeros((nx, ny, nz + 2), dtype=np.int8)
@@ -44,7 +44,8 @@ def _components(mask: np.ndarray) -> Tuple[List[Tuple[int, int, int, int]], List
     for n, (i, j, _a, _b) in enumerate(runs):
         columns.setdefault((i, j), []).append(n)
     for (i, j), here in columns.items():
-        for other in (columns.get((i - 1, j)), columns.get((i, j - 1))):
+        # In slice mode axis 0 indexes independent planes.
+        for other in (columns.get((i - 1, j)) if three_d else None, columns.get((i, j - 1))):
             if not other:
                 continue
             p = q = 0
@@ -79,18 +80,20 @@ def largest_component(mask: np.ndarray) -> np.ndarray:
     return out
 
 
-def fill_holes(mask: np.ndarray) -> np.ndarray:
-    """``mask`` plus the background regions that do not reach the volume border."""
+def fill_holes(mask: np.ndarray, *, three_d: bool = True) -> np.ndarray:
+    """Fill enclosed background in the volume or independently in each last-axis slice."""
     mask = np.asarray(mask, dtype=bool)
+    if not three_d:
+        mask = np.moveaxis(mask, 2, 0)
     out = np.ones(mask.shape, dtype=bool)
     nx, ny, nz = mask.shape
-    runs, ids = _components(~mask)
+    runs, ids = _components(~mask, three_d=three_d)
     outside = {c for (i, j, a, b), c in zip(runs, ids)
-               if i in (0, nx - 1) or j in (0, ny - 1) or a == 0 or b == nz}
+               if (three_d and i in (0, nx - 1)) or j in (0, ny - 1) or a == 0 or b == nz}
     for (i, j, a, b), c in zip(runs, ids):
         if c in outside:
             out[i, j, a:b] = False
-    return out
+    return out if three_d else np.moveaxis(out, 0, 2)
 
 
 def brain_mask(volume: np.ndarray) -> Optional[np.ndarray]:
