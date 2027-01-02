@@ -225,6 +225,26 @@ def _set_app_user_model_id() -> None:
         pass
 
 
+def _new_root() -> tk.Tk:
+    """``tk.Tk()``, with TCL_LIBRARY set for that call only where macOS needs it."""
+    # macOS, a virtual environment, standard input not a terminal (as from Finder): Tk makes a second Tcl
+    # interpreter that does not find init.tcl (astral-sh/python-build-standalone issue 939).
+    before = os.environ.get("TCL_LIBRARY")
+    if sys.platform != "darwin" or before:
+        return tk.Tk()
+    library = os.path.join(sys.base_prefix, "lib", f"tcl{tk.TclVersion}")
+    if not os.path.isfile(os.path.join(library, "init.tcl")):
+        return tk.Tk()
+    os.environ["TCL_LIBRARY"] = library
+    try:
+        return tk.Tk()
+    finally:
+        if before is None:
+            os.environ.pop("TCL_LIBRARY", None)
+        else:
+            os.environ["TCL_LIBRARY"] = before
+
+
 def run_app(
     *,
     path: str | Path | None = None,
@@ -240,7 +260,7 @@ def run_app(
     debug = debug or debug_log.env_enabled()
     log_file = debug_log.enable() if debug else None
     _set_app_user_model_id()  # before the first window
-    root = tk.Tk()
+    root = _new_root()
     if debug:
         debug_log.start_line(root, log_file)
 

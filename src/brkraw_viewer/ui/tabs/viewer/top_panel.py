@@ -708,16 +708,15 @@ class ViewerTopPanel(ttk.Frame):
             pass
 
     def _align_sliders(self) -> None:
+        """The inset uses neither the present inset nor the Zoom slider's size: on a Mac their Configure events
+        arrive late, and an inset built on them never settles."""
         try:
             opacity = self.layers_box.opacity_scale
             if not (self._zoom_scale.winfo_ismapped() and opacity.winfo_ismapped()):
                 return
-            zoom_end = self._zoom_scale.winfo_rootx() + self._zoom_scale.winfo_width()
-            opacity_end = opacity.winfo_rootx() + opacity.winfo_width()
-            diff = zoom_end - opacity_end
-            if diff == 0:
-                return
-            inset = max(0, self._zoom_inset + diff)
+            frame_end = self.control_frame.winfo_rootx() + self.control_frame.winfo_width()
+            room = frame_end - (opacity.winfo_rootx() + opacity.winfo_width())
+            inset = max(0, room - FRAME_PAD[0] - COL_GAP - self._zoom_entry.winfo_reqwidth())
             if inset == self._zoom_inset:
                 return
             self._zoom_inset = inset

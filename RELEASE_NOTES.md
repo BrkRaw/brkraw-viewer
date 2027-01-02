@@ -1,3 +1,20 @@
+# Release v0.6.1rc5
+
+Date: 2027-01-02
+
+This is a release candidate of 0.6.1.
+
+Requires brkraw >=0.6.2,<0.7
+
+Changes since 0.6.1rc4
+
+- The viewer did not open on a Mac: laying out the side panel did not end. This was seen with 0.6.0 too.
+- On a Mac, the window also did not open when BrkRaw was started without a terminal. This also stopped the update from
+  inside the viewer.
+- The Linux files were missing on the release page of 0.6.1rc4.
+
+The other changes of 0.6.1 are listed under the earlier candidates in the full release notes.
+
 # Release v0.6.1rc4
 
 0.6.1rc3 was tagged, but its files were not published; 0.6.1rc4 is the same program with a repaired release check.

@@ -11,6 +11,7 @@ import pytest
 
 from brkraw_viewer.app.workers import convert_worker
 from brkraw_viewer.core.window import WINDOW_PRESETS
+from brkraw_viewer.ui.tabs.viewer import layers_box, top_panel
 from brkraw_viewer.ui.tabs.viewer.layout import MIN_PANEL_WIDTH
 from test_paint_tool_gui import _Scan, gui  # noqa: F401  (fixture: window on a 4D phantom)
 
@@ -248,6 +249,35 @@ def test_opacity_and_zoom_sliders_end_at_the_same_x(gui):
     assert box.opacity_scale.winfo_ismapped()
     assert abs(_right(box.opacity_scale) - _right(panel._zoom_scale)) <= 2
     assert abs(_right(box.opacity_entry) - _right(panel._zoom_entry)) <= 2
+
+
+def _assert_slider_ends_together(gui, panel):
+    _settle(gui, 10)
+    scale, zoom = gui.layers.opacity_scale, panel._zoom_scale
+    assert scale.winfo_ismapped() and zoom.winfo_ismapped()
+    assert abs(_right(scale) - _right(zoom)) <= 2, (_right(scale), _right(zoom), panel._zoom_inset)
+
+
+@pytest.fixture
+def dense_layout(monkeypatch):
+    """The tighter layout of large fonts; request it before ``gui`` so the window is built with it."""
+    for module in (top_panel, layers_box):
+        monkeypatch.setattr(module, "compact", lambda _widget: True)
+
+
+def test_slider_ends_in_the_dense_layout(dense_layout, gui):
+    panel = _panel(gui)
+    _select(gui, _add_image(gui, "img"))
+    _assert_slider_ends_together(gui, panel)
+
+
+def test_slider_ends_follow_a_narrow_and_a_wide_panel(gui):
+    panel = _panel(gui)
+    _select(gui, _add_image(gui, "img"))
+    start = panel.panel_width()
+    for width in (MIN_PANEL_WIDTH, start + 160, start):
+        panel.set_panel_width(width, save=False)
+        _assert_slider_ends_together(gui, panel)
 
 
 # ----- C6 -----

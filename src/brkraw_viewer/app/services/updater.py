@@ -1148,11 +1148,32 @@ class NoWindow:
         work()
 
 
+# A second copy of bootstrap._new_root, meant: this file runs by itself and imports nothing of the viewer.
+def _new_root() -> Any:
+    """``tk.Tk()``, with TCL_LIBRARY set for that call only where macOS needs it."""
+    import tkinter as tk
+
+    # macOS, a virtual environment, standard input not a terminal: Tk does not find init.tcl.
+    before = os.environ.get("TCL_LIBRARY")
+    if sys.platform != "darwin" or before:
+        return tk.Tk()
+    library = os.path.join(sys.base_prefix, "lib", f"tcl{tk.TclVersion}")
+    if not os.path.isfile(os.path.join(library, "init.tcl")):
+        return tk.Tk()
+    os.environ["TCL_LIBRARY"] = library
+    try:
+        return tk.Tk()
+    finally:
+        if before is None:
+            os.environ.pop("TCL_LIBRARY", None)
+        else:
+            os.environ["TCL_LIBRARY"] = before
+
+
 class Window:
     """Shows the step. The work runs in a thread; ``say``, ``ask`` and ``fail`` are called from there."""
 
     def __init__(self) -> None:
-        import tkinter as tk
         from tkinter import ttk
 
         if WINDOWS:
@@ -1160,7 +1181,7 @@ class Window:
                 import ctypes
 
                 ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
-        self.root = root = tk.Tk()
+        self.root = root = _new_root()
         root.title("BrkRaw update")
         root.resizable(False, False)
         root.protocol("WM_DELETE_WINDOW", self._close)

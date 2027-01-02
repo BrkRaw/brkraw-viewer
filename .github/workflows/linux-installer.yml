@@ -31,6 +31,26 @@ on:
         description: "Release tag to attach the installer to (empty: artifact only)"
         required: false
         type: string
+  # publish.yml calls this for a release: github.event_name is then that of the caller.
+  workflow_call:
+    inputs:
+      viewer_version:
+        description: "brkraw-viewer version to install (empty: version in pyproject.toml)"
+        required: false
+        type: string
+      brkraw_version:
+        description: "brkraw version to install (empty: lower bound of the brkraw requirement)"
+        required: false
+        type: string
+      prerelease:
+        description: "Prerelease build (the version itself decides which index has the wheels)"
+        required: true
+        type: boolean
+        default: false
+      attach_tag:
+        description: "Release tag to attach the installer to (empty: artifact only)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -41,6 +61,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Empty (push, artifact only): the ref of the run.
+          ref: ${{ inputs.attach_tag }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -154,6 +177,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Empty (push, artifact only): the ref of the run.
+          ref: ${{ inputs.attach_tag }}
       - uses: actions/download-artifact@v4
         with:
           name: BrkRaw-Linux
@@ -204,6 +230,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Empty (push, artifact only): the ref of the run.
+          ref: ${{ inputs.attach_tag }}
       - uses: actions/download-artifact@v4
         with:
           name: BrkRaw-Linux
@@ -226,6 +255,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Empty (push, artifact only): the ref of the run.
+          ref: ${{ inputs.attach_tag }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: BrkRaw-Linux
