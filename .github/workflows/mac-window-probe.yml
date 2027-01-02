@@ -1,0 +1,27 @@
+name: Mac window probe
+
+# A short test on a work branch, never merged: where the viewer stops when it is started without a terminal.
+on:
+  push:
+    branches: ["fix/mac-window-probe"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The Python of the installer, in a virtual environment
+        run: |
+          python -m pip install uv==0.9.5
+          uv python install 3.12
+          uv venv --managed-python --python 3.12 env
+          uv pip install --python env/bin/python . "brkraw==0.6.2"
+      - name: Probe
+        run: env/bin/python -I tools/mac_window_probe.py
