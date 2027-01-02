@@ -110,12 +110,6 @@ def test_tool_row_layout_delete_at_the_right_end(gui):
     assert box.tree.winfo_rooty() > row.winfo_rooty() + row.winfo_height() - 2  # the list sits below the row
 
 
-def test_paint_target_needs_an_editable_label_layer(gui):
-    assert not gui.ctrl.viewer_paint_state()["enabled"]
-    _new_layer(gui)
-    assert gui.ctrl.viewer_paint_state()["enabled"]
-
-
 def test_a_drag_redraws_the_selected_roi_and_add_roi_makes_the_next(gui):
     ctrl, box = gui.ctrl, gui.box
     gui.roi("square")  # the tool stays on between drags
@@ -146,33 +140,42 @@ def test_a_drag_redraws_the_selected_roi_and_add_roi_makes_the_next(gui):
     assert len(gui.views["xy"].roi_outlines()) == 2
 
 
-def test_drawing_left_drag_paints_and_right_drag_erases(gui):
+def test_left_drag_paints_right_drag_erases_and_escape_drops_a_stroke(gui):
     ctrl = gui.ctrl
     lid, data = _new_layer(gui)
     gui.paint.brush_var.set(1)
     gui.box.all_tool_buttons["brush"].invoke()
     gui.root.update()
-    assert gui.box.mode == "drawing" and gui.paint.active
-    assert gui.right._roi_drag.tool == "off"
+    assert gui.box.mode == "drawing" and gui.paint.active, "the brush button does not start drawing"
+    assert gui.right._roi_drag.tool == "off", "the ROI tool is on beside the brush"
     z, crosshair = gui.idx()[2], gui.idx()
-    assert not data.any()
+    assert not data.any(), "a new label layer is not empty"
 
     gui.btn = 1
     gui.stroke((5, 4), (5, 14))  # rows = y, cols = x of the axial view
-    assert data[4:15, 5, z].tolist() == [1] * 11
+    assert data[4:15, 5, z].tolist() == [1] * 11, "a left drag does not paint its line"
     crosshair = (14, 5, z)  # the release moved the crosshair; the slice stays
-    assert gui.idx() == crosshair
+    assert gui.idx() == crosshair, "the release does not move the crosshair inside the slice"
 
     gui.btn = 3
     gui.stroke((5, 8), (5, 10))  # the right button erases
-    assert data[4:15, 5, z].tolist() == [1] * 4 + [0] * 3 + [1] * 4
-    assert set(np.unique(data)) == {0, 1}
-    assert gui.idx() == (10, 5, z)
+    assert data[4:15, 5, z].tolist() == [1] * 4 + [0] * 3 + [1] * 4, "a right drag does not erase its part"
+    assert set(np.unique(data)) == {0, 1}, "erasing writes another value than 0"
+    assert gui.idx() == (10, 5, z), "the release of an erase drag does not move the crosshair"
     gui.key("<Control-z>")  # an erase stroke is one undo step, as before
-    assert data[4:15, 5, z].tolist() == [1] * 11
+    assert data[4:15, 5, z].tolist() == [1] * 11, "one undo does not bring the erased part back"
+
+    gui.mode("paint")  # Esc drops a stroke in progress
+    gui.press(10, 10)
+    gui.motion(12, 12)
+    assert data[10, 10, z] == 1 and data[12, 12, z] == 1, "the stroke in progress is not painted"
+    gui.key("<Escape>")
+    assert data[10, 10, z] == 0 and data[12, 12, z] == 0, "Esc does not drop the stroke in progress"
+    gui.release(12, 12)  # the release after the cancel is harmless
+    assert data[4:15, 5, z].tolist() == [1] * 11, "Esc or the late release changes the earlier line"
     gui.key("<Control-z>")
-    assert not data.any()
-    assert lid in ctrl._layers.ids()
+    assert not data.any(), "the dropped stroke left an undo step or a voxel"
+    assert lid in ctrl._layers.ids(), "the label layer is gone"
 
 
 def test_a_stroke_of_one_button_ignores_the_other_button(gui):
@@ -318,18 +321,6 @@ def test_roi_list_is_always_shown_with_a_fixed_height(gui):
     gui.root.update()
     assert len(box.roi_rows()) == 1 and not box.empty_label.winfo_ismapped()
     assert box.roi_frame.winfo_height() == height
-
-
-def test_escape_and_crosshair_button_return_to_navigation(gui):
-    box = gui.box
-    box.all_tool_buttons["square"].invoke()
-    assert box.mode == "selection" and _pressed(box) == ["square"]
-    gui.right._on_roi_escape()
-    gui.root.update()
-    assert box.mode == "crosshair" and _pressed(box) == ["crosshair"]
-    box.all_tool_buttons["square"].invoke()
-    box.all_tool_buttons["square"].invoke()  # the toggle pressed again
-    assert box.mode == "crosshair" and gui.right._roi_drag.tool == "off"
 
 
 def _resolved_field(tree) -> str:

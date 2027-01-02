@@ -28,11 +28,7 @@ FORMAT_SUFFIX = {"apng": ".png", "gif": ".gif"}
 MIN_SCALE = 1
 MAX_SCALE = 8
 MIN_SIDE_PX = 256  # the default scale makes the image at least this wide and tall
-GIF_WARNING = "GIF reduces colors; use APNG for lossless"
-NO_INTERPOLATION_NOTE = (
-    "Frames are rendered from the data at its native pixel grid and enlarged by whole-pixel "
-    "replication only. The smooth display option does not apply to the export."
-)
+GIF_WARNING = "GIF reduced the number of colors."
 
 
 MIN_FPS = 1

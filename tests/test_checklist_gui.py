@@ -7,7 +7,8 @@ tests/test_roi_timecourse.py. Mouse input is simulated with ``event_generate`` o
 view canvases. One test per checklist section, named after it:
 
 - s2 Launch: the axial, coronal and sagittal views exist after load.
-- s3 ROI tool box: Crosshair / Selection (Square, Circle) / Drawing modes; Crosshair moves the crosshair, Selection does not.
+- s3 ROI tool box: its modes and what a click does are tested in tests/test_roi_tool_box_gui.py and
+  tests/test_drawing_tools_gui.py.
 - s4 Drag to draw: press-drag-release adds a square and a circle ROI (Selection stays active); Esc leaves
   Selection and keeps the ROIs; a plain click sets nothing; another slice on that axis hides the outlines,
   another frame changes nothing.
@@ -248,26 +249,6 @@ def test_old_roi_and_paint_radios_are_gone(gui):
     assert "Off" not in texts and "Erase" not in texts and "Paint" not in texts
     for text in ("Crosshair", "Square"):
         assert find_roi_radio(gui.right, text) is not None
-
-
-def test_s3_roi_buttons_decide_whether_a_click_moves_the_crosshair(gui):
-    assert gui.right._roi_tool_var.get() == "off"  # default
-    start = gui.idx()
-    row, col = (start[1] + 5) % SHAPE[1], (start[0] + 7) % SHAPE[0]
-    gui.click("xy", row, col)
-    assert gui.idx()[:2] == (col, row)  # Off: the crosshair moved
-    for text, tool in (("Square", "square"),):
-        gui.choose(text)
-        before = gui.idx()
-        assert gui.right._roi_tool_var.get() == tool  # the new choice replaced the old one
-        assert gui.right._roi_drag.tool == tool
-        there = ((row + 3) % SHAPE[1], (col + 4) % SHAPE[0])
-        gui.click("xy", *there)
-        assert gui.idx() == (there[1], there[0], before[2]), tool  # the release moves the crosshair
-    gui.choose("Off")
-    assert gui.right._roi_drag.tool == "off"
-    gui.click("xy", 2, 3)
-    assert gui.idx()[:2] == (3, 2)
 
 
 def test_s4_drag_sets_square_and_circle_and_esc_off_click_slice_frame(gui):

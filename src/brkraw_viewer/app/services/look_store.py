@@ -32,6 +32,7 @@ VERSION = 1
 SPACES = ("raw", "scanner", "subject_ras")
 BACKGROUNDS = ("black", "white")
 MOSAIC_ORIENTATIONS = ("Axial", "Coronal", "Sagittal")
+MOSAIC_MAX_COLUMNS = 12
 # "Orientation" is the section of the left panel; the others are in the side panel.
 SECTION_DEFAULTS = {"Control": True, "Colormap": False, "Orientation": False, "ROI tool": True, "Segment tool": False}
 _NAME = re.compile(r"[\w \-().+]{1,64}")
@@ -62,6 +63,8 @@ def default_look() -> Dict[str, Any]:
         "colorbar": False,
         # per mosaic orientation: the direction of the tiles ("+" world positive, "-"); None: low index first
         "mosaic_order": {name: None for name in MOSAIC_ORIENTATIONS},
+        # the last orientation, and per orientation the values set by hand (``_mosaic_kept``); None: the default
+        "mosaic_range": {"orientation": MOSAIC_ORIENTATIONS[0], "kept": {name: None for name in MOSAIC_ORIENTATIONS}},
     }
 
 
@@ -158,6 +161,19 @@ def _fps(v: Any) -> int:
     return clamp_fps(v)
 
 
+def _mosaic_kept(v: Any) -> Dict[str, Any]:
+    """Start, End, Step and Columns of a mosaic, the slice count ``n`` they belong to, and whether Step or Columns
+    were set by hand."""
+    out = {key: v[key] for key in ("n", "start", "end", "step", "columns")}
+    if any(type(value) is not int for value in out.values()):
+        raise ValueError(f"got {v!r}, expected whole numbers")
+    n = out["n"]
+    if not (n >= 1 and 0 <= out["start"] <= out["end"] < n and 1 <= out["step"] <= n
+            and 1 <= out["columns"] <= MOSAIC_MAX_COLUMNS):
+        raise ValueError(f"got {v!r}, expected slices inside the {n} of the scan")
+    return {**out, "by_hand": _bool(v["by_hand"])}
+
+
 def _cmap(v: Any) -> Any:
     return _one_of(all_names())(v)  # asked each time: the saved maps are loaded after import
 
@@ -213,6 +229,8 @@ _DISPLAY = {
     "image": _optional(_sub(_style_checks("cmap", "window", "alpha", "interpolation", *_SIGNED, "threshold",
                                           "below", "outline", "border_color"), "display.image")),
     "label": _optional(_sub(_style_checks("alpha", "fill", "borders", "border_color"), "display.label")),
+    # the scan's opacity over an underlay; kept also when saved again before an underlay is chosen
+    "alpha_over_underlay": STYLE_CHECKS["alpha"],
 }
 
 _LOOK: Dict[str, Callable[[Any], Any]] = {
@@ -232,6 +250,9 @@ _LOOK: Dict[str, Callable[[Any], Any]] = {
     "background": _one_of(BACKGROUNDS),
     "colorbar": _bool,
     "mosaic_order": _sub({name: _optional(_one_of(("+", "-"))) for name in MOSAIC_ORIENTATIONS}, "mosaic_order"),
+    "mosaic_range": _sub({"orientation": _one_of(MOSAIC_ORIENTATIONS),
+                          "kept": _sub({name: _optional(_mosaic_kept) for name in MOSAIC_ORIENTATIONS},
+                                       "mosaic_range.kept")}, "mosaic_range"),
 }
 
 
@@ -278,6 +299,7 @@ def read_look(path: Path) -> Optional[Dict[str, Any]]:
             raise ValueError(f"not a viewer look of version {VERSION}")
         look = sanitize(doc["look"])
         _default_missing_maps(doc["look"], look)
+        look.setdefault("mosaic_range", default_look()["mosaic_range"])  # a file of an earlier version
         return look
     except Exception as exc:
         logger.warning("Ignoring the saved viewer look %s: %s", path, exc)

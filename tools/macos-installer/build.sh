@@ -26,7 +26,7 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/BrkRaw.icns"
 
 sed "s/@VERSION@/$APPVER/g" Info.plist.in > "$APP/Contents/Info.plist"
 cp BrkRaw "$APP/Contents/MacOS/BrkRaw"
-cp install.sh uninstall.sh launch-viewer.py "$APP/Contents/Resources/"
+cp install.sh uninstall.sh repair.sh launch-viewer.py "$APP/Contents/Resources/"
 cp "uv-$ARCH" "$APP/Contents/Resources/uv"
 cp wheels/*.whl "$APP/Contents/Resources/wheels/"
 printf '%s' "$APPVER" > "$APP/Contents/Resources/VERSION"

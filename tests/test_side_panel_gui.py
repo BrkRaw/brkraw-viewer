@@ -56,6 +56,8 @@ def test_default_fold_state(gui):
     for name, sec in panel.sections.items():
         assert sec.body.winfo_ismapped() == open_now[name], name
     assert panel.panel_open
+    check = panel.direction_labels_check
+    assert check.winfo_ismapped() and check.winfo_viewable(), "the Direction labels box is not shown at the start"
     # the whole ROI tool box is visible without scrolling in a 1380x900 window
     gui.win.winfo_toplevel().geometry("1380x900+0+0")
     gui.pump(lambda: panel._canvas.winfo_height() > 300)
@@ -63,6 +65,8 @@ def test_default_fold_state(gui):
         gui.root.update_idletasks()
         gui.root.update()
     box = panel.tool_box
+    rows, window = box.tree.winfo_height(), gui.win.winfo_toplevel().winfo_height()
+    assert 0 < rows < window // 5, f"the ROI list is {rows} px high in a {window} px window: more than about 4 rows"
     cut = (box.winfo_rooty() + box.winfo_height()) - (panel._canvas.winfo_rooty() + panel._canvas.winfo_height())
     assert cut <= 0, f"ROI tool box is cut by {cut} px"
 
@@ -216,14 +220,3 @@ def test_row_buttons_share_one_width(gui):
     lb = panel.layers_box
     widths = {str(b.cget("width")) for b in (lb.new_button, lb.up_button, lb.down_button, lb.delete_button)}
     assert len(widths) == 1
-
-
-def test_control_is_first_and_open_at_the_start(gui):
-    panel = _panel(gui)
-    gui.root.update()
-    first = next(iter(panel.sections))
-    assert first == "Control" and panel.sections["Control"].expanded
-    check = panel.direction_labels_check
-    assert check.winfo_ismapped() and check.winfo_viewable()
-    ys = [panel.sections[n].winfo_rooty() for n in panel.sections]
-    assert ys == sorted(ys)

@@ -40,15 +40,29 @@ def test_the_button_opens_one_editor_with_the_rows_of_the_mockup(home, gui):  # 
     assert editor.title() == "Colormap editor"
     texts = [str(w.cget("text")) for w in _walk(editor)
              if isinstance(w, (ttk.Label, ttk.Button, ttk.Radiobutton))]
-    for text in ("Start from", "Name", "one-direction map: Low at the left, High at the right", "Low (0.0)",
+    for text in ("Start from", "Name", "Low (0.0)",
                  "High (1.0)", "#", "Position", "Color", "Remove", "+ Add stop", "Reverse", "At Low", "Map color",
-                 "White", "Transparent", "Steps", "Smooth", colormap_editor.NOTE, "Cancel", "Save as pair\u2026"):
+                 "White", "Transparent", "Steps", "Smooth", "Cancel", "Save as pair\u2026"):
         assert text in texts, text
+    assert not any("one-direction map" in text or "A signed layer" in text for text in texts)
+    assert "Low to High" in editor._stops_tip.text
+    assert "signed layer" in editor._pair_tip.text
     assert editor.path_var.get().endswith("my-map.json")
     card.edit_button.invoke()
     assert card.editor is editor
     editor.cancel_button.invoke()
     assert not editor.winfo_exists() and not home.joinpath("viewer", "colormaps").exists()
+
+
+def test_label_color_help_is_on_the_controls(home, gui):  # noqa: F811
+    _img, _card, editor = _open(gui)
+    editor.labels_radio.invoke()
+    gui.root.update()
+    assert "index order" in editor._labels_tip.text
+    assert "Click a color" in editor._swatches_tip.text
+    assert not editor.swatches.master.grid_slaves(row=2)
+    assert not editor.name_entry.master.grid_slaves(row=1)
+    editor.destroy()
 
 
 def test_edit_stops_and_save_lists_the_map(home, gui, monkeypatch):  # noqa: F811

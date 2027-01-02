@@ -248,14 +248,14 @@ def test_a_flip_keeps_the_point_on_its_voxel(axis):
     assert at[:3] == pytest.approx(voxel) and not ctrl.said
 
 
-def test_underlay_counts_the_slices_of_the_shown_grid():
+def test_the_tiles_count_the_slices_of_the_scan_also_over_an_underlay():
     ctrl = _controller("scanner")
     render = Grid((16, 16, 12), _affine(columns=(0.5, 0.5, 0.5)), "scanner")
     ctrl._ul_grid, ctrl._ul_cursor = render, (0, 0, 4)
     ctrl._ul_active = lambda: True
     ctrl.on_viewer_mosaic_center_set()
     assert ctrl.mosaic_center() == (0.0, 0.0, 2.0)
-    assert _labels(ctrl, count=6)[0] == ["-2.0 mm", "-1.5 mm", "-1.0 mm", "-0.5 mm", "0.0 mm", "+0.5 mm"]
+    assert _labels(ctrl, count=6)[0] == ["-2.0 mm", "-1.0 mm", "0.0 mm", "+1.0 mm", "+2.0 mm", "+3.0 mm"]
 
 
 def test_movie_tile_carries_the_text():

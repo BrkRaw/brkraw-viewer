@@ -22,6 +22,7 @@ from tkinter import ttk
 from typing import Any, Callable, Optional
 
 from brkraw_viewer.ui.components.plotter import LineStyle, PlotCanvas, PlotMeta
+from brkraw_viewer.ui.components.popup_menu import post_menu
 from brkraw_viewer.ui.components.yrange import YRangeColumn
 
 VOXEL = "voxel"
@@ -606,11 +607,7 @@ class TimecoursePanel(ttk.Frame):
 
     def _post_more(self) -> None:
         self._rebuild_more()
-        b = self.more_button
-        try:
-            self.more_menu.tk_popup(int(b.winfo_rootx()), int(b.winfo_rooty()) + int(b.winfo_height()))
-        finally:
-            self.more_menu.grab_release()
+        post_menu(self.more_menu, button=self.more_button)
 
     def _recolor(self, page: TimecoursePage) -> None:
         entry = self._tabs.get(page.key)

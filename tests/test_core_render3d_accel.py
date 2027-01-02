@@ -1,7 +1,14 @@
-"""Parity and fallback tests of the optional Rust 3D accelerator (skipped when it is not installed)."""
+"""Parity and fallback tests of the optional Rust 3D accelerator (parity is skipped without ``brkraw_viewer._accel``)."""
+import importlib
+import sys
+from importlib.machinery import EXTENSION_SUFFIXES
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
+import brkraw_viewer
 from brkraw_viewer.core import render3d as r3
 
 N = 28
@@ -9,10 +16,7 @@ SIZE = (48, 40)
 # Accumulators are RGB on a 0..255 scale and alpha on 0..1; 1e-4 of the color range is 0.0255.
 RGB_TOL = 0.05
 ALPHA_TOL = 2e-4
-
-
-def _accel():
-    return pytest.importorskip("brkraw_viewer_accel")
+ACCEL = Path(__file__).resolve().parents[1] / "src" / "accel"
 
 
 def _volume(seed=3, shape=(N, N, N)):
@@ -75,8 +79,7 @@ CAMERAS = {
 }
 
 
-def _acc_pair(scene, camera, step, linear):
-    mod = _accel()
+def _acc_pair(mod, scene, camera, step, linear):
     ref = r3.NumpyRenderer()._march_acc(scene, camera, SIZE, step, linear, None)
     got = r3.AccelRenderer(mod)._accel_acc(scene, camera, SIZE, step, linear)
     return ref, got
@@ -85,10 +88,10 @@ def _acc_pair(scene, camera, step, linear):
 @pytest.mark.parametrize("quality", ["fast", "full"])
 @pytest.mark.parametrize("cam", sorted(CAMERAS))
 @pytest.mark.parametrize("name", sorted(SCENES))
-def test_accumulator_parity(name, cam, quality):
+def test_accumulator_parity(name, cam, quality, rust):
     scene, camera = SCENES[name], CAMERAS[cam]
     step = max(float(scene.settings.step), 0.1) * (2.0 if quality == "fast" else 1.0)
-    (rc, ra), (gc, ga) = _acc_pair(scene, camera, step, quality == "full")
+    (rc, ra), (gc, ga) = _acc_pair(rust, scene, camera, step, quality == "full")
     assert gc.shape == rc.shape and ga.shape == ra.shape
     if name == "mip":
         np.testing.assert_allclose(gc, rc, atol=1e-4)
@@ -101,11 +104,10 @@ def test_accumulator_parity(name, cam, quality):
 
 @pytest.mark.parametrize("quality", ["fast", "full"])
 @pytest.mark.parametrize("name", sorted(SCENES))
-def test_rendered_image_parity(name, quality, monkeypatch):
-    mod = _accel()
+def test_rendered_image_parity(name, quality, rust):
     scene, camera = SCENES[name], CAMERAS["rotated"]
     ref = r3.NumpyRenderer().render(scene, camera, SIZE, quality)
-    got = r3.AccelRenderer(mod).render(scene, camera, SIZE, quality)
+    got = r3.AccelRenderer(rust).render(scene, camera, SIZE, quality)
     assert got.shape == ref.shape and got.dtype == np.uint8
     diff = np.abs(got.astype(np.int16) - ref.astype(np.int16))
     if name == "mip":
@@ -114,16 +116,14 @@ def test_rendered_image_parity(name, quality, monkeypatch):
         assert diff.max() <= 1 and (diff > 0).mean() < 0.02
 
 
-def test_cancel_before_start_returns_none():
-    mod = _accel()
-    assert r3.AccelRenderer(mod).render(SCENES["mip"], r3.Camera(), SIZE, "full", cancel=lambda: True) is None
+def test_cancel_before_start_returns_none(rust):
+    assert r3.AccelRenderer(rust).render(SCENES["mip"], r3.Camera(), SIZE, "full", cancel=lambda: True) is None
 
 
-def test_default_renderer_uses_accel_when_installed(monkeypatch):
-    _accel()
+def test_default_renderer_uses_accel_when_present(rust, monkeypatch):
     monkeypatch.delenv(r3.ENV_ENGINE, raising=False)
     r = r3.default_renderer()
-    assert isinstance(r, r3.AccelRenderer) and r.name == "accel"
+    assert isinstance(r, r3.AccelRenderer) and r.name == "accel" and r._mod is rust
 
 
 def test_runtime_error_falls_back_to_numpy_once(caplog):
@@ -165,37 +165,76 @@ def test_env_var_forces_numpy(monkeypatch):
     assert type(r3.default_renderer()) is r3.NumpyRenderer
 
 
-def test_missing_module_gives_numpy(monkeypatch):
-    import builtins
+@pytest.fixture
+def choose(monkeypatch):
+    """``choose(module)`` puts ``module`` in the place of the compiled engine; None: absent."""
+    def put(module):
+        # an imported module is also an attribute of the package, and that one comes first
+        monkeypatch.delattr(brkraw_viewer, "_accel", raising=False)
+        monkeypatch.setitem(sys.modules, "brkraw_viewer._accel", module)
 
     monkeypatch.delenv(r3.ENV_ENGINE, raising=False)
-    real_import = builtins.__import__
+    monkeypatch.setattr(r3, "_warned", False)
+    return put
 
-    def fake_import(name, *args, **kwargs):
-        if name == "brkraw_viewer_accel":
-            raise ImportError("no module")
-        return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", fake_import)
+@pytest.mark.parametrize("content", [None, b"not a compiled module"], ids=["no file", "broken file"])
+def test_numpy_draws_without_a_file_that_loads(content, choose, monkeypatch, tmp_path):
+    choose(None)
+    monkeypatch.delitem(sys.modules, "brkraw_viewer._accel")
+    monkeypatch.setattr(brkraw_viewer, "__path__", [str(tmp_path)])
+    if content is not None:
+        (tmp_path / ("_accel" + EXTENSION_SUFFIXES[0])).write_bytes(content)
+    with pytest.raises(ImportError) as caught:
+        importlib.import_module("brkraw_viewer._accel")
+    assert isinstance(caught.value, ModuleNotFoundError) == (content is None)
     assert type(r3.default_renderer()) is r3.NumpyRenderer
 
 
-def test_module_without_march_gives_numpy(monkeypatch):
-    import sys
-    import types
+class _Unusable:
+    @property
+    def march(self):
+        raise OSError("boom")
 
-    monkeypatch.delenv(r3.ENV_ENGINE, raising=False)
-    monkeypatch.setitem(sys.modules, "brkraw_viewer_accel", types.ModuleType("brkraw_viewer_accel"))
+
+@pytest.mark.parametrize("module, warnings", [(SimpleNamespace(), 0), (_Unusable(), 1)], ids=["no march", "unusable"])
+def test_module_without_a_usable_march_gives_numpy(module, warnings, choose, caplog):
+    choose(module)
+    with caplog.at_level("WARNING"):
+        assert type(r3.default_renderer()) is r3.NumpyRenderer
+    assert sum("accelerator unusable" in rec.message for rec in caplog.records) == warnings
+
+
+def test_installed_old_engine_package_is_never_used(choose, monkeypatch):
+    def march(*args):
+        raise AssertionError("the old engine was called")
+
+    old, new = SimpleNamespace(march=march), SimpleNamespace(march=march)
+    monkeypatch.setitem(sys.modules, "brkraw_viewer_accel", old)
+    choose(None)
     assert type(r3.default_renderer()) is r3.NumpyRenderer
+    choose(new)
+    renderer = r3.default_renderer()
+    assert isinstance(renderer, r3.AccelRenderer) and renderer._mod is new
 
 
-def test_engine_reports_active_name():
+@pytest.mark.skipif(not ACCEL.is_dir(), reason="no src/accel here: not a source tree")
+def test_rust_source_builds_the_module_of_that_name():
+    def text(name):
+        return (ACCEL / name).read_text(encoding="utf-8")
+
+    assert '[package]\nname = "brkraw-viewer-accel"\n' in text("Cargo.toml")
+    assert '[lib]\nname = "_accel"\n' in text("Cargo.toml")
+    assert '\nmodule-name = "_accel"\n' in text("pyproject.toml")
+    assert "#[pymodule]\nfn _accel(" in text("src/lib.rs")
+
+
+def test_engine_reports_active_name(rust):
     saved = r3._renderer
     try:
         r3.set_renderer(None)
         assert r3.engine() == "numpy" and r3.get_renderer().name == "numpy"
-        mod = pytest.importorskip("brkraw_viewer_accel")
-        r3.set_renderer(r3.AccelRenderer(mod))
+        r3.set_renderer(r3.AccelRenderer(rust))
         assert r3.engine() == "accel"
     finally:
         r3.set_renderer(saved)

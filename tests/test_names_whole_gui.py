@@ -77,35 +77,26 @@ def _check_list(view, entries):
     cut = []
     for entry, (check, swatch, name) in zip(entries, _rows(view)):
         full, shown = _full(entry), str(name.cget("text"))
-        assert name.winfo_rootx() + name.winfo_reqwidth() <= right, (shown, canvas.winfo_width())
-        assert font.measure(shown) <= name.winfo_reqwidth()
+        assert name.winfo_rootx() + name.winfo_reqwidth() <= right, \
+            f"the name {shown!r} sticks out of the list ({canvas.winfo_width()} px)"
+        assert font.measure(shown) <= name.winfo_reqwidth(), f"the name {shown!r} is cut inside its label"
         for box in (check, swatch):
-            assert box.winfo_ismapped() and box.winfo_rootx() + box.winfo_width() <= right
+            assert box.winfo_ismapped() and box.winfo_rootx() + box.winfo_width() <= right, \
+                f"the check or color box of {shown!r} is not shown inside the list"
         if shown != full:
-            assert shown.endswith("...") and full.startswith(shown[:-3]), shown
+            assert shown.endswith("...") and full.startswith(shown[:-3]), f"a cut name does not end in dots: {shown!r}"
             cut.append(full)
     if cut:  # only where the plot has nothing left to give
-        assert view.plots()[0].winfo_width() <= PLOT_MIN_WIDTH + 4, (view.winfo_width(), cut)
+        assert view.plots()[0].winfo_width() <= PLOT_MIN_WIDTH + 4, \
+            f"names are cut while the plot has room to give: tab {view.winfo_width()}, cut {cut}"
     return cut
 
 
 def _inside(widget, view):
-    assert widget.winfo_ismapped(), widget
+    assert widget.winfo_ismapped(), f"{widget} is not shown"
     x = widget.winfo_rootx() - view.winfo_rootx()
-    assert x >= 0 and x + widget.winfo_width() <= view.winfo_width(), (widget, x, widget.winfo_width())
-
-
-@pytest.mark.parametrize("width", [1100, 1440, 1900])
-def test_label_names_take_the_free_room(gui, width):
-    entries = _entries()
-    view = _labels_tab(gui, width, entries)
-    assert len(_rows(view)) == len(NAMES)
-    cut = _check_list(view, entries)
-    if width >= 1440:
-        assert cut == [], (view.winfo_width(), cut)
-    assert view.plots()[0].winfo_width() >= PLOT_MIN_WIDTH
-    _inside(view.export_button, view)
-    _inside(view.table, view)
+    assert x >= 0 and x + widget.winfo_width() <= view.winfo_width(), \
+        f"{widget} sticks out of the Labels tab: x {x}, width {widget.winfo_width()}, tab {view.winfo_width()}"
 
 
 @pytest.mark.parametrize("width", [1100, 1900])
@@ -213,24 +204,49 @@ def _check_columns_fill(view):
     inset = int(table.bbox(table.get_children()[0], table["columns"][0])[0])
     columns = sum(int(table.column(c, "width")) for c in table["columns"])
     if not view.table_xscroll.winfo_ismapped():
-        assert table.winfo_width() - 2 * inset <= columns <= table.winfo_width(), (columns, table.winfo_width(), inset)
+        assert table.winfo_width() - 2 * inset <= columns <= table.winfo_width(), (
+            f"Columns do not fit the table without scrolling: total width {columns} px, "
+            f"expected {table.winfo_width() - 2 * inset} to {table.winfo_width()} px"
+        )
 
 
-@pytest.mark.parametrize("names", [NAMES, ("A", "B", "C")], ids=["twelve", "three-short"])
-@pytest.mark.parametrize("width", [1100, 1440, 1900])
-def test_list_table_and_export_button_share_their_edges(gui, width, names):
-    view = _labels_tab(gui, width, _entries(names))
+EDGE_CASES = [pytest.param(width, NAMES, id=f"{width}-twelve") for width in (1100, 1440, 1900)] + [
+    pytest.param(width, ("A", "B", "C"), id=f"{width}-three-short") for width in (1100, 1900)]
+
+
+@pytest.mark.parametrize("width,names", EDGE_CASES)
+def test_names_take_the_free_room_and_list_table_and_export_button_share_their_edges(gui, width, names):
+    entries = _entries(names)
+    view = _labels_tab(gui, width, entries)
+    if names == NAMES:  # the names take the free room
+        assert len(_rows(view)) == len(NAMES), "not every label has a row"
+        cut = _check_list(view, entries)
+        if width >= 1440:
+            assert cut == [], f"names are cut in a wide window: tab {view.winfo_width()}, cut {cut}"
+        assert view.plots()[0].winfo_width() >= PLOT_MIN_WIDTH, "the plot is narrower than its minimum"
+        _inside(view.export_button, view)
+        _inside(view.table, view)
     listed = _span(view._list_canvas, view._list_scroll)
     tabled = _span(view._table_box, view._table_scroll)
     button = _span(view.export_button)
     right_edge = view.winfo_rootx() + view.winfo_width()
     if (width, names) == (1440, NAMES):
-        assert view._arrangement == "stacked"
+        assert view._arrangement == "stacked", \
+            f"Expected a stacked layout for 12 names at 1440 px, got {view._arrangement!r}"
     if view._arrangement == "stacked":
-        assert listed == tabled == button and listed[1] == right_edge, (listed, tabled, button, right_edge)
+        assert listed == tabled == button and listed[1] == right_edge, (
+            f"Stacked widgets must share both edges and reach the tab's right edge at {right_edge} px: "
+            f"list {listed}, table {tabled}, export button {button}"
+        )
     elif view._arrangement == "below":
-        assert max(tabled[1], button[1]) == right_edge - 6, (tabled, button, right_edge)
-    assert _span(view.table)[1] == view._table_scroll.winfo_rootx()  # the table fills its frame
+        assert max(tabled[1], button[1]) == right_edge - 6, (
+            f"Expected a 6 px right margin in the below layout, got {right_edge - max(tabled[1], button[1])} px "
+            f"(table ends at {tabled[1]}, export button at {button[1]})"
+        )
+    assert _span(view.table)[1] == view._table_scroll.winfo_rootx(), (
+        f"Table does not fill its frame: right edge at {_span(view.table)[1]} px, "
+        f"scrollbar starts at {view._table_scroll.winfo_rootx()} px"
+    )
     _check_columns_fill(view)
 
 

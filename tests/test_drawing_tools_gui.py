@@ -6,8 +6,6 @@ Same set-up as tests/test_paint_tool_gui.py (real ``MainWindow``, synthetic 4D p
 
 from __future__ import annotations
 
-from tkinter import ttk
-
 import numpy as np
 import pytest
 
@@ -15,7 +13,6 @@ from test_mosaic import _setup, _tgen, _tile, wait_views_settled
 from test_paint_tool_gui import _new_layer, gui  # noqa: F401  (fixture: window on a 4D phantom)
 
 PAINT = ("brush", "eraser", "fill", "lasso")
-HINT = "Press again or Esc to leave"
 
 
 def _press_button(gui, tool):
@@ -198,16 +195,16 @@ def test_esc_in_a_text_field_keeps_the_tool(gui):
     assert gui.box.mode == "drawing"
 
 
-def test_the_hint_shows_while_a_tool_is_on(gui):
-    seg, box = gui.box.segment, gui.box
-    assert str(seg.hint.cget("text")) == "" and str(box.hint.cget("text")) == ""
-    _press_button(gui, "brush")
-    assert str(seg.hint.cget("text")) == HINT and str(box.hint.cget("text")) == ""
-    _press_button(gui, "square")
-    assert str(seg.hint.cget("text")) == "" and str(box.hint.cget("text")) == HINT
-    assert isinstance(box.hint, ttk.Label) and box.hint.winfo_ismapped()
-    _press_button(gui, "square")
-    assert str(box.hint.cget("text")) == "" and box.hint.winfo_ismapped()  # the line keeps its place
+def test_exit_help_is_only_in_tooltips(gui):
+    box = gui.box
+    for tool in ("square", *PAINT):
+        button = box.all_tool_buttons[tool]
+        assert "press again or Esc to leave" in button.tooltip.text
+        _press_button(gui, tool)
+        assert button.instate(["selected"])
+        assert not button.master.grid_slaves(row=1)
+        _press_button(gui, tool)
+        assert not button.master.grid_slaves(row=1)
 
 
 @pytest.mark.parametrize("title,tool", [("Segment tool", "brush"), ("ROI tool", "square")])
@@ -277,7 +274,7 @@ def test_the_box_keeps_the_layer_and_ctrl_z_undoes(gui):
 
 def test_undo_takes_back_applied_colors_before_the_stroke(gui):
     _press_button(gui, "brush")
-    data = gui.ctrl._layer_data[gui.ctrl._selected_layer_id]
+    painted = gui.ctrl._selected_layer_id
     _paint(gui)
     _press_button(gui, "brush")
     grid = gui.ctrl._display_grid()
@@ -288,6 +285,7 @@ def test_undo_takes_back_applied_colors_before_the_stroke(gui):
     old = gui.ctrl.label_table(lid)
     gui.ctrl.on_viewer_apply_label_colors(lid, ["#010203"])
     gui.root.update()
+    data = gui.ctrl._layer_data[painted]
     assert gui.ctrl.viewer_paint_state()["can_undo"]
     gui.key("<Control-z>")
     assert gui.ctrl.label_table(lid) == old and data.any()
@@ -295,6 +293,28 @@ def test_undo_takes_back_applied_colors_before_the_stroke(gui):
     gui.key("<Control-z>")
     assert not data.any()
     assert not gui.ctrl.viewer_paint_state()["can_undo"]
+
+
+@pytest.mark.parametrize("unavailable", ["held", "removed"])
+def test_undo_skips_an_unavailable_last_painted_label(gui, unavailable):
+    ctrl = gui.ctrl
+    _press_button(gui, "brush")
+    painted = ctrl._selected_layer_id
+    data = ctrl._layer_data[painted]
+    _paint(gui)
+    stroke = data.copy()
+    _press_button(gui, "brush")
+    ctrl.select_layer(None)
+    state = ctrl.viewer_paint_state()
+    assert state["layer"] is None and state["can_undo"]
+    if unavailable == "held":
+        ctrl._layer_held[painted] = (ctrl._layers.get(painted).space, True)
+    else:
+        ctrl._layer_dirty.discard(painted)  # no unsaved-work dialog
+        assert ctrl.on_viewer_layer_delete(painted)
+    assert not ctrl.viewer_paint_state()["can_undo"]
+    assert not ctrl.on_viewer_paint_undo()
+    np.testing.assert_array_equal(data, stroke)
 
 
 def test_another_row_ends_the_tool_and_stays_chosen(gui):

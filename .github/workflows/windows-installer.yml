@@ -7,8 +7,10 @@ on:
       - "import/**"
     paths:
       - "tools/windows-installer/**"
+      - "tools/installer-tests/**"
       - ".github/workflows/windows-installer.yml"
       - "src/**"
+      - "scripts/build_accel.py"
       - "pyproject.toml"
   workflow_dispatch:
     inputs:
@@ -77,15 +79,21 @@ jobs:
           Expand-Archive uv.zip -DestinationPath uv-extract
           $exe = Get-ChildItem uv-extract -Recurse -Filter uv.exe | Select-Object -First 1
           Copy-Item $exe.FullName tools/windows-installer/uv.exe
-      - name: Build viewer wheel from source (push)
+      # A push builds the platform wheel of the viewer from the branch; a run by hand takes the published one.
+      - name: Build the engine from source (push)
         if: ${{ github.event_name == 'push' }}
-        shell: pwsh
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: src/accel
+          target: x64
+          args: --release --out module
+      - name: Build the viewer wheel with the engine from source (push)
+        if: ${{ github.event_name == 'push' }}
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force tools/windows-installer/wheels | Out-Null
-          python -m pip wheel . --no-deps -w tools/windows-installer/wheels
-          if ($LASTEXITCODE -ne 0) { throw "wheel build failed" }
-          $w = @(Get-ChildItem tools/windows-installer/wheels -Filter "brkraw_viewer-*-py3-none-any.whl")
-          if ($w.Count -ne 1) { throw "expected one viewer wheel, found $($w.Count)" }
+          python -m pip wheel . --no-deps -w general
+          python scripts/build_accel.py --into general/brkraw_viewer-*-py3-none-any.whl \
+            --from src/accel/module/*.whl --out tools/windows-installer/wheels
       - name: Download and verify our wheels
         shell: python
         env:
@@ -114,22 +122,25 @@ jobs:
                       raise SystemExit("gave up after 20 minutes waiting for %s (%s)" % (url, last))
                   print("attempt: %s not available yet (%s), retry in 30 s" % (url, last))
                   time.sleep(30)
-          def fetch(name, version):
+          def fetch(name, version, tag):
+              # tag: regular expression of the wheel's python-abi-platform tag
               pre = bool(re.search(r"(a|b|rc|dev)\d*$", version))
               host = "https://test.pypi.org" if pre else "https://pypi.org"
               url = "%s/pypi/%s/%s/json" % (host, name, version)
-              fname = "%s-%s-py3-none-any.whl" % (name.replace("-", "_"), version)
+              wanted = r"%s-%s-%s\.whl" % (name, re.escape(version), tag)
               deadline = time.time() + 20 * 60
               while True:
                   meta = get_json(url, deadline)
-                  hits = [f for f in meta["urls"] if f["filename"] == fname]
+                  hits = [f for f in meta["urls"] if re.fullmatch(wanted, f["filename"])]
                   if hits:
                       break
                   if time.time() > deadline:
-                      raise SystemExit("gave up after 20 minutes: wheel %s not found at %s" % (fname, url))
-                  print("attempt: wheel %s not listed at %s yet, retry in 30 s" % (fname, url))
+                      raise SystemExit("gave up after 20 minutes: wheel %s not found at %s" % (wanted, url))
+                  print("attempt: wheel %s not listed at %s yet, retry in 30 s" % (wanted, url))
                   time.sleep(30)
+              assert len(hits) == 1, "expected one wheel %s, found %s" % (wanted, [f["filename"] for f in hits])
               f = hits[0]
+              fname = f["filename"]
               while True:
                   try:
                       data = urllib.request.urlopen(f["url"]).read()
@@ -144,29 +155,26 @@ jobs:
               assert got == want, "sha256 mismatch for %s: %s != %s" % (fname, got, want)
               (out / fname).write_bytes(data)
               print("ok", fname, got)
-          fetch("brkraw", os.environ["BRKRAW"])
+          fetch("brkraw", os.environ["BRKRAW"], "py3-none-any")
           if os.environ["EVENT"] != "push":
-              fetch("brkraw_viewer", os.environ["VIEWER"])
-      - name: Build accelerator wheel from source
-        uses: PyO3/maturin-action@v1
-        with:
-          working-directory: src/accel
-          target: x64
-          args: --release --out ../../tools/windows-installer/wheels
-      - name: Check accelerator wheel
+              fetch("brkraw_viewer", os.environ["VIEWER"], "cp310-abi3-win_amd64")
+      - name: Check the two wheels
         shell: python
         env:
-          EVENT: ${{ github.event_name }}
           VIEWER: ${{ steps.ver.outputs.viewer }}
+          BRKRAW: ${{ steps.ver.outputs.brkraw }}
         run: |
-          import os
+          import os, zipfile
           from pathlib import Path
-          wheels = sorted(p.name for p in Path("tools/windows-installer/wheels").glob("brkraw_viewer_accel-*.whl"))
-          assert len(wheels) == 1, "expected one accelerator wheel, found %s" % wheels
-          # The engine and the viewer of a branch carry one version; a push builds both from the branch.
-          if os.environ["EVENT"] != "push":
-              want = "brkraw_viewer_accel-%s-" % os.environ["VIEWER"]
-              assert wheels[0].startswith(want), "%s does not match viewer %s" % (wheels[0], os.environ["VIEWER"])
+          folder = Path("tools/windows-installer/wheels")
+          wheels = sorted(p.name for p in folder.iterdir())
+          viewer = "brkraw_viewer-%s-cp310-abi3-win_amd64.whl" % os.environ["VIEWER"]
+          assert wheels == ["brkraw-%s-py3-none-any.whl" % os.environ["BRKRAW"], viewer], wheels
+          with zipfile.ZipFile(folder / viewer) as wheel:
+              engine = wheel.read("brkraw_viewer/_accel.pyd")
+          # The machine field of the PE header: 0x8664 is x86-64.
+          at = int.from_bytes(engine[0x3C:0x40], "little")
+          assert engine[at:at + 6] == b"PE\0\0\x64\x86", "the engine is not compiled for x86-64 Windows"
       - name: Build installer
         shell: pwsh
         working-directory: tools/windows-installer
@@ -251,6 +259,36 @@ jobs:
           $py = Join-Path $env:LOCALAPPDATA "BrkRaw\tools\brkraw\Scripts\python.exe"
           & $py tools/check_accel_engine.py
           if ($LASTEXITCODE -ne 0) { Write-Output "::error::3D engine of the installed viewer is not the accelerator"; exit 1 }
+      - name: Update from inside the viewer
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          python tools/installer-tests/update_from_inside.py update --app (Join-Path $env:LOCALAPPDATA "BrkRaw")
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: The same installer again over the updated installation
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          function Fail($reason) {
+            Write-Output "::error::$reason"
+            foreach ($n in "install.log","viewer.log") {
+              $f = Join-Path (Join-Path $env:LOCALAPPDATA "BrkRaw") $n
+              if (Test-Path $f) { Get-Content $f -Tail 30 | ForEach-Object { Write-Output "::error::${n}: $_" } }
+              else { Write-Output "::error::${n}: (not found)" }
+            }
+            foreach ($f in @(Get-ChildItem (Join-Path $env:LOCALAPPDATA "BrkRaw\update\*.log") -ErrorAction SilentlyContinue)) {
+              $name = $f.Name
+              Get-Content $f.FullName -Tail 30 | ForEach-Object { Write-Output "::error::${name}: $_" }
+            }
+            exit 1
+          }
+          $root = Join-Path $env:LOCALAPPDATA "BrkRaw"
+          $exe = (Get-ChildItem dist -Filter BrkRaw-Setup-*.exe | Select-Object -First 1).FullName
+          $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$env:RUNNER_TEMP\setup-again.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Fail "installer over the update: exit $($p.ExitCode)" }
+          if (Test-Path (Join-Path $root "install.failed")) { Fail "install.failed marker present" }
+          python tools/installer-tests/update_from_inside.py again --app $root
+          if ($LASTEXITCODE -ne 0) { Fail "the installation over the update is not right" }
       - name: Uninstall and check removal
         shell: pwsh
         run: |
@@ -274,7 +312,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installer-logs
-          path: ${{ runner.temp }}/setup.log
+          path: ${{ runner.temp }}/setup*.log
           if-no-files-found: ignore
 
   release:

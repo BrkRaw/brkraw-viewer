@@ -70,7 +70,7 @@ def test_rows_wrap_in_a_narrow_panel(gui):  # noqa: F811
     left, right = orient.winfo_rootx(), orient.winfo_rootx() + orient.winfo_width()
     kinds = ("TLabel", "TRadiobutton", "TCombobox", "TCheckbutton", "TButton")
     widgets = [w for w in _walk(orient.frame) if w.winfo_class() in kinds]
-    assert len(widgets) == 14  # 4 names, 3 space buttons, 3 lists, 3 flips, RESET
+    assert len(widgets) == 15  # 4 names, 3 space buttons, 3 lists, 3 flips, RESET, Reorient...
     for widget in widgets:
         assert widget.winfo_ismapped(), widget
         assert widget.winfo_width() >= widget.winfo_reqwidth(), widget  # no text cut

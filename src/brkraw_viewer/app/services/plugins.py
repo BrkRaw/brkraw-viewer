@@ -478,8 +478,11 @@ def format_command(cmd: Sequence[str]) -> str:
     return " ".join(shlex.quote(c) for c in cmd)
 
 
-def subprocess_runner(cmd: Sequence[str], emit: Callable[[str], None]) -> int:
-    proc = subprocess.Popen(list(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+def subprocess_runner(
+    cmd: Sequence[str], emit: Callable[[str], None], env: Optional[Dict[str, str]] = None
+) -> int:
+    proc = subprocess.Popen(
+        list(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
     assert proc.stdout is not None
     for line in proc.stdout:
         emit(line.rstrip("\n"))

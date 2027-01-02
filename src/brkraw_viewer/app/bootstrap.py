@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 import tkinter as tk
 import os
 from pathlib import Path
 
 from brkraw.core import config as config_core
-from brkraw_viewer.app.services.viewer_config import REGISTRY_PATH_ENV
+from brkraw_viewer.app.services.viewer_config import REGISTRY_PATH_ENV, launch_registry_path
 from brkraw_viewer.utils import debug_log
 
 _ICON_REF: tk.PhotoImage | None = None
+
+# The same name as in the shortcuts and the launcher of the installers (tools/).
+APP_USER_MODEL_ID = "BrkRaw.Viewer"
 
 # 1350 plus the 30 px fold strip of the left panel, so the views keep their width.
 WINDOW_WIDTH = 1380
@@ -25,6 +29,25 @@ SCREEN_MARGIN = 8
 NON_WINDOWS_RESERVED_HEIGHT = 80
 
 Area = tuple[int, int, int, int]  # x, y, width, height
+
+
+def name_registry(registry: str | Path) -> None:
+    """``--registry``: the registry of this viewer and its worker. The file is not looked for here."""
+    os.environ[REGISTRY_PATH_ENV] = launch_registry_path(registry)
+
+
+def say_refused_registry() -> threading.Thread:
+    """One line in the log when the registry given at launch cannot be used; asked in a thread, the start goes on."""
+    def ask() -> None:
+        from brkraw_viewer.app.services import registry as registry_service
+
+        found = registry_service.look(registry_service.registry_path())
+        if found.state == registry_service.REFUSED:
+            logging.getLogger("brkraw.viewer").warning(found.line)
+
+    thread = threading.Thread(target=ask, name="registry-at-launch", daemon=True)
+    thread.start()
+    return thread
 
 
 def fit_geometry(
@@ -180,11 +203,26 @@ def _set_app_icon(root: tk.Tk) -> None:
         except Exception:
             pass
 
-    if ico.exists():
-        try:
-            root.iconbitmap(default=str(ico))
-        except Exception:
-            pass
+    if sys.platform == "win32" and ico.exists():
+        # The default is for windows made later (also the dialogs of tkinter); the root gets its own.
+        for option in ({"default": str(ico)}, {"bitmap": str(ico)}):
+            try:
+                root.iconbitmap(**option)
+            except Exception:
+                pass
+
+
+def _set_app_user_model_id() -> None:
+    """Windows: the taskbar groups the windows under BrkRaw and its icon, not under python.exe."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(  # type: ignore[attr-defined]
+            APP_USER_MODEL_ID)
+    except Exception:
+        pass
 
 
 def run_app(
@@ -201,6 +239,7 @@ def run_app(
 
     debug = debug or debug_log.env_enabled()
     log_file = debug_log.enable() if debug else None
+    _set_app_user_model_id()  # before the first window
     root = tk.Tk()
     if debug:
         debug_log.start_line(root, log_file)
@@ -218,17 +257,13 @@ def run_app(
     except Exception:
         pass
     if registry:
-        registry_path = Path(registry).expanduser()
-        if not registry_path.is_absolute():
-            registry_path = Path.cwd() / registry_path
-        try:
-            registry_path = registry_path.resolve()
-        except Exception:
-            pass
-        os.environ[REGISTRY_PATH_ENV] = str(registry_path)
+        name_registry(registry)
+    if os.environ.get(REGISTRY_PATH_ENV, "").strip():
+        say_refused_registry()
     controller = ViewerController()
     controller.start_keeping_work()  # ROIs and the shown scan of a study come back
     window = MainWindow(root, controller)
+    _set_app_icon(root)  # again, now that the main window is built
     # The last session: only the look is restored, never a dataset.
     try:
         if root.tk.call("tk", "windowingsystem") == "aqua":  # Cmd+Q does not send WM_DELETE_WINDOW

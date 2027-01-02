@@ -15,7 +15,7 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-from .resample import SNAP_TOL, Grid, display_to_layer_matrix
+from .resample import SNAP_TOL, Grid, display_to_layer_matrix, map_indices, sample_nearest
 from .roi import roi_mask
 
 #: Longest side of a render grid in pixels (the subdivision is lowered to stay within it).
@@ -23,15 +23,17 @@ MAX_RENDER_DIM = 1024
 _EPS = 1e-9
 
 
-def subdivision(under: Grid, shown: Grid, max_dim: int = MAX_RENDER_DIM) -> Tuple[int, int, int]:
+def subdivision(under: Grid, shown: Grid, max_dim: Optional[int] = MAX_RENDER_DIM) -> Tuple[int, int, int]:
     """Integer factor ``n_k`` per underlay axis: pixels per underlay voxel so that a render pixel is no
-    larger than a voxel of the shown scan (1 when the underlay voxel is not larger than the scan's)."""
+    larger than a voxel of the shown scan (1 when the underlay voxel is not larger than the scan's). With
+    ``max_dim`` it is lowered, never below 1, to keep a side within that many pixels."""
     m = display_to_layer_matrix(under.affine, shown.affine)  # underlay index -> shown index
     out = []
     for k in range(3):
         per_voxel = float(np.linalg.norm(m[:3, k]))  # shown voxels spanned by one underlay voxel
         n = 1 if per_voxel <= 1.0 + 1e-6 else int(math.ceil(per_voxel - 1e-6))
-        n = min(n, max(1, int(max_dim) // int(under.shape[k])))
+        if max_dim is not None:
+            n = min(n, max(1, int(max_dim) // int(under.shape[k])))
         out.append(max(1, n))
     return out[0], out[1], out[2]
 
@@ -42,6 +44,11 @@ def render_grid(under: Grid, shown: Grid, max_dim: int = MAX_RENDER_DIM) -> Tupl
     Pixel ``j`` of voxel ``i`` is render index ``i * n + j``; its center is the underlay index
     ``i + (j + 0.5) / n - 0.5``, so voxel borders coincide with pixel borders."""
     n = subdivision(under, shown, max_dim)
+    return _cut(under, n), n
+
+
+def _cut(under: Grid, n: Sequence[int]) -> Grid:
+    """``under`` with every voxel cut into ``n[k]`` pixels along axis ``k``."""
     a = np.array(under.affine, dtype=np.float64)
     lin = a[:3, :3] / np.asarray(n, dtype=np.float64)[None, :]
     origin = a[:3, 3] - (a[:3, :3] * (0.5 - 0.5 / np.asarray(n, dtype=np.float64))[None, :]).sum(axis=1)
@@ -49,7 +56,58 @@ def render_grid(under: Grid, shown: Grid, max_dim: int = MAX_RENDER_DIM) -> Tupl
     r[:3, :3] = lin
     r[:3, 3] = origin
     shape = tuple(int(under.shape[k]) * n[k] for k in range(3))
-    return Grid(shape, r, under.space), n
+    return Grid(shape, r, under.space)
+
+
+#: Longest side in pixels of a mosaic tile over an underlay whose whole plane is made: a movie or mosaic picture
+#: file, a tile with border lines or an outline. Without a limit such planes would cost memory and time (the slice
+#: views have :data:`MAX_RENDER_DIM`). So for a scan of more than 1024 pixels per side over a finer underlay, a
+#: movie and a bordered tile show the underlay along that side at the scan's resolution (the slices and the scan's
+#: values are unchanged). A scan with more voxels than the limit keeps its own. A tile of which only the pixels on
+#: the screen are made has no limit.
+MAX_TILE_DIM = 2048
+
+
+def tile_grid(shown: Grid, under: Grid, axis: int,
+              max_dim: Optional[int] = None) -> Tuple[Grid, Tuple[int, int, int]]:
+    """``(T, n)``: the grid of the mosaic tiles along ``axis``. It has the slices of the shown scan; within
+    the slice every scan voxel is cut into ``n[k]`` pixels, none larger than a voxel of the underlay unless
+    ``max_dim`` (:data:`MAX_TILE_DIM` for a whole plane) allows fewer."""
+    cut = list(subdivision(shown, under, max_dim))
+    cut[axis] = 1
+    n = (cut[0], cut[1], cut[2])
+    return _cut(shown, n), n
+
+
+def nearest_underlay_slice(tile: Grid, under: Grid, axis: int, index: int) -> Tuple[int, int]:
+    """``(underlay axis, slice)`` of a tile: along the underlay axis closest to the slice axis of the scan,
+    the slice whose center lies nearest to the center of scan slice ``index`` (halfway: the higher one).
+    It is outside ``0 .. n - 1`` where the underlay has no slice there."""
+    m = _index_map(tile.affine, under.affine)
+    along = int(np.argmax(np.abs(m[:3, axis]) * np.linalg.norm(under.affine[:3, :3], axis=0)))
+    middle = [(n - 1) / 2.0 for n in tile.shape]
+    middle[axis] = float(index)
+    return along, int(np.floor(map_indices(m, np.asarray(middle))[along] + 0.5))
+
+
+def tile_underlay(data: np.ndarray, tile: Grid, under: Grid, axis: int, index: int,
+                  pick: Tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """The underlay behind scan slice ``index`` at the picked tile pixels, laid out as ``data.take(i, axis)``:
+    the one slice of :func:`nearest_underlay_slice`, read at the underlay voxel each pixel center lies in;
+    NaN where the underlay has nothing."""
+    vol = np.asarray(data)
+    along, at = nearest_underlay_slice(tile, under, axis, index)
+    shape = (len(pick[0]), len(pick[1]))
+    if not 0 <= at < vol.shape[along]:
+        return np.full(shape, np.nan)
+    m = _index_map(tile.affine, under.affine)
+    m[along, :3], m[along, 3] = 0.0, float(at)
+    grid = np.empty(shape + (3,), dtype=np.float64)
+    a, b = _others(axis)
+    grid[..., a] = np.asarray(pick[0])[:, None]
+    grid[..., b] = np.asarray(pick[1])[None, :]
+    grid[..., axis] = float(index)
+    return sample_nearest(vol, map_indices(m, grid), np.nan)
 
 
 def underlay_plane(data: np.ndarray, n: Sequence[int], axis: int, index: int) -> np.ndarray:
@@ -57,7 +115,7 @@ def underlay_plane(data: np.ndarray, n: Sequence[int], axis: int, index: int) ->
     repeated ``n`` times along the two slice axes. Laid out as ``data.take(i, axis)``."""
     vol = np.asarray(data)
     u = min(max(int(index) // int(n[axis]), 0), vol.shape[axis] - 1)
-    plane = np.take(vol, u, axis=axis)
+    plane = vol[(slice(None),) * axis + (u,)]  # a view: np.take copies a whole non-C-contiguous volume first
     others = [d for d in range(3) if d != axis]
     plane = np.repeat(plane, int(n[others[0]]), axis=0)
     return np.repeat(plane, int(n[others[1]]), axis=1)
@@ -261,8 +319,8 @@ def roi_mask_from_view(
     The mask covers the voxels of the shown scan's slice whose centers fall inside the ROI. Returns
     ``(mask, geometry on the shown grid, shown axis, shown slice index)``; ValueError for a bad ROI,
     oblique axes, or when the render slice does not meet the shown volume."""
-    # validates shape and geometry on the render slice
-    roi_mask(shape, tuple(int(n) for k, n in enumerate(render_shape) if k != int(axis)), geometry)
+    # validates shape and geometry; the render slice itself may be too large to be made
+    roi_mask(shape, tuple(min(int(n), 1) for k, n in enumerate(render_shape) if k != int(axis)), geometry)
     m_rs = _index_map(render_affine, shown_affine)  # render index -> shown index
     geom_s, axis_s, index_s = map_roi_geometry(shape, geometry, axis, index, m_rs)
     n_axis = int(shown_shape[axis_s])

@@ -13,6 +13,8 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from brkraw.apps import addon as addon_app
 from brkraw.core import config as config_core
 
+from brkraw_viewer.ui.components.popup_menu import post_menu
+
 logger = logging.getLogger("brkraw.viewer")
 
 
@@ -1186,10 +1188,7 @@ class AddonsTab:
     def _on_output_context_menu(self, event: tk.Event) -> None:
         menu = tk.Menu(self._info_output_text, tearoff=0)
         menu.add_command(label="Copy", command=self._copy_output_selection)
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
+        post_menu(menu, at=(event.x_root, event.y_root), temporary=True)
 
     def _copy_output_selection(self) -> None:
         if self._info_output_text is None:

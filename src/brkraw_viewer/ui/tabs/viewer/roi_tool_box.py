@@ -21,7 +21,7 @@ from brkraw_viewer.ui.components import color_picker
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_row, icon_toggle
 from brkraw_viewer.ui.tabs.viewer.layout import COL_GAP, FRAME_PAD, ROW_GAP, compact, empty_hint_style, two_columns
-from brkraw_viewer.ui.tabs.viewer.segment_tool_box import LEAVE_HINT, LEAVE_TIP, SegmentToolBox
+from brkraw_viewer.ui.tabs.viewer.segment_tool_box import LEAVE_TIP, SegmentToolBox
 
 MODES = ("crosshair", "selection")
 SHAPES = ("square",)
@@ -61,8 +61,6 @@ class RoiToolBox(ttk.Frame):
         btn.grid(row=0, column=0, sticky="ns")
         btn.tooltip.text = f"ROI ({LEAVE_TIP})"  # type: ignore[attr-defined]
         self.tool_buttons["square"] = btn
-        self.hint = ttk.Label(tool_row, text="", font="TkSmallCaptionFont")  # how to leave; empty keeps its place
-        self.hint.grid(row=1, column=0, columnspan=4, sticky="w")
         # "crosshair" is the state with no tool pressed; its radio is never shown (the ROI toggle ends the tool)
         self.tool_buttons = {
             "crosshair": ttk.Radiobutton(tool_row, variable=self.tool_var, value="crosshair", command=self._on_tool),
@@ -376,8 +374,6 @@ class RoiToolBox(ttk.Frame):
             self.after_idle(lambda: self.segment.leave(select_scan=other_scan))
 
     def _notify(self) -> None:
-        self.hint.configure(text=LEAVE_HINT if self._tool in SHAPES else "")
-        self.segment.show_hint(self._tool in PAINT_TOOLS)
         if self._listener is not None:
             self._listener()
 

@@ -38,6 +38,10 @@ WizardStyle=modern
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
 Name: "addpath"; Description: "Add BrkRaw to PATH (current user)"; GroupDescription: "Options:"; Flags: unchecked
 
+; An update leaves no wheel of the earlier version behind.
+[InstallDelete]
+Type: files; Name: "{app}\wheels\*.whl"
+
 [Files]
 Source: "{#UvExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "wheels\*.whl"; DestDir: "{app}\wheels"; Flags: ignoreversion

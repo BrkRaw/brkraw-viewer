@@ -499,6 +499,15 @@ def test_label_ids_are_those_of_unique(dtype):
         assert _label_ids(view) == [int(v) for v in np.unique(view) if v]
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("low", [0, 1])
+def test_label_ids_of_mixed_values_are_those_of_unique_without_0(dtype, low):
+    vol = np.random.default_rng(0).integers(low, 9, (50, 60, 70)).astype(dtype)
+    vol[0, 0, 0] = 255
+    assert (0 in vol) == (low == 0)
+    assert _label_ids(vol) == [int(v) for v in np.unique(vol) if v]
+
+
 def test_a_painted_label_is_there_in_a_new_window(monkeypatch, tmp_path, gui_gate):
     monkeypatch.setenv("BRKRAW_CONFIG_HOME", str(tmp_path / "config"))
     _setup_window(monkeypatch, tmp_path)

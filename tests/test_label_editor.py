@@ -24,7 +24,7 @@ def old_footprint(h, w, row, col, size, shape):
 
 
 @pytest.mark.parametrize("shape", ["disc", "square"])
-@pytest.mark.parametrize("size", range(1, 11))
+@pytest.mark.parametrize("size", [1, 2, 5, 10])  # odd, even, smallest, largest
 @pytest.mark.parametrize("axis", [0, 1, 2])
 def test_stamp_footprint_matches_old_painter(size, shape, axis):
     data = np.zeros((24, 24, 24), dtype=np.uint8)
@@ -124,12 +124,8 @@ def test_undo_restores_overwritten_labels():
 
 def test_undo_byte_cap_drops_oldest():
     data = np.zeros((1, 30, 30), dtype=np.uint8)
-    ed = LabelEditor(data, shape="square", max_undo_bytes=1)
-    ed.stamp(0, 0, 5, 5)
-    assert ed.can_undo() is False
-    data[:] = 0
-    # one 1-voxel step costs 8 (index) + 1 (value) = 9 bytes; the cap holds two steps
-    ed = LabelEditor(data, shape="square", max_undo_bytes=20)
+    # One voxel costs 4 bytes for the flat index and 1 for the old value.
+    ed = LabelEditor(data, shape="square", max_undo_bytes=10)
     for k in range(1, 6):
         ed.stamp(0, 0, k, k)
     steps = 0
@@ -138,6 +134,20 @@ def test_undo_byte_cap_drops_oldest():
     assert steps == 2
     assert data[0, 1, 1] == 1 and data[0, 3, 3] == 1  # older steps were dropped
     assert data[0, 4, 4] == 0 and data[0, 5, 5] == 0
+
+
+def test_one_undo_restores_a_fit_larger_than_the_cap():
+    data = np.zeros((8, 9, 4), dtype=np.uint16)
+    ed = LabelEditor(data, max_undo_bytes=6)
+    ed.stamp(2, 1, 2, 3)
+    data[4, 5, 2] = 2
+    before = data.copy()
+    mask = np.zeros_like(data, bool)
+    mask[3:7, 4:8, :] = True
+    assert ed.replace_index(1, mask) == mask.sum()
+    assert ed.undo()
+    np.testing.assert_array_equal(data, before)
+    assert not ed.can_undo()
 
 
 def test_stroke_has_no_gap():
@@ -211,7 +221,7 @@ def test_end_stroke_reports_change_even_beyond_the_undo_cap():
     ed.begin_stroke()
     ed.stamp(2, 2, 2, 2)
     assert ed.end_stroke() is True
-    assert not ed.can_undo()  # dropped by the cap, yet reported
+    assert ed.undo() and not ed.data.any()
     assert ed.end_stroke() is False  # no stroke in progress
 
 

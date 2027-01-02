@@ -16,6 +16,9 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 from typing import Callable, Optional
 
+import numpy as np
+from PIL import Image, ImageTk
+
 from brkraw_viewer.ui.components import color_picker
 from brkraw_viewer.ui.components.column_fit import fit_name
 from brkraw_viewer.ui.components.tooltip import Tooltip
@@ -86,6 +89,16 @@ class PaintTool:
         self.tool_row.columnconfigure(10, weight=1)
         self._undo_btn = icon_button(self.tool_row, "undo", "Undo", self.undo)
         self._undo_btn.grid(row=0, column=11, sticky="e")
+        # Row 1 holds the Segment tool's hint about leaving the tool.
+        draw_row = ttk.Frame(self.tool_row)
+        draw_row.grid(row=2, column=0, columnspan=12, sticky="ew", pady=(ROW_GAP, 0))
+        draw_row.columnconfigure(1, weight=1)
+        ttk.Label(draw_row, text="Draw on").grid(row=0, column=0, sticky="w", padx=(0, COL_GAP))
+        self._draw_on = ttk.Combobox(draw_row, width=1, state="readonly")
+        self._draw_on.grid(row=0, column=1, sticky="ew")
+        self._draw_tip = Tooltip(self._draw_on, "")
+        self._draw_on.bind("<<ComboboxSelected>>", self._choose_image)
+        self._draw_options: list[tuple[Optional[str], str]] = []
         # row 1: brush shape and the label color
         ttk.Label(self.frame, text="Brush").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         shape_row = ttk.Frame(self.frame)
@@ -163,6 +176,10 @@ class PaintTool:
         self._save = icon_button(self.bar, "save", "Save label...", self.save)
         self._import = icon_button(self.bar, "import", "Import labels...", self.import_labels)
         self._build_table()
+        # The viewport draws its ordinary pixel brush first. Refine that preview for a different
+        # label grid after the canvas binding runs, including on newly created mosaic tiles.
+        for event in ("<Motion>", "<bracketleft>", "<bracketright>"):
+            self.frame.winfo_toplevel().bind(event, self._preview, add="+")
         self.refresh()
 
     # ----- state -----
@@ -237,6 +254,48 @@ class PaintTool:
     def brush_shape(self) -> str:
         shape = str(self.shape_var.get())
         return shape if shape in BRUSH_SHAPES else "disc"
+
+    def _preview(self, event) -> None:
+        if not self._drawing or self.tool not in ("brush", "eraser"):
+            return
+        handler = getattr(self._callbacks, "viewer_paint_preview", None)
+        if not callable(handler):
+            return
+        # The right panel records the viewport and pointer also for keyboard size changes.
+        panel = event.widget
+        while panel is not None and getattr(panel, "_paint", None) is not self:
+            panel = getattr(panel, "master", None)
+        if panel is None or panel._last_brush is None:
+            return
+        view, pointer = panel._last_brush
+        if view._canvas is not event.widget or view._brush_preview_img_id is None:
+            return
+        rc = view.canvas_to_image(pointer.x, pointer.y)
+        if rc is None:
+            return
+        plane = next((key for key, vp in panel._views.items() if vp is view), None)
+        tile_index = None
+        if plane is None:
+            plane, tile_index = panel._mosaic.plane, panel._mosaic.slice_of(view)
+        h, w, ox, oy, tw, th = view._render_state
+        cw, ch = view.get_canvas_size()
+        top, left = max(0, oy), max(0, ox)
+        rows = h - 1 - np.floor((np.arange(top, min(ch, oy + th)) - oy + 0.5) * h / th)
+        cols = np.floor((np.arange(left, min(cw, ox + tw)) - ox + 0.5) * w / tw)
+        patch = handler(plane, *rc, self.brush_size(), self.brush_shape(), self.three_d_var.get(),
+                        rows, cols, tile_index)
+        if patch is None:
+            return
+        y, x, mask = patch
+        if not mask.any():
+            view.clear_brush_preview()
+            return
+        color = (255, 80, 80, 96) if self.tool == "eraser" else (255, 204, 0, 96)
+        rgba = np.zeros((*mask.shape, 4), dtype=np.uint8)
+        rgba[mask] = color
+        view._brush_preview_tk_img = ImageTk.PhotoImage(Image.fromarray(rgba), master=view._canvas)
+        view._canvas.itemconfigure(view._brush_preview_img_id, image=view._brush_preview_tk_img)
+        view._canvas.coords(view._brush_preview_img_id, left + x, top + y)
 
     def adjust_brush(self, delta: int) -> int:
         """Grow (delta > 0) or shrink the brush by ``delta`` within 1..99; returns the new size."""
@@ -325,6 +384,29 @@ class PaintTool:
         if callable(handler):
             handler(text)
 
+    def _choose_image(self, _event=None) -> None:
+        index = self._draw_on.current()
+        handler = getattr(self._callbacks, "on_viewer_paint_draw_on", None)
+        if index >= 0 and callable(handler):
+            try:
+                handler(self._draw_options[index][0])
+            except ValueError as exc:
+                self._say(str(exc))
+            self.refresh()
+
+    def _refresh_draw_on(self, state: dict) -> None:
+        options = state.get("draw_options", [])
+        if options != self._draw_options:
+            self._draw_options = options
+            self._draw_on.configure(values=[name for _, name in options])
+        if options:
+            index = next(i for i, (key, _) in enumerate(options) if key == state["draw_on"])
+            self._draw_on.current(index)
+        else:
+            self._draw_on.set("")
+        self._draw_tip.text = self._draw_on.get()
+        self._draw_on.configure(state="readonly" if state.get("draw_on") is not None else "disabled")
+
     def _range_allows(self) -> bool:
         """False, with a status line, when painting must not run because the range is wrong."""
         error = self.range_error()
@@ -400,6 +482,7 @@ class PaintTool:
                 self._on_activate(other_scan)
             state = self._state()
             enabled = bool(state.get("enabled"))
+        self._refresh_draw_on(state)
         self._layer_name = str(state.get("name") or "") if enabled else ""
         self._show_layer_name()
         self._refresh_table(enabled)

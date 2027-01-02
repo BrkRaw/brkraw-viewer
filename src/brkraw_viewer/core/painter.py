@@ -406,6 +406,25 @@ class LabelEditor:
 
         return self._run(go)
 
+    def replace_index(self, index: int, mask: np.ndarray) -> int:
+        """Replace one label in background or its own voxels as a single undo step."""
+        if self._active is not None:
+            self.end_stroke()
+        if (isinstance(index, (bool, np.bool_)) or not isinstance(index, (int, np.integer))
+                or not 1 <= int(index) <= np.iinfo(self.data.dtype).max):
+            raise ValueError(f"index: expected a positive integer that fits {self.data.dtype}")
+        if not isinstance(mask, np.ndarray) or mask.dtype != bool or mask.shape != self.data.shape:
+            raise ValueError(f"mask: expected a boolean array of shape {self.data.shape}")
+        index = int(index)
+        changed = ((self.data == index) & ~mask) | ((self.data == 0) & mask)
+        flat = np.flatnonzero(changed)
+        if not flat.size:
+            return 0
+        self._active = [(flat, self.data[changed])]
+        self.data[changed] = mask[changed].astype(self.data.dtype) * index
+        self.end_stroke()
+        return int(flat.size)
+
     def clear_value(self, value: int) -> int:
         """Set every voxel holding ``value`` to 0 as one undo step; returns how many changed."""
         if self._active is not None:
@@ -429,8 +448,8 @@ class LabelEditor:
     def end_stroke(self) -> bool:
         """Close the stroke in progress; True when it changed any voxel.
 
-        The result does not depend on the undo cap: a stroke larger than the cap
-        still reports True although it can no longer be undone.
+        Keep the latest stroke even when it alone exceeds max_undo_bytes.
+        Evict older steps first until the history fits or only that stroke remains.
         """
         parts, self._active = self._active, None
         if not parts:
@@ -438,11 +457,13 @@ class LabelEditor:
         flat = np.concatenate([p[0] for p in parts])
         old = np.concatenate([p[1] for p in parts])
         flat, first = np.unique(flat, return_index=True)  # keep earliest old value per voxel
+        if self.data.size - 1 <= np.iinfo(np.int32).max:
+            flat = flat.astype(np.int32, copy=False)
         old = old[first]
         self._undo.append((flat, old))
         self._stamps.append(next(_STEPS))
         self._undo_bytes += flat.nbytes + old.nbytes
-        while self._undo and self._undo_bytes > self.max_undo_bytes:
+        while len(self._undo) > 1 and self._undo_bytes > self.max_undo_bytes:
             f, o = self._undo.pop(0)
             self._stamps.pop(0)
             if f is not None:

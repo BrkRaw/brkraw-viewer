@@ -196,6 +196,8 @@ def test_preview_disables_what_needs_a_full_load_and_the_load_enables_it(store, 
     assert set(_tips(right)) == {"needs Full load"}
     _press(g, right.play_button)
     assert not g.held and not right._player.playing  # Play starts no Full load
+    right._toggle_play()  # the play command itself, past the disabled button
+    assert not g.held and not right._player.playing, "the play command plays or loads in preview"
     g.ctrl.start_full_load()
     assert len(g.held) == 1 and all(_gated(right).values())  # still off while it loads
     g.release()

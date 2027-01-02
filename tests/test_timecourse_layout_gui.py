@@ -166,6 +166,7 @@ def test_t4_mean_sem_stands_small_at_the_lower_right_only_with_a_band(tk_root):
 def test_t5_export_sits_under_the_y_axis_as_wide_as_the_column(tk_root):
     panel, _page = _filled(tk_root)
     ex, y = panel.export_button, panel.yrange
+    assert y.master is panel.bar, "the Y axis control is not in the column beside the plot"
     assert ex.master is panel.bar and ex.winfo_rooty() >= y.winfo_rooty() + y.winfo_height() - 1
     assert abs(ex.winfo_width() - y.winfo_width()) <= 2
     assert str(ex.cget("state")) == "disabled"  # the page has no export

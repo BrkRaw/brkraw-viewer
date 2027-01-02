@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from brkraw_viewer.app.controller import ViewerController
 from brkraw_viewer.app.services import plugins as svc
+from brkraw_viewer.app.services import updates as upd
 from brkraw_viewer.ui.windows.plugin_manager import open_plugin_manager
 
 
@@ -259,18 +260,34 @@ def _niseg_panel(tk_roots, monkeypatch, installed):
     monkeypatch.setattr(svc, "load_catalog", lambda *a, **k: ([entry], "x"))
     inst = [svc.InstalledPlugin("niseg", "0.1", ["companion"], [])] if installed else []
     monkeypatch.setattr(svc, "discover_installed", lambda *a, **k: inst)
+    names = {v: f"niseg-{v}-py3-none-any.whl" for v in ("0.1", "0.2b1")}
+    page = {"releases": {v: [{"filename": n, "url": f"https://files/{n}", "packagetype": "bdist_wheel",
+                              "digests": {"sha256": "a" * 64}}] for v, n in names.items()}}
+
+    def fetch(url):
+        if "test.pypi.org/pypi/niseg/" not in url:
+            raise upd.NotOnIndex(url)
+        return page
+
+    monkeypatch.setattr(upd, "fetch", fetch)
     monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **k: True)
     root, win = _make(tk_roots)
     panel = open_plugin_manager(root, on_changed=win.extensions.manager_changed).panel
     ran = []
 
     def runner(cmd, emit):
+        if "-r" in cmd:
+            with open(cmd[-1], encoding="utf-8") as given:
+                cmd = [*cmd[:-1], given.read()]
         ran.append(list(cmd))
         return 0
 
     panel._runner = runner
     panel.refresh()
     return root, panel, ran
+
+
+_NISEG = "niseg @ https://files/niseg-0.2b1-py3-none-any.whl#sha256=" + "a" * 64 + "\n"
 
 
 def test_niseg_row_install_when_absent(tk_roots, monkeypatch):
@@ -280,8 +297,8 @@ def test_niseg_row_install_when_absent(tk_roots, monkeypatch):
     panel._avail.selection_set("niseg")
     panel._install()
     assert _pump(root, lambda: bool(ran))
-    assert "niseg" in ran[0] and "--prerelease" in ran[0] or "--pre" in ran[0]
-    assert "https://test.pypi.org/simple/" in ran[0]
+    assert ran[0][-4:] == ["--index-url", "https://pypi.org/simple/", "-r", _NISEG]  # its file, and no second index
+    assert "--extra-index-url" not in ran[0]
     tk_roots.destroy(root)
 
 
@@ -291,7 +308,8 @@ def test_niseg_row_update_remove_when_present(tk_roots, monkeypatch):
     panel._avail.selection_set("niseg")
     panel._update()
     assert _pump(root, lambda: len(ran) == 1)
-    assert "--upgrade" in ran[0] and ran[0][-1] == "niseg"
+    assert "--upgrade" in ran[0] and ran[0][-1] == _NISEG and "--extra-index-url" not in ran[0]
+    assert _pump(root, lambda: not panel._running)
     panel._inst.selection_set("niseg")
     panel._remove()
     assert _pump(root, lambda: len(ran) == 2)

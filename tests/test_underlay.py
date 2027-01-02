@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from test_roi_timecourse import PHANTOM, N, _View, env  # noqa: F401  (fixture: controller on a 4D phantom)
+from brkraw_viewer.app.controller.underlay import UNDERLAY_ROW_ID
 from brkraw_viewer.core.composite import window_to_index
 from brkraw_viewer.utils.orientation import reorient_to_ras
 
@@ -55,6 +56,9 @@ class _RecView(_View):
 
     def set_status(self, text):
         self.messages.append(text)
+
+    def status_text(self):
+        return self.messages[-1] if self.messages else ""
 
     def set_viewer_value_display(self, text, **kw):
         self.value = text
@@ -165,6 +169,35 @@ def test_no_overlap_warns_in_the_status_line_and_still_draws(uenv):
     _show(uenv, HI, FAR_AFF)
     assert uenv._view.views["xy"].shape == (16, 20)
     assert "do not overlap" in uenv._view.status[-1]
+    assert "outside" in uenv._view.value and "does not cover" in uenv._view.status[-1]
+
+
+def test_a_drawing_failure_never_substitutes_the_scan_for_the_underlay(uenv, monkeypatch):
+    _show(uenv)
+    uenv.on_viewer_jump(4, 6, 2)
+    before = uenv._view.views
+
+    def fail(**kwargs):
+        raise ValueError("broken plane")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(uenv, "_underlay_render", fail)
+        uenv.action_select_reco(1)
+        assert uenv._view.views == {}
+        assert "Underlay drawing failed" in uenv._view.status[-1]
+        assert "broken plane" in uenv._view.messages[-1]
+        assert any(r["kind"] == "underlay" for r in uenv.viewer_layer_rows())
+    uenv._render_viewer_views()
+    for name, plane in before.items():
+        np.testing.assert_array_equal(uenv._view.views[name], plane)
+
+
+def test_a_pending_underlay_does_not_show_the_scan_alone(uenv, monkeypatch):
+    monkeypatch.setattr(uenv._worker, "submit", lambda request: None)
+    uenv.set_underlay(2)
+    assert uenv._view.views == {}
+    uenv._render_viewer_views()
+    assert uenv._view.views == {}
 
 
 def test_orientation_codes_that_differ_are_reported(uenv):
@@ -205,6 +238,44 @@ def test_clear_returns_to_the_scan_alone(uenv):
     assert uenv._view.kw["layers"] in (None, {})
 
 
+@pytest.mark.parametrize("original", [0.0, 0.85, 1.0])
+def test_scan_opacity_follows_add_replace_remove(uenv, original):
+    scan = uenv.state.viewer.style
+    uenv.on_viewer_style_change("base", cmap="green", alpha=original, interpolation="linear", window=(1, 300))
+    alone = uenv._view.views["xy"].copy()
+    uenv.viewer_api.set_underlay(2)
+    assert scan.alpha == 0.6
+    assert (scan.cmap, scan.interpolation, scan.window) == ("green", "linear", (1, 300))
+    uenv.on_viewer_style_change("base", alpha=0.35)
+    uenv.viewer_api.set_underlay(1)
+    assert scan.alpha == 0.35
+    uenv.viewer_api.set_underlay(1)
+    assert scan.alpha == 0.35
+    uenv.viewer_api.clear_underlay()
+    assert scan.alpha == original
+    np.testing.assert_array_equal(uenv._view.views["xy"], alone)
+    uenv.on_viewer_style_change("base", alpha=0.7)
+    uenv.clear_underlay()
+    assert scan.alpha == 0.7
+
+
+def test_file_underlay_and_scan_share_one_opacity_restore(uenv, tmp_path, monkeypatch):
+    path = tmp_path / "anatomy.nii"
+    path.touch()
+    monkeypatch.setattr(uenv, "_force_nifti_space", lambda: True)
+    monkeypatch.setattr(uenv, "_load_nifti_volume", lambda path: (HI, HI_AFF))
+    uenv.set_display_style("base", alpha=0.9)
+    uenv.set_underlay_file(path)
+    assert uenv.state.viewer.style.alpha == 0.6
+    uenv.set_underlay_style(alpha=0.2)
+    uenv.set_underlay(2)
+    assert uenv.state.viewer.style.alpha == 0.2
+    uenv.set_underlay_file(path)
+    assert uenv.state.viewer.style.alpha == 0.2
+    uenv.clear_underlay()
+    assert uenv.state.viewer.style.alpha == 0.9
+
+
 def test_underlay_survives_changing_the_shown_scan_and_keeps_results(uenv):
     uenv.set_roi("rect", (0, 1, 0, 1))
     _show(uenv)
@@ -236,6 +307,13 @@ def test_api_crosshair_is_in_functional_voxels_and_the_underlay_follows(uenv):
     assert uenv._view.kw["indices"] == (15, 13, 3)
 
 
+def test_a_mosaic_pick_can_still_reach_scan_slices_beyond_the_underlay(uenv):
+    _show(uenv, HI[:, :, :2])
+    assert uenv.on_viewer_tile_jump("xy", 3, 2, 4)
+    assert uenv.viewer_mosaic_scan()[1][2] == 3
+    assert uenv._ul_cursor[2] == 1
+
+
 def test_slice_stepping_uses_the_underlay_slice_spacing(uenv):
     _show(uenv, COARSE, COARSE_AFF)
     assert uenv._ul_grid.shape == (10, 8, 4) and uenv._ul_n == (2, 2, 2)
@@ -255,10 +333,120 @@ def test_layers_are_drawn_on_their_own_grids_over_the_underlay(uenv):
     assert rgb.shape == (16, 20, 3) and np.all(alpha > 0.0)
 
 
-def test_painting_is_refused_while_an_underlay_is_shown(uenv):
+def test_unchecked_underlay_matches_scan_and_restores_the_exact_render_pixel(uenv):
+    view = uenv._view
+    # Compare with the same scan style that will be in use when the underlay is unchecked.
+    uenv.on_viewer_style_change("base", cmap="red", alpha=0.25, interpolation="linear")
+    uenv.set_crosshair_data(2, 3, 1)
+    uenv.set_roi("rect", (1, 4, 2, 5), axis=2)
+    scan, args, ranges, outlines = view.views, view.kw, view.ranges, view.rois
     _show(uenv)
-    assert uenv.on_viewer_paint_press("xy", 1, 1, "paint", 1) is False
-    assert "underlay" in uenv._view.messages[-1]
+    uenv.set_underlay_window((10.0, 60.0))
+    uenv.set_underlay_style(cmap="red", alpha=0.25, smooth=True)
+    uenv.on_viewer_jump(4, 6, 2)  # same scan voxel, away from its default render pixel
+    shown, over = view.views, view.kw
+    uenv.on_viewer_layer_visible(UNDERLAY_ROW_ID, False)
+    assert not uenv._ul_active() and uenv._ul_grid is None
+    assert uenv.viewer_api.view.crosshair == (2, 3, 1)
+    assert view.ranges == ranges and view.rois == outlines
+    for key in ("indices", "crosshair", "res", "window", "layers"):
+        assert view.kw[key] == args[key]
+    for plane in scan:
+        np.testing.assert_array_equal(view.views[plane], scan[plane])
+    assert uenv.viewer_api.underlay == {"scan_id": 2, "reco_id": 1}
+    row = uenv.viewer_layer_rows()[-1]
+    assert row["id"] == UNDERLAY_ROW_ID and not row["visible"] and row["window"] == (10.0, 60.0)
+    assert uenv.viewer_style_info(UNDERLAY_ROW_ID)["window"] == (10.0, 60.0)
+    assert uenv.viewer_style_info("base")["cmap"] == uenv.state.viewer.style.cmap
+    uenv.on_viewer_layer_visible(UNDERLAY_ROW_ID, True)
+    assert view.kw["indices"] == (4, 6, 2) and view.kw["window"] == over["window"]
+    for plane in shown:
+        np.testing.assert_array_equal(view.views[plane], shown[plane])
+        for actual, expected in zip(view.kw["layers"][plane][0], over["layers"][plane][0]):
+            np.testing.assert_array_equal(actual, expected)
+
+
+def test_unchecked_slider_steps_on_scan_and_underlay_follows_the_new_voxel(uenv):
+    _show(uenv, COARSE, COARSE_AFF)
+    uenv.on_viewer_layer_visible(UNDERLAY_ROW_ID, False)
+    uenv.on_viewer_axis_change("x", 6)
+    assert uenv._view.kw["indices"][0] == 6
+    uenv.on_viewer_layer_visible(UNDERLAY_ROW_ID, True)
+    assert uenv._ul_cursor[0] == 6
+
+
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+def test_unchecked_mosaic_is_the_scan_mosaic(uenv, axis):
+    uenv.set_roi("rect", (1, 4, 2, 5), axis=2)
+    uenv.on_viewer_style_change("base", alpha=0.6)  # same opacity as after adding the underlay
+    scan = uenv.viewer_mosaic_tiles(axis, [0, 1])
+    _show(uenv)
+    assert uenv.viewer_tile_rois()
+    assert uenv.viewer_mosaic_tiles(axis, [0])[0]["base"].shape != scan[0]["base"].shape
+    uenv.on_viewer_layer_visible(UNDERLAY_ROW_ID, False)
+    assert uenv.viewer_tile_rois() is None
+    assert not uenv.on_viewer_tile_jump("xy", 0, 1, 1)
+    tiles = uenv.viewer_mosaic_tiles(axis, [0, 1])
+    assert len(tiles) == len(scan) == 2
+    for tile, expected in zip(tiles, scan):
+        np.testing.assert_array_equal(tile["base"], expected["base"])
+        for key in ("voxel", "crosshair", "res", "window", "layers"):
+            assert tile[key] == expected[key]
+
+
+@pytest.mark.parametrize("tool", ["paint", "erase", "fill", "fill_erase", "lasso"])
+@pytest.mark.parametrize("visible", [True, False])
+def test_tools_use_the_render_pixels_only_while_checked(uenv, tool, visible):
+    lid = uenv.on_viewer_paint_new_layer()
+    mask = uenv._layer_data[lid]
+    erase = tool in ("erase", "fill_erase")
+    if erase:
+        mask.fill(1)
+    _show(uenv)
+    uenv.on_viewer_layer_visible(UNDERLAY_ROW_ID, visible)
+    z = uenv.state.viewer.z_index
+    if tool == "lasso":
+        assert uenv.on_viewer_paint_polygon("xy", [(2, 4), (2, 8), (6, 8), (6, 4)])
+    else:
+        uenv.on_viewer_paint_press("xy", 4, 6, tool, 1)
+        uenv.on_viewer_paint_release()
+    x, y = (3, 2) if visible else (6, 4)
+    assert mask[x, y, z] == int(not erase)
+    if tool in ("paint", "erase"):
+        assert np.count_nonzero(mask != int(erase)) == 1
+    assert uenv.on_viewer_paint_undo()
+    assert np.all(mask == int(erase))
+
+
+def test_derived_name_in_base_row_even_on_the_same_grid(uenv):
+    original = uenv.viewer_layer_rows()[-1]["name"]
+    uenv.viewer_api.show_derived(_ras_frame0(), np.eye(4), name="Anatomy")
+    row = uenv.viewer_layer_rows()[-1]
+    assert row["base"] and row["name"] == "Anatomy"
+    uenv.viewer_api.close_derived()
+    assert uenv.viewer_layer_rows()[-1]["name"] == original
+
+
+@pytest.mark.parametrize("remove", [False, True])
+@pytest.mark.parametrize("close", [False, True])
+def test_crosshair_in_world_mm_when_leaving_underlay_after_grid_change(uenv, remove, close):
+    # Render pixels coincide with the derived voxels. Every other one is also a scan voxel center.
+    fine = _affine(0.5, (0.0, 0.0, 0.0))
+    _show(uenv, HI, fine)
+    uenv.on_viewer_jump(6, 4, 2)
+    uenv.viewer_api.show_derived(HI, fine, name="Anatomy")
+    assert uenv.viewer_api.view.crosshair == (6, 4, 2)
+    uenv.on_viewer_jump(8, 6, 4)
+    if close:
+        uenv.viewer_api.close_derived()
+    assert uenv._view.kw["indices"] == (8, 6, 4)
+    if remove:
+        uenv.clear_underlay()
+    else:
+        uenv.on_viewer_layer_visible(UNDERLAY_ROW_ID, False)
+    grid, voxel = uenv._position_cursor()
+    assert tuple(voxel) == uenv._view.kw["indices"]
+    np.testing.assert_allclose(grid.affine @ np.append(voxel, 1), [4.0, 3.0, 2.0, 1.0])
 
 
 def test_options_label_every_scan_and_reco(uenv):
@@ -276,10 +464,12 @@ def test_options_label_every_scan_and_reco(uenv):
 def test_a_failed_underlay_load_is_dropped_with_a_message(uenv):
     from types import SimpleNamespace
 
+    uenv.set_display_style("base", alpha=0.75)
     uenv.set_underlay(2)
     uenv._ul_job = "underlay-x"
     uenv._on_underlay_result(SimpleNamespace(job_id="underlay-x", error="boom", needs_confirm=False, shm_name=None))
     assert uenv.underlay_choice is None and "Underlay failed: boom" in uenv._view.messages[-1]
+    assert uenv.state.viewer.style.alpha == 0.75
 
 
 def test_get_underlay_none_without_underlay(uenv):

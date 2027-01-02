@@ -1,4 +1,4 @@
-"""The foldable "Orientation" section (Space, Type, Pose, Flip) at the top of the left panel."""
+"""The foldable "Orientation" section (Space, Type, Pose, Flip, Reorient...) at the top of the left panel."""
 from __future__ import annotations
 
 import tkinter as tk
@@ -6,7 +6,11 @@ from tkinter import ttk
 
 from brkraw import api as brkapi
 from brkraw_viewer.ui.components.collapsible import CollapsibleSection
+from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.layout import BUTTON_WIDTH, COL_GAP, FRAME_PAD, ROW_GAP, compact, label_minsize, two_columns
+
+REORIENT_TIP = "Correct the orientation of the shown NIfTI file"
+REORIENT_OFF_TIP = "For a NIfTI file that is shown as the image"
 
 
 class OrientationSection(ttk.Frame):
@@ -56,6 +60,10 @@ class OrientationSection(ttk.Frame):
         self.space_lock_tip = ""
         self._space_locked = False
         self._controls_enabled = True
+        self.orient_lock_tip = ""
+        self._position_locked = False  # a NIfTI file is the image: its header gives the orientation
+        self._reorient_usable = False
+        self._subject_enabled = True
 
         ttk.Label(self.frame, text="Type").grid(row=1, column=0, sticky="w", padx=(0, COL_GAP), pady=(ROW_GAP, 0))
         self._subject_type_var = tk.StringVar(master=self, value=brkapi.DEFAULT_SUBJECT_TYPE)
@@ -123,6 +131,13 @@ class OrientationSection(ttk.Frame):
 
         names = sorted(self.frame.grid_slaves(column=0), key=lambda w: int(w.grid_info()["row"]))
         controls = (space_radio_frame, self._subject_type_combo, pose_row, flip_row)
+        self.reorient_button = ttk.Button(self.frame, text="Reorient...", width=-1, state="disabled",
+                                          command=lambda: self._on_reorient(callbacks))
+        self.reorient_button.grid(row=8, column=0, columnspan=2, sticky="e", pady=(ROW_GAP, 0))  # below all rows
+        self._reorient_tip = Tooltip(self.reorient_button, REORIENT_OFF_TIP)
+        self._position_tips = [Tooltip(w, "") for w in (
+            self._subject_type_combo, self._pose_primary_combo, self._pose_secondary_combo,
+            *self._flip_checks, self._reset_button)]
         self._rows_of = list(zip(names, controls))
         self._pose_row = pose_row
         self._narrow = (False, False, False, False, False)
@@ -231,6 +246,11 @@ class OrientationSection(ttk.Frame):
                 self._pose_secondary_var.get(),
             )
 
+    def _on_reorient(self, callbacks) -> None:
+        handler = getattr(callbacks, "on_nifti_reorient", None)
+        if callable(handler):
+            handler()
+
     # ----- controller to widgets -----
 
     def set_by_hand(self, pose: str) -> None:
@@ -257,13 +277,33 @@ class OrientationSection(ttk.Frame):
             self._space_var.set("subject_ras")
         self._bind_space_tip(locked, tooltip)
 
+    def set_position_locked(self, locked: bool, tooltip: str = "", reorient_off: str = "") -> None:
+        """A NIfTI file is the image: Space, Type, Pose, Flip and RESET are off with ``tooltip`` and Reorient...
+        is on, unless ``reorient_off`` says why it cannot be used. Else the other way round."""
+        self._reorient_usable = bool(locked) and not reorient_off
+        self._position_locked = bool(locked)
+        self.orient_lock_tip = tooltip if locked else ""
+        for tip in self._position_tips:
+            tip.text = self.orient_lock_tip
+        self._reorient_tip.text = reorient_off or (REORIENT_TIP if locked else REORIENT_OFF_TIP)
+        self._apply_locks()
+
+    def _apply_locks(self) -> None:
+        self._apply_space_radios()
+        free = self._controls_enabled and not self._position_locked
+        for widget in (*self._flip_checks, self._reset_button):
+            widget.configure(state="normal" if free else "disabled")
+        self.set_subject_enabled(self._subject_enabled)
+        self.reorient_button.configure(
+            state="normal" if self._controls_enabled and self._reorient_usable else "disabled")
+
     def _apply_space_radios(self) -> None:
-        """raw and scanner can be chosen only while the controls are on and the Space is not locked."""
-        state = "normal" if self._controls_enabled and not self._space_locked else "disabled"
-        for value in ("raw", "scanner"):
-            radio = self._space_radios.get(value)
-            if radio is not None:
-                radio.configure(state=state)
+        """raw and scanner can be chosen only while the controls are on and the Space is not locked; no Space
+        can while a NIfTI file is the image."""
+        free = self._controls_enabled and not self._position_locked
+        for value, radio in self._space_radios.items():
+            usable = free and (value == "subject_ras" or not self._space_locked)
+            radio.configure(state="normal" if usable else "disabled")
 
     def _bind_space_tip(self, locked: bool, text: str) -> None:
         tip = getattr(self, "_space_tip", None)
@@ -276,7 +316,7 @@ class OrientationSection(ttk.Frame):
             self._hide_space_tip()
 
     def _show_space_tip(self, event) -> None:
-        text = self.space_lock_tip
+        text = self.orient_lock_tip or self.space_lock_tip
         self._hide_space_tip()
         if not text:
             return
@@ -299,7 +339,8 @@ class OrientationSection(ttk.Frame):
             tip["win"] = None
 
     def set_subject_enabled(self, enabled: bool) -> None:
-        state = "readonly" if enabled else "disabled"
+        self._subject_enabled = bool(enabled)
+        state = "readonly" if enabled and not self._position_locked else "disabled"
         self._subject_type_combo.configure(state=state)
         self._pose_primary_combo.configure(state=state)
         self._pose_secondary_combo.configure(state=state)
@@ -313,19 +354,5 @@ class OrientationSection(ttk.Frame):
             self._pose_secondary_var.set(pose_secondary)
 
     def set_controls_enabled(self, enabled: bool) -> None:
-        state = "normal" if enabled else "disabled"
-
-        def _recursive_set(widget):
-            try:
-                if isinstance(widget, ttk.Combobox):
-                    widget.configure(state="readonly" if enabled else "disabled")
-                elif isinstance(widget, (ttk.Button, ttk.Checkbutton, ttk.Radiobutton)):
-                    widget.configure(state=state)
-            except Exception:
-                pass
-            for child in widget.winfo_children():
-                _recursive_set(child)
-
-        _recursive_set(self.frame)
-        self._controls_enabled = bool(enabled)
-        self._apply_space_radios()  # switching the controls on does not undo the Space lock
+        self._controls_enabled = self._subject_enabled = bool(enabled)
+        self._apply_locks()  # switching the controls on does not undo a lock

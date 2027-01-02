@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from brkraw_viewer.ui.tabs.viewer.right_panel import AXIS_SLIDER_FLOOR, AXIS_SLIDER_MIN
 from brkraw_viewer.ui.tabs.viewer.viewport_layout import visible_axes
 from test_paint_tool_gui import gui  # noqa: F401  (fixture: window on a 4D phantom)
 from test_roi_windows_gui import _drag
@@ -78,13 +79,16 @@ def test_s4_every_shown_slice_slider_is_usable(gui, layout, single):
         scales = {"x": right._x_scale, "y": right._y_scale, "z": right._z_scale}
         axes = visible_axes(layout, viewport.single)
         assert axes
+        # a narrow bar has the sliders on a line of their own, over their views
+        least = AXIS_SLIDER_FLOOR if right._axis_row.winfo_ismapped() else AXIS_SLIDER_MIN
         for axis in axes:
             scale = scales[axis]
-            assert scale.winfo_ismapped() and scale.winfo_width() >= 70, (size, axis, scale.winfo_width())
+            assert scale.winfo_ismapped() and scale.winfo_width() >= least, (size, axis, scale.winfo_width())
         for scale, _var, left, rgt in right._arrows:
             if not scale.winfo_ismapped():
                 continue
             for button in (left, rgt):
                 assert button.winfo_ismapped(), (size, str(scale))
                 assert button.winfo_width() >= button.winfo_reqwidth(), (size, str(scale))
-            assert scale.winfo_width() >= 70, (size, str(scale), scale.winfo_width())
+            wanted = least if scale in scales.values() else AXIS_SLIDER_MIN
+            assert scale.winfo_width() >= wanted, (size, str(scale), scale.winfo_width())

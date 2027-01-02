@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from brkraw_viewer.core.niftiinfo import TreeNode
 
 from ..components.column_fit import CELL_PAD, style_font
+from ..components.popup_menu import post_menu
 from ..components.tooltip import CellTip, Tooltip
 
 from .crosshair_card import CrosshairCard
@@ -311,10 +312,7 @@ class NiftiNavigator(ttk.Frame):
 
     def _on_right_click(self, event: Any) -> Optional[str]:
         if self.tree.identify_region(event.x, event.y) == "heading":
-            try:
-                self._col_menu.tk_popup(event.x_root, event.y_root)
-            finally:
-                self._col_menu.grab_release()
+            post_menu(self._col_menu, at=(event.x_root, event.y_root))
             return "break"
         iid = self.tree.identify_row(event.y)
         path = self._files.get(iid) if iid else None
@@ -322,10 +320,7 @@ class NiftiNavigator(ttk.Frame):
             return None
         self._target = path
         self.update_menu(path)
-        try:
-            self.menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self.menu.grab_release()
+        post_menu(self.menu, at=(event.x_root, event.y_root))
         return "break"
 
     def update_menu(self, path: str) -> None:

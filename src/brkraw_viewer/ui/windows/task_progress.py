@@ -6,10 +6,13 @@ import multiprocessing
 import queue
 import logging
 
+from brkraw_viewer.ui.assets import apply_window_icon
+
 
 class TaskProgressWindow(tk.Toplevel):
     def __init__(self, parent: tk.Misc, log_queue: multiprocessing.Queue, title: str = "Task Progress") -> None:
         super().__init__(parent)
+        apply_window_icon(self)
         self.title(title)
         self.geometry("600x400")
         self.log_queue = log_queue

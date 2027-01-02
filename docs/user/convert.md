@@ -26,11 +26,9 @@ reports how many files were saved, or the error.
 - **Use Viewer orientation**: apply the Space, subject type/pose and flips that are
   set in the Viewer tab; when it is off, the Space, Subject Type, Pose and Flip
   X/Y/Z controls here are used.
-- **Converter hook**: when a hook is selected for the scan by the rules, a checkbox
-  switches it on for the conversion and **Edit Options** edits its options. The options
-  are shared with the Viewer tab's **Hook Options**: they are kept once per hook, so
-  **Apply** in either tab changes them for both (the Viewer tab reloads its image when its
-  hook is on).
+- **Converter hook**: the Convert tab shows which hook the rules select for the scan and whether
+  it is applied. In the top bar, press **Apply** beside **Hook** to turn it on or off. Use the gear
+  menu to open **Hook options...**. The same settings apply to viewing and conversion.
 
 **Preview Outputs** shows the output paths before conversion runs; **Convert** runs it.
 While a conversion of a scan is queued or running, pressing **Convert** again for the

@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 from ..sharedtypes import Command
 from brkraw_viewer.ui.components.column_fit import style_font
+from brkraw_viewer.ui.components.popup_menu import post_menu
 from brkraw_viewer.ui.components.tooltip import Tooltip
 from brkraw_viewer.ui.tabs.viewer.icon_buttons import icon_button, icon_check
 from brkraw_viewer.ui.windows.hook_options import refresh_open_dialog, show_hook_options
@@ -301,11 +302,7 @@ class SubjectBar(ttk.Frame):
             state="normal" if has_hook else "disabled",
         )
         menu.add_command(label="Install hooks...", command=self._install_hooks)
-        btn = self._hook_options_button
-        try:
-            menu.tk_popup(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height())
-        finally:
-            menu.grab_release()
+        post_menu(menu, button=self._hook_options_button, temporary=True)
 
     def _install_hooks(self) -> None:
         from brkraw_viewer.ui.windows.plugin_manager import open_plugin_manager

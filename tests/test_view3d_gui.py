@@ -61,6 +61,61 @@ def test_base_layer_mip_renders_in_the_pane(gui):
     assert pane.last_quality in ("full", "fast")
 
 
+def test_fixed_overlay_frame_replaces_the_scene(gui):
+    ctrl = gui.ctrl
+    pane = _pane(gui)
+    grid = ctrl._display_grid()
+    ramp = np.indices(grid.shape, dtype=np.float32)[0]
+    data = np.stack((ramp, ramp + 100), axis=3)
+    lid = ctrl._add_array_layer(data, grid.affine, name="two frames")
+    ctrl.on_viewer_layer_3d(lid, mode="MIP")
+    assert pane._scene_now().layers[0].volume[2, 2, 1] == 2
+    ctrl._layers.update(lid, frame_policy="fixed", fixed_frame=1)
+    ctrl._push_3d()
+    assert pane._scene_now().layers[0].volume[2, 2, 1] == 102
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_extra_index_replaces_the_held_5d_scene(gui, monkeypatch, grouped):
+    ctrl = gui.ctrl
+    pane = _pane(gui)
+    ctrl.on_viewer_layer_3d(_base_id(gui), mode="MIP")
+    scan = np.asarray(ctrl._viewer_volume, dtype=np.float32)
+    ctrl._viewer_volume = np.stack((scan, scan + 100), axis=4)
+    ctrl._fg = {"shape": ctrl._viewer_volume.shape[3:]} if grouped else None
+    ctrl.state.viewer.flatten_frame_groups = False
+    ctrl.state.viewer.extra_indices = [0]
+    if grouped:
+        # A finer grid also exercises the cache of resampled base frames.
+        from brkraw_viewer.core.resample import Grid
+
+        grid = ctrl._display_grid()
+        affine = grid.affine.copy()
+        affine[:3, :3] *= 0.5
+        finer = Grid(grid.shape, affine, grid.space)
+        monkeypatch.setattr(ctrl, "_3d_grid", lambda: finer)
+    ctrl._push_3d()
+    first = pane._scene_now().layers[0].volume.copy()
+    ctrl.state.viewer.extra_indices = [1]
+    ctrl._push_3d()
+    np.testing.assert_allclose(pane._scene_now().layers[0].volume, first + 100, atol=1e-4)
+
+
+def test_overlay_interpolation_resamples_the_shifted_ramp(gui):
+    ctrl = gui.ctrl
+    grid = ctrl._display_grid()
+    ramp = np.indices(grid.shape, dtype=np.float32)[0]
+    shifted = grid.affine.copy()
+    shifted[:3, 3] += 0.25 * grid.affine[:3, 0]
+    lid = ctrl._add_array_layer(ramp, shifted, name="ramp", interpolation="linear")
+    ctrl.on_viewer_layer_3d(lid, mode="MIP")
+    linear = ctrl.viewer_3d_scene().layers[0].volume
+    ctrl.set_display_style(lid, interpolation="nearest")
+    nearest = ctrl.viewer_3d_scene().layers[0].volume
+    assert linear[2, 2, 1] == pytest.approx(1.75)
+    assert nearest[2, 2, 1] == 2.0
+
+
 def test_3d_row_in_the_layer_frame_and_cube_mark(gui):
     ctrl, box = gui.ctrl, gui.layers
     base = _base_id(gui)
@@ -309,3 +364,28 @@ def test_global_settings_reach_the_scene(gui, monkeypatch):
     gui.ctrl.__dict__.pop("_3d_settings_cache", None)
     st = gui.ctrl.viewer_3d_settings()
     assert st.step == 2.0 and st.ambient == 0.6 and st.background == (255, 255, 255)
+
+
+def test_open_checklist_title_follows_a_rename(gui):
+    ctrl = gui.ctrl
+    _mask, atlas = _layers(gui)
+    ctrl.on_viewer_layer_3d(atlas, mode="Surfaces")
+    ctrl.select_layer(atlas)
+    gui.root.update()
+    win = gui.layers.open_labels()
+    old = ctrl._layers.get(atlas).name
+    win.search_var.set("2")
+    win.toggle(2)
+    listed, checked = win.tree.get_children(), win.checked
+    ctrl.layers_api.set_overlay(atlas, name="renamed atlas")
+    gui.root.update()
+    assert win.title() == "3D labels: renamed atlas"
+    assert win.search_var.get() == "2" and win.tree.get_children() == listed and win.checked == checked
+    grid = ctrl._display_grid()
+    other = ctrl._add_array_layer(ctrl._layer_data[atlas].copy(), grid.affine, name=old, kind="label")
+    gui.root.update()
+    assert gui.layers._labels_win is win and win.title() == "3D labels: renamed atlas"
+    win.select_none()
+    assert ctrl.viewer_layer_3d(atlas)["labels"] == []
+    assert ctrl.viewer_layer_3d(other)["labels"] is None
+    win.destroy()

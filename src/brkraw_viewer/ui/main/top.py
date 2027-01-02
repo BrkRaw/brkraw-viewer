@@ -32,9 +32,12 @@ class TopBar(ttk.Frame):
 
         registry_icon = load_icon("registry.png", size=(18, 18), master=self)
         if registry_icon is not None:
-            IconButton(self, image=registry_icon, command=on_open_registry).pack(side="right", padx=(6, 6))
+            self.datasets_button: tk.Misc = IconButton(
+                self, image=registry_icon, command=on_open_registry, tooltip="Datasets")
         else:
-            ttk.Button(self, text="Registry", command=on_open_registry).pack(side="right", padx=(6, 6))
+            self.datasets_button = ttk.Button(self, text="Datasets", command=on_open_registry)
+        self.datasets_tip = Tooltip(self.datasets_button, "Datasets")
+        self.datasets_button.pack(side="right", padx=(6, 6))  # type: ignore[attr-defined]
 
         self.preset_button: Optional[PresetMenu] = None
         if preset_callbacks is not None:  # packed before the path entry, which takes what is left

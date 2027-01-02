@@ -28,7 +28,7 @@ def home(monkeypatch, tmp_path):
 
 def _change(ctrl):
     ctrl.set_display_style("base", cmap="hot", alpha=0.5)
-    ctrl.set_underlay_style(cmap="viridis")
+    ctrl.set_display_style("underlay", cmap="viridis")
     ctrl.state.viewer.show_crosshair = False
     ctrl.on_viewer_direction_labels_change(False)
     ctrl.on_viewer_playback_fps_change(23)
@@ -172,6 +172,50 @@ def test_remembered_layer_style_goes_to_new_layers_only_where_not_given(home):
     assert ctrl._look_layer_fields("image", data, {}) == {"cmap": "hot", "alpha": 0.3}  # window does not fit
     assert ctrl._look_layer_fields("image", data, {"cmap": "jet"}) == {"cmap": "jet", "alpha": 0.3}
     assert ctrl._look_layer_fields("label", data, {}) == {}
+
+
+@pytest.mark.parametrize("alone", [0.0, 0.85, 1.0])
+def test_session_and_preset_keep_both_scan_opacities(home, alone):
+    first = ViewerController()
+    first.restore_session()
+    first.set_display_style("base", alpha=alone)
+    first._ul_choice = (2, 1)
+    first.set_display_style("base", alpha=0.35)
+    first.set_display_style("underlay", cmap="viridis", alpha=0.8)
+    first.on_save_session()
+    first.save_viewer_preset("paired")
+
+    second = ViewerController()
+    assert second.restore_session()
+    assert second.state.viewer.style.alpha == alone
+    second._ul_choice = (2, 1)
+    assert second.state.viewer.style.alpha == 0.35
+    assert (second._ul_cmap, second._ul_alpha) == ("viridis", 0.8)
+    second._ul_choice = None
+    assert second.state.viewer.style.alpha == alone
+
+    second.set_display_style("base", alpha=0.75)
+    second._ul_choice = (1, 1)
+    second.set_display_style("base", alpha=0.1)
+    assert second.apply_viewer_preset("paired")
+    assert second.state.viewer.style.alpha == 0.35
+    second._ul_choice = None
+    assert second.state.viewer.style.alpha == alone
+
+
+def test_old_session_keeps_only_the_underlay_window_for_the_bottom_image(home):
+    old = {"display": {"base": {"alpha": 1.0},
+                       "underlay": {"alpha": 1.0, "cmap": "hot", "chosen": True, "window": [10.0, 50.0]}}}
+    look_store.write_look(look_store.session_path(), old)
+    ctrl = ViewerController()
+    assert ctrl.restore_session()
+    assert ctrl.state.viewer.style.alpha == 1.0
+    ctrl._ul_choice = (2, 1)
+    ctrl._take_pending_underlay_window(np.arange(64).reshape(4, 4, 4))
+    assert (ctrl._ul_cmap, ctrl._ul_alpha, ctrl._ul_window) == ("gray", 1.0, (10.0, 50.0))
+    assert ctrl.state.viewer.style.alpha == 0.6
+    ctrl._ul_choice = None
+    assert ctrl.state.viewer.style.alpha == 1.0
 
 
 def test_a_restored_underlay_window_waits_for_the_underlay(home):

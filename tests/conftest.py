@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import re
@@ -38,6 +39,17 @@ def _no_unsaved_labels_dialog(monkeypatch):
     from brkraw_viewer.ui.windows import unsaved_labels
 
     monkeypatch.setattr(unsaved_labels, "ask_unsaved_labels", _blocker("ask_unsaved_labels"))
+
+
+@pytest.fixture
+def rust():
+    """The compiled 3D engine; only an absent one skips, one that is broken fails here."""
+    try:
+        return importlib.import_module("brkraw_viewer._accel")
+    except ModuleNotFoundError as exc:
+        if exc.name != "brkraw_viewer._accel":
+            raise
+        pytest.skip("brkraw_viewer._accel is not in the package")
 
 
 def pytest_configure(config):

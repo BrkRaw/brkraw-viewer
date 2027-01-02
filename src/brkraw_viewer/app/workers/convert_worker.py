@@ -6,8 +6,9 @@ import logging
 import logging.handlers
 import multiprocessing
 import sys
+import threading
 import time
-from typing import Optional, cast
+from typing import Any, Optional, cast
 from pathlib import Path
 
 import numpy as np
@@ -25,12 +26,14 @@ from .protocol import (
     LoadVolumeResult,
     TimecourseRequest,
     TimecourseResult,
+    RegistryProgress,
     RegistryRequest,
     RegistryResult,
     ReleaseSharedRequest,
     ReloadDatasetRequest,
 )
 from ..services import registry as registry_service
+from ..services.registries import remember_folder
 from ..services import scan_cache
 from brkraw_viewer.core import framegroups
 from .shm import close_all_held_blocks, create_shared_array, release_held_blocks
@@ -245,6 +248,7 @@ def run_worker(
     log_queue: Optional[multiprocessing.Queue] = None,
     cancel_event: Optional[object] = None,
     blocking_event: Optional[object] = None,
+    registry_cancel: Optional[object] = None,
 ) -> None:
     if cancel_event is not None:
         set_cancel_event(cancel_event)
@@ -289,7 +293,9 @@ def run_worker(
                 _process_full_load(task, output_queue)
                 continue
             if isinstance(task, RegistryRequest):
-                _process_registry(task, output_queue)
+                # a folder may take minutes or not answer: images are still loaded meanwhile
+                threading.Thread(target=_process_registry, args=(task, output_queue, registry_cancel),
+                                 name="registry", daemon=True).start()
                 continue
             if isinstance(task, ReleaseSharedRequest):
                 release_held_blocks(task.names)
@@ -1973,22 +1979,70 @@ def _resolve_affine_for_space(
         return None
 
 
-def _process_registry(task: RegistryRequest, output_queue: multiprocessing.Queue) -> None:
+def _find_studies(task: RegistryRequest, output_queue: multiprocessing.Queue, cancel: Optional[Any]) -> None:
+    """List the studies in a folder as they are found, then read the fields of each; ends when it is canceled."""
+    folder = Path(task.paths[0])
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Folder not found: {folder}")
+    found = []
+    for study in registry_service.find_studies(folder):
+        if cancel is not None and cancel.is_set():
+            return
+        if study is not None:
+            found.append(registry_service.found_study(study))
+            output_queue.put(RegistryProgress(job_id=task.job_id, found=[found[-1]]))
+    output_queue.put(RegistryProgress(job_id=task.job_id, listed=True))
+    for item in found:
+        if cancel is not None and cancel.is_set():
+            return
+        path = Path(item["path"])
+        try:
+            fields = {**registry_service.read_fields(path), "size": registry_service.study_size(path)}
+        except Exception as exc:
+            fields = {"error": str(exc) or type(exc).__name__}
+        output_queue.put(RegistryProgress(job_id=task.job_id, read=[{"path": item["path"], **fields}]))
+
+
+def _process_registry(
+    task: RegistryRequest, output_queue: multiprocessing.Queue, cancel: Optional[Any] = None
+) -> None:
+    def result(**what: Any) -> RegistryResult:
+        return RegistryResult(job_id=task.job_id, action=task.action, backed_up=backed_up(), **what)
+
+    def backed_up() -> bool:
+        return bool(task.registry_file) and registry_service.has_backup(str(task.registry_file))
+
     try:
+        if task.named and task.registry_file:
+            registry_service.remember_seen(task.registry_file)
+        if task.backed_up and task.registry_file:
+            registry_service.remember_backup(task.registry_file)
         if task.action == "add":
-            added, skipped = registry_service.register_paths([Path(p) for p in task.paths])
-            output_queue.put(RegistryResult(job_id=task.job_id, action=task.action, added=added, skipped=skipped))
+            added, skipped = registry_service.register_paths(
+                [Path(p) for p in task.paths], registry_file=task.registry_file)
+            output_queue.put(result(added=added, skipped=skipped))
             return
         if task.action == "remove":
-            removed = registry_service.unregister_paths([Path(p) for p in task.paths])
-            output_queue.put(RegistryResult(job_id=task.job_id, action=task.action, removed=removed))
+            removed = registry_service.unregister_paths(task.paths, registry_file=task.registry_file)
+            output_queue.put(result(removed=removed))
             return
-        if task.action == "scan":
-            added, skipped = registry_service.scan_registry([Path(p) for p in task.paths])
-            output_queue.put(RegistryResult(job_id=task.job_id, action=task.action, added=added, skipped=skipped))
+        if task.action == "find":
+            _find_studies(task, output_queue, cancel)
+            output_queue.put(result())
             return
-        output_queue.put(
-            RegistryResult(job_id=task.job_id, action=task.action, error=f"Unknown action: {task.action}")
-        )
+        if task.action in ("choose", "fill"):
+            file = registry_service.registry_path(registry_file=task.registry_file)
+            if task.action == "choose":
+                added = registry_service.add_found(task.studies, file)
+                try:
+                    for folder in task.paths:  # the one the studies were found in, for "Read again"
+                        remember_folder(str(file), folder)
+                except OSError as exc:
+                    logger.warning("The folder is not remembered for Read again: %s", exc)
+                output_queue.put(RegistryProgress(job_id=task.job_id, added=added, backed_up=backed_up()))
+            registry_service.fill_pending(file)
+            output_queue.put(result())
+            return
+        output_queue.put(result(error=f"Unknown action: {task.action}"))
     except Exception as exc:
-        output_queue.put(RegistryResult(job_id=task.job_id, action=task.action, error=str(exc)))
+        output_queue.put(result(error=str(exc)))

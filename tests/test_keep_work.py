@@ -186,7 +186,7 @@ def _study(c):
     painted = _paint(c)
     c._ul_choice = (2, 1)
     c._install_underlay(np.full(grid.shape, 5.0, np.float32), grid.affine)
-    c.set_underlay_style(alpha=0.3)
+    c.set_display_style("underlay", alpha=0.3)
     c.set_roi("rect", (0, 2, 0, 1), axis=2, index=1)
     return image, painted
 
@@ -221,6 +221,26 @@ def test_show_as_image_parks_the_work_of_the_scan_without_a_question_and_brings_
     assert (st.space, st.frame_index, st.zoom) == ("scanner", 4, 2.0)
     assert (st.x_index, st.y_index, st.z_index) == (1, 2, 3)
     assert ctrl.on_viewer_paint_undo() and not ctrl._layer_data[painted].any()
+
+
+def test_shared_underlay_stays_fixed_during_reorient_and_can_be_replaced(ctrl, files):
+    ctrl.on_viewer_space_change("subject_ras")
+    ctrl.dataset.scan_entries = lambda: [(1, ""), (2, ""), (3, "")]
+    ctrl.set_underlay(2)
+    original = weakref.ref(ctrl._underlay["data"])
+    ctrl.nifti_show(files / "a.nii.gz")
+    ctrl.nifti_reorient_begin()
+    assert "the underlay" not in " ".join(ctrl.nifti_reorient_notes())
+    ctrl.nifti_reorient_preview(np.diag([-1., 1., 1., 1.]))
+    assert ctrl._underlay["data"] is original()
+    ctrl.nifti_reorient_cancel()
+    ctrl.set_underlay(3)
+    gc.collect()
+    assert original() is None
+    ctrl.set_display_style("underlay", cmap="hot", alpha=0.4)
+    ctrl.on_nifti_back()
+    assert ctrl.underlay_choice == {"scan_id": 3, "reco_id": 1}
+    assert (ctrl._ul_cmap, ctrl._ul_alpha) == ("hot", 0.4)
 
 
 def test_a_file_on_the_grid_of_the_scan_does_not_show_the_rois_of_the_scan(ctrl, tmp_path):
@@ -408,7 +428,7 @@ def test_the_colors_of_the_layers_come_back(ctrl, files):
     image, painted = _study(ctrl)
     ctrl.viewer_api.layers.set_style(image, cmap="hot")
     ctrl.set_label_color(painted, 1, (10, 20, 30))
-    ctrl.set_underlay_style(cmap="hot")
+    ctrl.set_display_style("underlay", cmap="hot")
 
     def colors():
         return ([(x.id, x.cmap, x.neg_cmap, x.border_color) for x in ctrl._layers],
@@ -554,6 +574,100 @@ def _removals(c):
 def _other_study(c, monkeypatch):
     monkeypatch.setattr(c.dataset, "open_dataset", lambda p: SimpleNamespace(path=p))
     monkeypatch.setattr(c.dataset, "scan_entries", lambda: [(1, "")])
+
+
+def _temporary_mask(ctrl):
+    grid = ctrl._display_grid()
+    lid = ctrl.viewer_api.layers.add_overlay(
+        np.zeros(grid.shape, np.uint8), grid.affine, name="edit copy", kind="label", editable=True, keep=False,
+    )
+    ctrl.select_layer(lid)
+    assert ctrl.on_viewer_paint_press("xy", 2, 7, "paint", 3)
+    ctrl.on_viewer_paint_release()
+    assert ctrl._layer_data[lid].any() and not ctrl.viewer_paint_state()["dirty"]
+    return lid
+
+
+@pytest.mark.parametrize("layer_state", ["live", "parked", "returned"])
+@pytest.mark.parametrize("close", [True, False], ids=["study-close", "autosave-only"])
+def test_temporary_overlay_is_absent_when_reopened(ctrl, files, tmp_path, monkeypatch, layer_state, close):
+    monkeypatch.setenv("BRKRAW_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(ctrl, "_ask_unsaved_labels", lambda *a, **kw: pytest.fail("unexpected save prompt"))
+    _other_study(ctrl, monkeypatch)
+    path = tmp_path / "study"
+    ctrl.start_keeping_work()
+    assert ctrl.action_open_dataset(path)
+    grid = ctrl._display_grid()
+    mask = np.ones(grid.shape, np.uint8)
+    layers = ctrl.viewer_api.layers
+    kept = layers.add_overlay(mask, grid.affine, name="original", kind="label", editable=True)
+    temporary = _temporary_mask(ctrl)
+    layers.add_overlay(mask, grid.affine, name="preview", keep=False)
+    if layer_state != "live":
+        painted = layers.get_overlay_array(temporary)
+        ctrl.nifti_show(files / "a.nii.gz")
+        assert temporary in ctrl._layers.reserved
+        if layer_state == "returned":
+            ctrl.action_select_scan(3)
+            assert ctrl._viewer_volume_at[0] == 3
+            ctrl.action_select_scan(1)
+            assert ctrl._viewer_volume_at[0] == 1
+            np.testing.assert_array_equal(layers.get_overlay_array(temporary), painted)
+            assert temporary not in ctrl._layer_dirty
+
+    study = ctrl._keep
+    study.collected = 0.0
+    ctrl._keep_poll()
+    assert study.saver.flush(10.0)
+    saved = study.store.load()
+    assert [entry["id"] for entry in saved.document["layers"]] == [kept]
+    assert "left_out" not in saved.document
+    assert saved.names == ("layer/" + saved.document["layers"][0]["key"],)
+    if close:
+        assert ctrl.on_confirm_close()
+        ctrl.action_close_dataset()
+        assert not ctrl.state.dataset.is_open
+    else:
+        # Simulate process loss after autosave, with no final collection or close dialog.
+        ctrl._keep = None
+        study.saver.close()
+        study.store.unlock()
+        ctrl._drop_study_layers()
+
+    assert ctrl.action_open_dataset(path)
+    assert _listed(ctrl) == ["base", kept]
+    np.testing.assert_array_equal(layers.get_overlay_array(kept), mask)
+    ctrl.action_close_dataset()
+
+
+def test_temporary_overlay_can_be_removed_and_its_id_reused(ctrl):
+    api = ctrl.viewer_api
+    assert "layers.add_overlay.keep" in api.features
+    lid = _temporary_mask(ctrl)
+    api.layers.remove_overlay(lid)
+    assert _listed(ctrl) == ["base"]
+    grid = ctrl._display_grid()
+    data = np.zeros(grid.shape, np.uint8)
+    with pytest.raises(ValueError, match="keep: got"):
+        api.layers.add_overlay(data, grid.affine, name="invalid", keep=0)
+    assert api.layers.add_overlay(data, grid.affine, name="new", kind="label", editable=True, layer_id=lid) == lid
+    ctrl.select_layer(lid)
+    assert ctrl.on_viewer_paint_press("xy", 2, 7, "paint", 3)
+    ctrl.on_viewer_paint_release()
+    with pytest.raises(ValueError, match="unsaved paint edits"):
+        api.layers.remove_overlay(lid)
+
+
+def test_only_the_persistent_painted_layer_prompts_after_parking(ctrl, files, monkeypatch):
+    _paint(ctrl, name="original")
+    temporary = _temporary_mask(ctrl)
+    ctrl.nifti_show(files / "a.nii.gz")
+    asked = []
+    monkeypatch.setattr(ctrl, "_ask_unsaved_labels", lambda names, **kw: asked.append(names) or "cancel")
+    assert not ctrl.on_confirm_close()
+    assert asked == [["original"]]
+    ctrl.on_nifti_back()
+    ctrl.viewer_api.layers.remove_overlay(temporary)
 
 
 @pytest.mark.parametrize("step", ["close", "open"])

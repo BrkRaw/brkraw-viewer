@@ -1,12 +1,12 @@
 [package]
 name = "brkraw-viewer-accel"
-version = "0.6.1-rc.2"
+version = "0.6.1-rc.3"
 edition = "2021"
 description = "Rust ray-casting kernel for the brkraw viewer 3D view"
 license = "LGPL-3.0-or-later"
 
 [lib]
-name = "brkraw_viewer_accel"
+name = "_accel"
 crate-type = ["cdylib"]
 
 [dependencies]

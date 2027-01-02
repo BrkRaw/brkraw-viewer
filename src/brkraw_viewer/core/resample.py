@@ -90,6 +90,18 @@ def slice_index_grid(display_shape: Sequence[int], axis: int, index: int) -> np.
     return g
 
 
+def _picked_grid(axis: int, index: int, pick: Tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """:func:`slice_index_grid` at the picked positions only."""
+    if axis not in (0, 1, 2):
+        raise ValueError(f"axis must be 0, 1 or 2, got {axis!r}")
+    a, b = (d for d in range(3) if d != axis)
+    g = np.empty((len(pick[0]), len(pick[1]), 3), dtype=np.float64)
+    g[..., a] = np.asarray(pick[0])[:, None]
+    g[..., b] = np.asarray(pick[1])[None, :]
+    g[..., axis] = float(index)
+    return g
+
+
 def map_indices(matrix: np.ndarray, ijk: np.ndarray) -> np.ndarray:
     """Apply ``M`` to ``(..., 3)`` indices; snap components within SNAP_TOL of k/2 to k/2."""
     m = np.asarray(matrix, dtype=np.float64)
@@ -202,6 +214,25 @@ def _fast_slice(volume: np.ndarray, rt: Tuple[np.ndarray, np.ndarray],
     return out
 
 
+def _picked_slice(volume: np.ndarray, rt: Tuple[np.ndarray, np.ndarray], axis: int, index: int,
+                  pick: Tuple[np.ndarray, np.ndarray], fill: object, dtype: np.dtype) -> np.ndarray:
+    """:func:`_fast_slice` at the picked positions only."""
+    if axis not in (0, 1, 2):
+        raise ValueError(f"axis must be 0, 1 or 2, got {axis!r}")
+    r, t = rt
+    a, b = (d for d in range(3) if d != axis)
+    along = {a: np.asarray(pick[0])[:, None], b: np.asarray(pick[1])[None, :], axis: np.array([[int(float(index))]])}
+    key, valid = [], np.ones((len(pick[0]), len(pick[1])), dtype=bool)
+    for i in range(3):
+        j = int(np.flatnonzero(r[i])[0])
+        idx = int(r[i, j]) * along[j] + int(t[i])
+        ok = (idx >= 0) & (idx < volume.shape[i])
+        valid &= ok
+        key.append(np.where(ok, idx, 0))
+    out = volume[tuple(key)].astype(dtype.newbyteorder("="), copy=False)
+    return np.where(valid, out, np.asarray(fill).astype(out.dtype))
+
+
 def sample_slice(
     volume: np.ndarray,
     matrix: np.ndarray,
@@ -212,8 +243,12 @@ def sample_slice(
     interpolation: str = "linear",
     fill: Optional[object] = None,
     fast: bool = True,
+    pick: Optional[Tuple[np.ndarray, np.ndarray]] = None,
 ) -> np.ndarray:
     """One display slice of a 3D layer volume.
+
+    ``pick``: index arrays along the two remaining axes (ascending); only the pixels where they cross are
+    read. The result equals the whole slice taken at them.
 
     ``interpolation``: ``"linear"`` (images, float64, default fill NaN) or ``"nearest"``
     (labels, default fill 0, dtype kept). When ``M`` is a signed permutation with integer
@@ -233,8 +268,11 @@ def sample_slice(
             dtype = np.dtype(np.float64)
         else:
             dtype = _fill_dtype(vol, fill)
+        if pick is not None:
+            return _picked_slice(vol, rt, axis, index, pick, fill, dtype)
         return _fast_slice(vol, rt, display_shape, axis, index, fill, dtype)
-    coords = map_indices(matrix, slice_index_grid(display_shape, axis, index))
+    grid = slice_index_grid(display_shape, axis, index) if pick is None else _picked_grid(axis, index, pick)
+    coords = map_indices(matrix, grid)
     if interpolation == "nearest":
         return sample_nearest(vol, coords, fill)
     return sample_linear(vol, coords, fill=float(fill))
