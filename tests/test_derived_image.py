@@ -18,6 +18,87 @@ def _scan_shape(api):
     return api.layers.get_image()[0].shape
 
 
+def test_same_grid_updates_base_and_linked_overlay_on_replace_and_close(env):
+    api = env.viewer_api
+    api.open_external(_arr((6, 5, 4, 1))[..., 0], AFFINE, name="single")
+    base = env._layers.base
+    data = np.zeros(base.shape[:3] + (2,), dtype=np.int16)
+    data[..., 1] = 9
+    lid = api.layers.add_overlay(data, base.affine, name="linked", kind="label")
+    overlay = env._layers.get(lid)
+    api.show_derived(_arr(data.shape).astype(np.float64), AFFINE, name="pair")
+    api.view.frame = 1
+    assert env._layers.base is base and env._layers.get(lid) is overlay
+    assert (base.frames, base.shape, base.dtype, base.nbytes) == (
+        2, data.shape, str(env._viewer_volume.dtype), env._viewer_volume.nbytes)
+    assert env._layers.frame_for(lid, 1) == 1
+    assert [v for v, _ in env.viewer_3d_label_choices(lid)] == [9]
+    api.show_derived(_arr(), AFFINE, name="triple")
+    assert base.frames == 3 and env._layers.frame_for(lid, 1) == 0
+    assert env.viewer_3d_label_choices(lid) == []
+    api.close_derived()
+    assert base.frames == 1 and base.shape == data.shape[:3]
+    assert env._layers.get(lid) is overlay
+
+
+@pytest.mark.parametrize("flat", [False, True])
+def test_derived_uses_its_own_frame_and_restores_scan_groups(env, flat):
+    api = env.viewer_api
+    st = env.state.viewer
+    st.flatten_frame_groups = flat
+    env._fg = {"shape": (2, 3), "names": ("echo", "cycle"), "order": "F"}
+    env._viewer_frames = 6 if flat else 2
+    st.frame_index, st.extra_indices = (5, []) if flat else (1, [2])
+    groups = env.frame_group_info()
+    scan, affine = api.layers.get_image()
+    before = (st.frame_index, list(st.extra_indices), env._viewer_raw_affine, env._viewer_res, api.repetition_time)
+    data = _arr((6, 5, 4, 2))
+    api.show_derived(data, AFFINE, name="result", tr=1.25)
+    api.view.frame = 1
+    assert env.frame_group_info() is None and st.extra_indices == []
+    assert not env._flatten_on()
+    assert api.repetition_time == 1.25
+    shown, _ = api.layers.get_image()
+    np.testing.assert_array_equal(env._shown_frame(shown)["data"], shown[..., 1])
+    assert np.all(env._shown_frame(shown)["data"] != shown[..., 0])
+    api.show_derived(data[..., 0], AFFINE, name="summary")
+    assert env.frame_group_info() is None and st.frame_index == 0
+    st.flatten_frame_groups = not flat
+    api.close_derived()
+    assert env.frame_group_info() == groups
+    assert (st.frame_index, st.extra_indices) == before[:2]
+    assert env._viewer_raw_affine is before[2] and env._viewer_res == before[3]
+    assert api.repetition_time == before[4]
+    again, restored_affine = api.layers.get_image()
+    np.testing.assert_array_equal(again, scan)
+    np.testing.assert_array_equal(restored_affine, affine)
+
+
+def test_derived_restores_group_indices_before_requesting_the_scan(env, monkeypatch):
+    st = env.state.viewer
+    st.flatten_frame_groups = False
+    env._fg = {"shape": (2, 3), "names": ("echo", "cycle"), "order": "C"}
+    env._viewer_frames = 2
+    st.frame_index, st.extra_indices = 1, [2]
+    groups = env.frame_group_info()
+    requests = []
+    monkeypatch.setattr(env, "_request_viewer_volume", lambda: requests.append(
+        (env.frame_group_info(), st.frame_index, list(st.extra_indices))))
+    env.viewer_api.show_derived(_arr((6, 5, 4)), AFFINE, name="summary")
+    env._derived_snap["volume"] = None
+    env.viewer_api.close_derived()
+    assert requests == [(groups, 1, [2])]
+
+
+def test_new_scan_while_derived_drops_both_old_frame_layouts(env):
+    env._fg = {"shape": (2, 3), "names": ("echo", "cycle"), "order": "F"}
+    env.viewer_api.show_derived(_arr(), AFFINE, name="result")
+    assert env.frame_group_info() is None
+    env.action_select_reco(1)
+    assert env.viewer_api.derived_name is None and env.frame_group_info() is None
+    assert env.state.viewer.extra_indices == []
+
+
 def test_show_derived_4d_replaces_image_and_keeps_dataset(env):
     api = env.viewer_api
     spy = env._view = _Spy()

@@ -1499,8 +1499,8 @@ are painted, so voxels inside the outline that are below or above the range stay
 ### Fit to image
 
 **Fit to image** moves the edge of a rough label, such as a brain mask, toward a nearby edge in the image.
-**Distance (mm)** limits how far it can move in one step. A dark rim at the edge of a bright brain stays
-outside the mask. Only the active label changes.
+**Distance (mm)** limits how far it can move in one step. It is made to leave a dark rim at the edge of the brain
+outside the mask. Check the preview before you press **Fit to image**. Only the active label changes.
 
 1. In **Segment tool**, select the label layer and the row of the label.
 2. Choose the image in **Draw on**.
@@ -1548,7 +1548,8 @@ Select the label you want to edit in **Segment tool**. Both buttons change the a
 ### Undo, cancel and save
 
 - **Undo** (or **Ctrl+Z** anywhere in the main window outside a text field) reverts the last
-  finished stroke. The undo history is kept in memory up to 64 MiB; the oldest steps drop first.
+  finished stroke. The undo history is kept in memory up to 64 MiB; the oldest steps drop first. The newest
+  step is always kept, also when it alone is larger.
 - **Esc** during a stroke cancels it, restores the voxels it changed and leaves the tool.
   It is not an undo step. In a text field, a drop-down or a dialog, Esc keeps its usual meaning.
 

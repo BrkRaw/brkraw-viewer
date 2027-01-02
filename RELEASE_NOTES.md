@@ -104,7 +104,8 @@ Narrow window
 
 Segment tool
 - Fit to image moves the edge of a rough label toward a nearby edge in the image. Distance (mm) sets how far it can move
-  in one press. A dark rim at the edge of the brain stays outside the mask.
+  in one press. It is made to leave a dark rim at the edge of the brain outside the mask. Check the preview
+  before you press Fit to image.
 - Preview shows the fitted edge before you apply it. A progress bar appears during longer calculations.
 - Trim outside can remove skull or muscle attached to the brain by a connection thinner than Width (mm).
   Set it from 0.05 to 5 mm (default 0.3 mm). Check the result. Trimming can remove thin parts of the brain too.

@@ -44,6 +44,8 @@ class View3DMixin:
 
     def _3d_forget(self, layer_id: str) -> None:
         """Drop what is cached for a removed layer: a later layer may reuse the id, and its count starts anew."""
+        if layer_id == "base":
+            self.__dict__.pop("_3d_brain_cache", None)
         for name in ("_3d_cache", "_3d_mask_cache"):
             cache = self.__dict__.get(name, {})
             for key in [k for k in cache if k[0] == layer_id]:
@@ -77,21 +79,25 @@ class View3DMixin:
         layer = lays.get(layer_id)
         if layer.kind == "rgb":
             return ()
+        # A label subset needs the atlas renderer and its popup even on a binary frame.
+        selected = self._opts3d().get(layer_id, {}).get("labels") is not None
         labels_map = self._3d_labels_map(layer)
         if labels_map is not None:  # drawn as a label layer: no mode with other colors
             present = labels_map[1]
-            return r3d.layer_3d_choices("label", None, not present.size or int(present[-1]) <= 1)
+            mask = not present.size or int(present[-1]) <= 1
+            return r3d.layer_3d_choices("label", None, mask and not selected)
         mask = None
         if layer.kind == "label":
             data = self._layer_data.get(layer_id)
             if data is not None:
                 cache = self.__dict__.setdefault("_3d_mask_cache", {})
-                key = (layer_id, id(data), self._3d_count(layer_id))
+                frame = self._layers.frame_for(layer_id, int(self.state.viewer.frame_index))
+                key = (layer_id, id(data), self._3d_count(layer_id), frame)
                 if key not in cache:
                     if len(cache) > 32:
                         cache.clear()
-                    cache[key] = r3d.is_mask_volume(self._first3d(data, 0))
-                mask = cache[key]
+                    cache[key] = r3d.is_mask_volume(self._first3d(data, frame))
+                mask = cache[key] and not selected
         return r3d.layer_3d_choices(layer.kind, None, mask)
 
     def _3d_labels_map(self, layer: Any) -> Optional[tuple]:
@@ -151,6 +157,10 @@ class View3DMixin:
         if "mode" in fields:
             mode = fields["mode"]
             choices = self.viewer_3d_choices(layer_id)
+            if "Surface" in choices and fields.get("labels") is not None:
+                choices = (*choices, "Surfaces")
+            elif "Surfaces" in choices and new.get("labels") is not None:
+                choices = (*choices, "Surface")
             if mode != r3d.OFF and mode not in choices:
                 raise ValueError(f"mode: got {mode!r}, expected one of {list(choices)}")
             new["mode"] = mode
@@ -260,8 +270,7 @@ class View3DMixin:
             data = self._layer_data.get(layer_id)
             if data is None:
                 return []
-            vol = self._first3d(data, 0)
-            vals = np.unique(np.rint(np.nan_to_num(np.asarray(vol, dtype=np.float64), nan=0.0)).astype(np.int64))
+            vals = self._labels_present(layer_id, data)
         names = self._layer_label_names.get(layer_id, {})
         return [(int(v), str(names.get(int(v), ""))) for v in vals if int(v) > 0]
 
@@ -411,18 +420,7 @@ class View3DMixin:
         base_frame = int(self.state.viewer.frame_index)
         shown = self._display_grid()
         if pos == 0:
-            src = np.asarray(self._viewer_volume)
-            if self._fg is not None and src.ndim > 4:
-                # several frame groups, the whole series is held: the volume of the shown frame (flattened or not)
-                vol = np.asarray(src[(slice(None),) * 3 + self._fg_tuple()], dtype=np.float32)
-            elif src.ndim > 4:
-                extras = list(self.state.viewer.extra_indices or [])
-                sl: list = [slice(None)] * 3 + [min(max(base_frame, 0), src.shape[3] - 1)]
-                for k in range(4, src.ndim):
-                    sl.append(min(max(int(extras[k - 4]) if k - 4 < len(extras) else 0, 0), src.shape[k] - 1))
-                vol = np.asarray(src[tuple(sl)], dtype=np.float32)
-            else:
-                vol = np.asarray(self._first3d(src, base_frame), dtype=np.float32)
+            vol = np.asarray(self._base_frame_view(self._viewer_volume), dtype=np.float32)
             if shown is None or (tuple(shown.shape) == tuple(grid.shape) and np.allclose(shown.affine, grid.affine)):
                 return vol
             src_grid = shown
@@ -529,9 +527,8 @@ class View3DMixin:
         return r3d.Scene(layers3d, spacing=res, settings=self.viewer_3d_settings(), clip=clip, mask=mask)
 
     def _3d_label_table(self, lay: Any, vol: np.ndarray) -> Optional[np.ndarray]:
-        data = self._layer_data.get(lay.id)
         try:
-            colors = self._label_colors(lay, data if data is not None else vol)
+            colors = self._label_colors(lay, self._layer_data.get(lay.id, vol))
             top = int(max(colors)) if colors else 0
             table = _colormaps.label_color_table(top + 1).copy()
             for k, rgb in colors.items():
@@ -543,8 +540,7 @@ class View3DMixin:
 
     def _3d_mask_color(self, lay: Any) -> Optional[tuple]:
         try:
-            data = self._layer_data.get(lay.id)
-            colors = self._label_colors(lay, data) if data is not None else {}
+            colors = self._layer_custom_colors.get(lay.id, {})
             if 1 in colors:
                 return tuple(int(c) for c in colors[1])
             from brkraw_viewer.core import labeltable

@@ -474,6 +474,7 @@ class KeepingMixin:
         """The voxels of a layer may be other ones: they are copied again (constant time)."""
         counts = self.__dict__.setdefault("_layer_voxels", {})
         counts[layer_id] = counts.get(layer_id, 0) + 1
+        self.__dict__.get("_label_values_cache", {}).pop(layer_id, None)
         self._tiles_changed(layer_id)
         self._keep_mark()
 

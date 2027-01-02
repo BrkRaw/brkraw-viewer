@@ -13,6 +13,7 @@ import zipfile
 from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
+from weakref import ref
 from types import SimpleNamespace
 from typing import Any, NamedTuple, Optional, Union, Callable, Sequence, cast
 
@@ -1407,9 +1408,7 @@ class ViewerController(
             self._viewer_windows = {}
             self._viewer_spans = {}
             try:
-                import weakref
-
-                self._viewer_windows_source = weakref.ref(vol)
+                self._viewer_windows_source = ref(vol)
             except TypeError:
                 self._viewer_windows_source = None
         window = self._viewer_windows.get(key)
@@ -1592,12 +1591,18 @@ class ViewerController(
         for lid in self._layer_held:
             if lid in self._layers.ids():
                 self._layers.get(lid).visible = False
+        vol = np.asarray(self._viewer_volume)
+        frames = max(int(vol.shape[3]) if vol.ndim >= 4 else 1, int(self._viewer_frames or 1))
+        shape = grid.shape + ((frames,) if frames > 1 else ())
         if (
             base is not None
             and base.space == grid.space
             and tuple(base.shape[:3]) == grid.shape
             and np.allclose(base.affine, grid.affine, rtol=0.0, atol=1e-9)
         ):
+            base.frames, base.shape = frames, shape
+            base.fixed_frame = min(base.fixed_frame, frames - 1)
+            base.dtype, base.nbytes = str(vol.dtype), int(vol.nbytes)
             if self._park is not None and self._park.get("report"):  # kept layers, to a base that stayed
                 self._put_back_parked(grid)
             self._paint_scan_changed()
@@ -1618,8 +1623,6 @@ class ViewerController(
             self._layers.remove(lay.id, release=False)
         if base is not None:
             self._layers.remove(base.id, release=False)
-        vol = np.asarray(self._viewer_volume)
-        frames = max(int(vol.shape[3]) if vol.ndim >= 4 else 1, int(self._viewer_frames or 1))
         self._layers.add(
             Layer(
                 id="base",
@@ -1627,7 +1630,7 @@ class ViewerController(
                 kind="image",
                 source="scan",
                 space=grid.space,
-                shape=grid.shape + ((frames,) if frames > 1 else ()),
+                shape=shape,
                 affine=grid.affine,
                 dtype=str(vol.dtype),
                 frames=frames,
@@ -2097,6 +2100,12 @@ class ViewerController(
             self._view.set_status(f"Threshold of {', '.join(released)} switched off: its threshold layer was removed.")
         self._nifti_ids().discard(layer_id)
         self._layer_data.pop(layer_id, None)
+        self.__dict__.get("_layer_3d", {}).pop(layer_id, None)
+        self.__dict__.get("_cmap_chosen", set()).discard(layer_id)
+        if self.__dict__.get("_color_undo_layer") == layer_id:
+            self._color_undo_layer = None
+        if self.__dict__.get("_labels_last_id") == layer_id:
+            self._labels_last_id = None
         self._forget_scan_histogram(layer_id)  # a later layer may reuse the id
         self.__dict__.get("_style_scope", {}).pop(layer_id, None)
         self.__dict__.get("_layer_partial", set()).discard(layer_id)
@@ -2125,7 +2134,6 @@ class ViewerController(
         self.__dict__.get("_layer_label_present", {}).pop(layer_id, None)
         self._layer_custom_colors.pop(layer_id, None)
         self._layer_label_names.pop(layer_id, None)
-        self.__dict__.get("_label_values_cache", {}).pop(layer_id, None)
         self.__dict__.get("_layer_lut_source", {}).pop(layer_id, None)
         self._layer_extra_indices.pop(layer_id, None)
         self._layer_active_index.pop(layer_id, None)
@@ -2302,14 +2310,6 @@ class ViewerController(
             f = float(v)
             return "" if not np.isfinite(f) else f"{f:.4g}"
 
-        def first3d(arr: Any, frame: int) -> Any:
-            arr = np.asarray(arr)
-            if arr.ndim >= 4:
-                arr = arr[:, :, :, min(max(frame, 0), arr.shape[3] - 1)]
-            while arr.ndim > 3:
-                arr = arr[..., 0]
-            return arr
-
         for pos, layer in enumerate(self._layers):
             try:
                 if pos == 0:
@@ -2319,23 +2319,13 @@ class ViewerController(
                     arr = np.asarray(vol)
                     if arr.ndim == 4 and arr.shape[3] == 3 and st.rgb_mode:
                         continue
-                    if self._fg is not None and arr.ndim >= 4:
-                        # several frame groups: the volume of the shown frame (and group indices)
-                        vol3 = arr[(slice(None),) * 3 + self._fg_tuple()] if arr.ndim > 4 else arr[..., 0]
-                    elif arr.ndim > 4:
-                        extras = list(st.extra_indices or [])
-                        sl: list = [slice(None)] * 3 + [min(max(base_frame, 0), arr.shape[3] - 1)]
-                        for k in range(4, arr.ndim):
-                            sl.append(min(max(int(extras[k - 4]) if k - 4 < len(extras) else 0, 0), arr.shape[k] - 1))
-                        vol3 = arr[tuple(sl)]
-                    else:
-                        vol3 = first3d(arr, base_frame)
+                    vol3 = self._base_frame_view(arr)
                     v = vol3[scan_idx]
                 else:
                     data = self._layer_data.get(layer.id)
                     if data is None or layer.kind == "rgb":
                         continue
-                    vol3 = first3d(data, self._layers.frame_for(layer.id, base_frame))
+                    vol3 = self._first3d(data, self._layers.frame_for(layer.id, base_frame))
                     g = Grid(tuple(vol3.shape[:3]), layer.placed_affine, layer.space)
                     v = lookup(vol3, g)
                 if layer.kind == "label":
@@ -3258,27 +3248,16 @@ class ViewerController(
             grid = self._display_grid()
             if vol is None or grid is None:
                 return None
-            arr = np.asarray(vol)
-            frame = int(self.state.viewer.frame_index)
-            if self._fg is not None and arr.ndim > 4:
-                arr = arr[(slice(None),) * 3 + self._fg_tuple()]  # several frame groups: the shown volume
-            elif arr.ndim > 4:  # a hook result of more dimensions: the shown group indices
-                arr = arr[(slice(None),) * 3 + tuple(_fgroups.reduce_tail(arr.shape[3:], False, self.state.viewer.extra_indices))]
-        else:
-            if source not in self._layers.ids():
-                return None
-            lay = self._layers.get(source)
-            arr = self._layer_data.get(source)
-            if arr is None or lay.kind != "image":
-                return None
-            arr = np.asarray(arr)
-            grid = Grid(tuple(int(n) for n in arr.shape[:3]), lay.placed_affine, lay.space)
-            frame = int(self.state.viewer.frame_index) if lay.frame_policy == "linked" else int(lay.fixed_frame)
-        if arr.ndim == 4:
-            arr = arr[..., min(max(frame, 0), arr.shape[3] - 1)]
-        if arr.ndim != 3:
+            return self._base_frame_view(vol), grid
+        if source not in self._layers.ids():
             return None
-        return arr, grid
+        lay = self._layers.get(source)
+        arr = self._layer_data.get(source)
+        if arr is None or lay.kind != "image":
+            return None
+        grid = Grid(tuple(int(n) for n in arr.shape[:3]), lay.placed_affine, lay.space)
+        frame = self._layers.frame_for(source, int(self.state.viewer.frame_index))
+        return self._first3d(arr, frame), grid
 
     def _threshold_array(self, layer: Layer, data: np.ndarray, source: str) -> np.ndarray:
         """The intensities of ``source`` on the label layer's grid (nearest voxel; 0 outside)."""
@@ -3675,12 +3654,18 @@ class ViewerController(
 
     def _label_colors(self, layer: Layer, vol: np.ndarray) -> dict[int, tuple[int, int, int]]:
         colors = self._layer_label_colors.get(layer.id)
+        present = None
+        if vol.ndim > 3:
+            present = self._labels_present(layer.id, vol)
+            cached = self.__dict__.get("_layer_label_present", {}).get(layer.id)
+            if cached is None or len(cached) < 3 or cached[2] is not present:
+                colors = None
         if colors is None:
-            ids = _label_ids(vol)
+            ids = _label_ids(vol) if present is None else present.tolist()
             colors = {v: labeltable.palette_color(v) for v in ids}
             colors.update(self._layer_custom_colors.get(layer.id, {}))
             self._layer_label_colors[layer.id] = colors
-            self.__dict__.setdefault("_layer_label_present", {})[layer.id] = (colors, ids)  # as long as colors
+            self.__dict__.setdefault("_layer_label_present", {})[layer.id] = (colors, ids, present)
         return colors
 
     def _layer_planes(
@@ -3728,9 +3713,7 @@ class ViewerController(
                     out[plane].append(rgb_rgba(np.stack(chans, axis=-1), alpha=layer.alpha))
                 continue
             frame = self._layers.frame_for(layer.id, base_frame)
-            vol3d = data[:, :, :, frame] if data.ndim >= 4 else data
-            while vol3d.ndim > 3:
-                vol3d = vol3d[..., 0]
+            vol3d = self._first3d(data, frame)
             matrix = grid_matrix(grid, Grid(tuple(vol3d.shape[:3]), layer.placed_affine, layer.space))
             # a cut layer is colored as if opaque first: which pixels it draws at all does not hang on its opacity
             opacity = 1.0 if thresholded else layer.alpha
@@ -3902,12 +3885,53 @@ class ViewerController(
         except Exception:
             return False
 
+    def _base_frame_key(self, data: np.ndarray) -> tuple:
+        """Indices in the held array. A worker may already have selected the requested volume."""
+        if self._fg is not None and data.ndim >= 4:
+            if data.ndim == 3 + len(self._fg["shape"]):
+                return self._fg_tuple()
+            return (0,) * (data.ndim - 3)
+        st = self.state.viewer
+        indices = [st.frame_index, *(st.extra_indices or [])]
+        return tuple(min(max(int(indices[i]) if i < len(indices) else 0, 0), size - 1)
+                     for i, size in enumerate(data.shape[3:]))
+
+    def _base_frame_view(self, vol: object) -> np.ndarray:
+        data = np.asarray(vol)
+        return data[(slice(None),) * 3 + self._base_frame_key(data)]
+
+    def _label_values(self, key: str, data: Any) -> tuple:
+        """Share the style panel's label lookup across planes, the 3D scene and the popup."""
+        if np.ndim(data) <= 3:
+            return super()._label_values(key, data)
+        if key == "base":
+            index = self._base_frame_key(data)
+        elif key in self._layer_data:
+            frame_index = self._layers.frame_for(key, int(self.state.viewer.frame_index))
+            index = (frame_index,) + (0,) * (data.ndim - 4)
+        else:
+            return super()._label_values(key, data)
+        # Slicing makes a fresh view on every call. Cache against the owner and indices instead.
+        stamp = (index, self._3d_count(key))
+        cache = self.__dict__.setdefault("_label_values_cache", {})
+        hit = cache.get(key)
+        if hit is not None and len(hit) == 4 and hit[0]() is data and hit[3] == stamp:
+            return hit[1], hit[2]
+        frame = data[(slice(None),) * 3 + index]
+        whole, present = super()._label_values(key, frame)
+        if present is None:
+            present = _colormaps.present_labels(frame)
+        cache[key] = (ref(data), whole, present, stamp)
+        return whole, present
+
     def _shown_frame(self, vol: object) -> dict:
         """What is drawn of ``vol`` now: ``data`` (the shown 3D frame; with ``rgb_on`` its three color channels),
         ``key`` (which frame that is), ``rgb`` (it may be color), ``extra_dims``, ``fg`` (taken from several
         frame groups) and ``window`` (one for the whole frame, shared by every slice and plane)."""
         data = np.asarray(vol)
-        if self._viewer_hook_enabled:
+        if self._derived_name is not None:
+            rgb_candidate = False
+        elif self._viewer_hook_enabled:
             # A hook result with exactly 3 frames may be color, though main holds one frame of it;
             # the 3 frames come from the worker while RGB is on. A 3-frame block
             # of a longer result is not color.
@@ -3923,28 +3947,13 @@ class ViewerController(
         extra_dims = list(data.shape[4:]) if data.ndim > 4 else []
         frame_key: tuple = ()
         fg_shown = False
-        if self._fg is not None and data.ndim >= 4 and not rgb_on:
-            # several frame groups: the volume of the shown frame (and group indices) from the whole series main
-            # holds, or the one volume the worker sent (x, y, z, 1)
-            tup = self._fg_tuple()
-            if data.ndim == 3 + len(self._fg["shape"]):
-                data = data[(slice(None),) * 3 + tup]
-            else:
-                data = data[..., 0]
-            frame_key = tup
-            extra_dims = self._fg_extra_dims()
-            fg_shown = True
-        elif data.ndim >= 4 and not rgb_on:
-            frame_idx = min(max(self.state.viewer.frame_index, 0), data.shape[3] - 1)
-            slices: list[slice | int] = [slice(None)] * data.ndim
-            slices[3] = frame_idx
-            if extra_dims:
-                extra_indices = self.state.viewer.extra_indices or []
-                for i, size in enumerate(extra_dims):
-                    idx = extra_indices[i] if i < len(extra_indices) else 0
-                    slices[4 + i] = min(max(int(idx), 0), max(int(size) - 1, 0))
-            data = data[tuple(slices)]
-            frame_key = tuple(int(s) for s in slices[3:])  # type: ignore[arg-type]
+        if data.ndim >= 4 and not rgb_on:
+            frame_key = self._base_frame_key(data)
+            data = data[(slice(None),) * 3 + frame_key]
+            if self._fg is not None:
+                frame_key = self._fg_tuple()
+                extra_dims = self._fg_extra_dims()
+                fg_shown = True
         window = self._frame_window(vol, data, frame_key) if data.ndim == 3 else None
         return {"data": data, "key": frame_key, "rgb": rgb_candidate, "rgb_on": rgb_on, "extra_dims": extra_dims,
                 "fg": fg_shown, "window": window}
@@ -3969,6 +3978,11 @@ class ViewerController(
     def _render_viewer_views(self) -> None:
         self._keep_mark()
         if self._view is None:
+            # Extensions may keep a stack and query frame_for without a window.
+            if self._viewer_volume is not None and self._layers.base is not None:
+                grid = self._display_grid()
+                if grid is not None:
+                    self._sync_base_layer(grid)
             return
         import numpy as np
 
@@ -5764,7 +5778,8 @@ class ViewerController(
         self._push_convert_flatten()
         nifti = getattr(self, "_nifti_current", None)
         if self._fg is None:
-            if self._external_name is not None and nifti is not None and len(nifti.shape) > 4:
+            if (self._derived_name is None and self._external_name is not None and nifti is not None
+                    and len(nifti.shape) > 4):
                 # the file's frame axes follow the toggle; canceled at the unsaved-labels question: toggle back
                 if not self._confirm_drop_labels():
                     st.flatten_frame_groups = was
@@ -6662,11 +6677,6 @@ class ViewerController(
         self._frames_available = None
         self._viewer_volume = shown
         self._viewer_shape = shown.shape
-        if keep_layers and self._layers.base is not None:
-            # A matching spatial grid reuses the base even when the new file has different frames.
-            base = self._layers.base
-            base.frames, base.dtype, base.nbytes = frames, str(shown.dtype), int(shown.nbytes)
-            base.shape = base.shape[:3] + ((frames,) if frames > 1 else ())
         self.state.viewer.slicepack_index = 0
         self.state.viewer.frame_index = 0
         self._reset_viewer_indices_from_shape(center=True)
@@ -6741,6 +6751,11 @@ class ViewerController(
             "affine": self._viewer_raw_affine,
             "shape": self._viewer_shape,
             "frames": self._viewer_frames,
+            "fg": self._fg,
+            "flatten": st.flatten_frame_groups,
+            "rgb": st.rgb_mode,
+            "rgb_auto_for": getattr(self, "_rgb_auto_for", None),
+            "fov": self._viewer_fov,
             "slicepacks": self._viewer_slicepacks,
             "frames_available": self._frames_available,
             "res": self._viewer_res,
@@ -6777,6 +6792,11 @@ class ViewerController(
         self._derived_name = name
         self._derived_tr = tr
         st = self.state.viewer
+        self._fg = None
+        self._viewer_fov = None
+        st.rgb_mode = False
+        st.extra_indices = []
+        st.frame_index = min(max(st.frame_index, 0), arr.shape[3] - 1) if arr.ndim == 4 else 0
         self._viewer_raw_volume = arr
         self._viewer_volume_at = None
         self._viewer_raw_affine = aff
@@ -6808,9 +6828,15 @@ class ViewerController(
         self._derived_snap = None
         self._clear_timecourse()
         self._clear_frame_cache()
-        if restore and snap.get("volume") is not None:
+        if restore:
             self._grid_changed()
             st = self.state.viewer
+            # Restore the scan selectors before a possible worker request builds its frame-group index.
+            self._fg = snap["fg"]
+            st.flatten_frame_groups = snap["flatten"]
+            st.rgb_mode = snap["rgb"]
+            self._rgb_auto_for = snap["rgb_auto_for"]
+            self._viewer_fov = snap["fov"]
             self._viewer_volume = snap["volume"]
             self._viewer_raw_volume = snap["raw"]
             self._viewer_volume_at = snap["at"]
@@ -6824,14 +6850,15 @@ class ViewerController(
             st.x_index, st.y_index, st.z_index, st.frame_index, st.slicepack_index = snap["indices"]
             st.extra_indices = list(snap["extra"])
             self._update_viewer_indices_from_shape()
-            self._render_viewer_views()
-            if self._view is not None:
+            if self._viewer_volume is None:
+                self._request_viewer_volume()
+            else:
+                self._render_viewer_views()
+            if self._view is not None and self._viewer_volume is not None:
                 if self._external_name is not None:
                     self._view.set_status(f"External image: {self._external_name} (read-only, not saved)")
                 else:
                     self._view.set_status("Derived image closed.")
-        elif restore:
-            self._request_viewer_volume()
         self._refresh_space_lock()
         self._emit_viewer_event("derived_closed", name=name)
         return name
