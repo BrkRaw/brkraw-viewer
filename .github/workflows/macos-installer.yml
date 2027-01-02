@@ -270,6 +270,7 @@ jobs:
           name: BrkRaw-macOS-${{ matrix.arch }}
           path: dist
       - name: Install from dmg and check
+        timeout-minutes: 10
         run: |
           fail() {
             echo "::error::$1"
