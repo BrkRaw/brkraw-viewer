@@ -8,8 +8,9 @@ Requires brkraw >=0.6.2,<0.7
 
 Changes since 0.6.1rc4
 
-- On a Mac, the window did not open when BrkRaw was started without a terminal, and the update from inside the viewer
-  stopped.
+- The viewer did not open on a Mac: laying out the side panel did not end. This was seen with 0.6.0 too.
+- On a Mac, the window also did not open when BrkRaw was started without a terminal. This also stopped the update from
+  inside the viewer.
 - The Linux files were missing on the release page of 0.6.1rc4.
 
 The other changes of 0.6.1 are listed under the earlier candidates in the full release notes.
