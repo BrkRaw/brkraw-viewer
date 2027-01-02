@@ -230,7 +230,7 @@ class View3DMixin:
         self._push_3d()
 
     def _3d_base_index(self) -> tuple:
-        """The scan frame and sampling used to compute the 3D mask."""
+        """The scan frame and sampling used by the 3D volume and mask."""
         st = self.state.viewer
         extra = self._fg_tuple() if self._fg is not None else tuple(st.extra_indices or ())
         return (int(st.frame_index), str(extra), st.style.interpolation)
@@ -330,10 +330,11 @@ class View3DMixin:
             for lay, pos, o in self._3d_layers():
                 src = self._viewer_volume if pos == 0 else self._layer_data.get(lay.id)
                 style = st.style if pos == 0 else lay
+                frame = self._3d_base_index() if pos == 0 else self._layers.frame_for(lay.id, int(st.frame_index))
                 parts.append((lay.id, id(src), self._3d_count(lay.id), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
                               tuple(o.get("tf") or ()), bool(o.get("glass")), float(style.alpha), style.cmap, style.window,
                               lay.placed_affine.tobytes(), style.negative, style.neg_cmap, style.neg_window,
-                              style.interpolation, int(st.frame_index), str(st.space),
+                              style.interpolation, frame, str(st.space),
                               _colormaps.revision(), (self._3d_labels_map(lay) or (None,))[0],
                               tuple(sorted(self._layer_custom_colors.get(lay.id, {}).items()))
                               if lay.kind == "label" else ()))
@@ -426,19 +427,19 @@ class View3DMixin:
                 return vol
             src_grid = shown
             interp = "nearest" if nearest else self.state.viewer.style.interpolation
-            key = ("base", id(self._viewer_volume), self._3d_count("base"), base_frame, grid.shape,
-                   grid.affine.tobytes(), nearest, interp)
+            key = ("base", id(self._viewer_volume), self._3d_count("base"), self._3d_base_index(), grid.shape,
+                   grid.affine.tobytes(), nearest)
             fill = 0 if nearest else np.nan
         else:
             data = self._layer_data.get(lay.id)
             if data is None:
                 return None
             frame = self._layers.frame_for(lay.id, base_frame)
-            key = (lay.id, id(data), self._3d_count(lay.id), frame, grid.shape, grid.affine.tobytes(), str(grid.space), nearest,
-                   lay.placed_affine.tobytes())
+            interp = "nearest" if nearest else lay.interpolation
+            key = (lay.id, id(data), self._3d_count(lay.id), frame, grid.shape, grid.affine.tobytes(), str(grid.space),
+                   nearest, interp, lay.placed_affine.tobytes())
             vol = self._first3d(data, frame)
             src_grid = Grid(tuple(vol.shape[:3]), lay.placed_affine, lay.space)
-            interp = "nearest" if nearest else lay.interpolation
             fill = 0 if nearest else np.nan
         cache = self.__dict__.setdefault("_3d_cache", {})
         if key in cache:

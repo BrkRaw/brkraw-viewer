@@ -360,6 +360,7 @@ class ViewerController(
         self._viewer_raw_volume: Optional[object] = None
         self._viewer_raw_affine: Optional[object] = None
         self._viewer_shape: Optional[tuple[int, ...]] = None
+        self._image_status_args: Optional[dict] = None
         # display window per (frame, extra indices) of the volume it was
         # computed from; reset when the volume object changes.
         self._viewer_windows: dict[tuple, tuple[float, float]] = {}
@@ -4092,7 +4093,6 @@ class ViewerController(
             view_res = ulc["res"]
             crosshair = ulc["crosshair"]
         scale = self._viewer_scale_args(view_shape, (res_x, res_y, res_z))
-        zoom = scale["zoom_scale"]
         # Layers over the scan: layer 0 follows the shown scan; others are sampled
         # on the shown slices only. A failure here must not hide the scan itself.
         layer_views: Optional[dict] = None
@@ -4187,6 +4187,8 @@ class ViewerController(
                 self._show_draw_problem(problem)
             elif previous:
                 self._clear_ul_status(previous)
+            pane = self._single_3d_pane()
+            zoom = pane.camera.zoom if pane is not None else scale["zoom_scale"]
             line = (
                 f"Space: {space_str} | Hook: {'Applied' if self._viewer_hook_enabled else 'None'} | Zoom: {zoom:.2f}x"
                 f" | Slicepack {self.state.viewer.slicepack_index + 1}/{slicepacks}"
@@ -4255,15 +4257,21 @@ class ViewerController(
             return "-"
         return f"{sid}  {self._scan_protocol(sid)}".rstrip()
 
-    def _push_status_rows(self, **kw) -> None:
+    def _push_status_rows(self, *, zoom: float, **kw) -> None:
+        """Reuse the last draw's image details for camera-only zoom changes."""
+        if kw:
+            self._image_status_args = kw
+        if self._image_status_args is None:
+            return
         setter = getattr(self._view, "set_viewer_status_rows", None)
         if callable(setter):
             try:
-                setter(self._status_rows(**kw))
+                setter(self._status_rows(zoom=zoom, **self._image_status_args))
             except Exception:
                 logger.debug("Status panel update failed", exc_info=True)
 
     def _clear_viewer_volume(self, *, status: Optional[str] = None) -> None:
+        self._image_status_args = None
         if self._viewer_volume is not None:
             self._emit_viewer_event("viewer_invalidated")  # first, while the old grid is still known
         if self._viewer_job_id in self._asked_jobs:  # the next scan may not even have a reco
@@ -7669,7 +7677,12 @@ class ViewerController(
     def on_viewer_3d_zoom(self, value: float) -> None:
         """The camera owns the Zoom row only when it has the whole pane."""
         if self._single_3d_pane() is not None:
+            self._sync_zoom(value)
+
+    def _sync_zoom(self, value: float) -> None:
+        if self._view is not None:
             self._view.set_viewer_zoom_value(value)
+            self._push_status_rows(zoom=value)
 
     def on_viewer_zoom_change(self, value: float) -> None:
         try:
@@ -7689,11 +7702,10 @@ class ViewerController(
         """Show the camera zoom or fit the slices before the layout's one draw."""
         pane = self._single_3d_pane()
         if pane is not None:
-            self._view.set_viewer_zoom_value(pane.camera.zoom)
+            self._sync_zoom(pane.camera.zoom)
             return
         self.state.viewer.zoom = 1.0
-        if self._view is not None:
-            self._view.set_viewer_zoom_value(1.0)
+        self._sync_zoom(1.0)
 
     def on_viewer_zoom_step(self, delta: float, plane: Optional[str] = None, rc: Optional[tuple[int, int]] = None) -> None:
         try:

@@ -96,6 +96,49 @@ def test_zoom_control_follows_the_single_view_without_drawing_slices(gui, monkey
     assert draws == []
 
 
+@pytest.mark.parametrize("nifti", [False, True], ids=["scan", "nifti"])
+def test_image_card_follows_the_visible_zoom(gui, tmp_path, monkeypatch, nifti):
+    ctrl = gui.ctrl
+    if nifti:
+        from test_nifti_mode import _open, _save
+
+        path = tmp_path / "zoom.nii.gz"
+        _save(path, shape=(24, 24, 6))
+        _open(ctrl, path)
+    top = _panel(gui)
+    pane = _start(gui)
+
+    def check(value):
+        gui.root.update()
+        rows = {row[0]: row[1] for row in gui.win._status_rows}
+        assert rows["Zoom"] == f"{value:.2f}x"
+        assert top._zoom_entry_var.get() == f"{value:.2f}"
+        if nifti:
+            assert rows["Image"] == path.name
+
+    ctrl.on_viewer_zoom_change(2.0)
+    pane._canvas.event_generate("<Button-4>")
+    check(2.0)
+    ctrl.set_viewport_layout("single", "3d")
+    check(pane.camera.zoom)
+    with monkeypatch.context() as patch:
+        patch.setattr(ctrl, "_render_viewer_views", lambda: pytest.fail("camera zoom redrew slices"))
+        top._zoom_scale.set(2.5)
+        check(2.5)
+        pane._canvas.event_generate("<Button-4>")
+        gui.root.update()
+        assert pane.camera.zoom > 2.5
+        check(pane.camera.zoom)
+        pane.reset_view()
+        check(1.0)
+        pane.set_zoom(3.0)
+        check(3.0)
+    ctrl.set_viewport_layout("2x2")
+    check(1.0)
+    ctrl.set_viewport_layout("single", "3d")
+    check(3.0)
+
+
 def test_slice_wheel_updates_the_control_with_one_draw(gui, monkeypatch):
     top = _panel(gui)
     pane = _start(gui)

@@ -770,7 +770,7 @@ class NiftiModeMixin:
 
     def nifti_reorient_preview(self, matrix: Optional[np.ndarray], *, draw: bool = True) -> None:
         """Show the file with ``matrix`` (display only, the data are untouched); None: as its header says.
-        While the dialog is open, the position it started from gives back all that lay there."""
+        Returning to the starting position restores only items untouched throughout the dialog."""
         affine = self.nifti_reorient_affine(matrix)
         plain = matrix is None or _reorient.is_identity(matrix)
         self._nifti_matrix = None if plain else np.array(matrix, dtype=float)
@@ -778,10 +778,16 @@ class NiftiModeMixin:
         if start is None:
             self._nifti_move(affine, draw=draw)
             return
+        # Check for edits before each move replaces the last preview's placements.
+        # Once edited, an item travels with the file even on later trips home.
+        now = self._nifti_lying()
+        start["before"] = {
+            key: value for key, value in start["before"].items()
+            if key in now and key in start["placed"] and _unchanged(now[key], start["placed"][key])
+        }
         home = bool(np.allclose(affine, start["affine"], rtol=0.0, atol=1e-9))
         if home and start["moved"]:
-            now = self._nifti_lying()
-            self._nifti_move(start["affine"], draw=draw, settle=lambda: self._nifti_settle(start, now))
+            self._nifti_move(start["affine"], draw=draw, settle=lambda: self._nifti_settle(start))
         else:
             self._nifti_move(affine, draw=draw)
         start["moved"], start["placed"] = not home, self._nifti_lying()
@@ -834,14 +840,10 @@ class NiftiModeMixin:
             out["roi", roi["id"]] = (roi["geometry"], roi["axis"], roi["index"], roi["mask"])
         return out
 
-    def _nifti_settle(self, start: dict, now: dict) -> None:
-        """The file is where the dialog found it: all that was not changed since the last preview (``now``) gets
-        its very values of then, without the rounding of the way; so do the drawings of extensions."""
+    def _nifti_settle(self, start: dict) -> None:
+        """Restore exact starting values for untouched items and put back extension drawings."""
         st = self.state.viewer
         for (kind, name), value in start["before"].items():
-            key = (kind, name)
-            if key not in now or key not in start["placed"] or not _unchanged(now[key], start["placed"][key]):
-                continue
             if kind == "cursor":
                 st.x_index, st.y_index, st.z_index = value
             elif kind == "zero":

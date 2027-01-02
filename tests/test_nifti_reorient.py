@@ -1018,6 +1018,39 @@ def test_leaving_the_file_while_the_dialog_is_open_is_a_cancel(env, tmp_path):
     assert lying() == before
 
 
+def test_redrawn_roi_and_position_survive_more_previews_and_cancel(env, tmp_path):
+    ctrl = env
+    ctrl._view = _Spy()
+    path = tmp_path / "draw.nii.gz"
+    _save(path, arr=_marked())
+    _open(ctrl, path)
+    ctrl.viewer_api.layers.list_layers()
+    lid = ctrl._add_array_layer(_marked(), A2, name="overlay")
+    ctrl.on_viewer_jump(0, 0, 0)
+    rid = ctrl.set_roi("rect", (0, 2, 0, 1), axis=2, index=0)
+    ctrl.nifti_reorient_begin()
+    ctrl.nifti_reorient_preview(LAS)
+    shift = np.eye(4)
+    shift[1, 3] = 2.0  # the left-right flip leaves this translation along Y unchanged
+    ctrl.set_layer_transform(lid, shift)
+    x, y, z = (int(v) for v in np.argwhere(ctrl._viewer_volume == 100.0)[0])
+    ctrl.on_viewer_jump(x, y, z)
+    ctrl.on_viewer_position_zero()
+    ctrl._three_slices = False
+    ctrl.on_viewer_roi_set("rect", (x, x, y, y), 2)
+    assert ctrl._rois[rid]["n"] == 1
+    ctrl.nifti_reorient_preview(PREVIEWS[1])
+    ctrl.nifti_reorient_cancel()
+
+    roi = ctrl._rois[rid]
+    assert roi["n"] == ctrl._roi_voxels(roi) == 1
+    assert roi["index"] == 3 and roi["axis"] == 2 and roi["mask"][1, 2]
+    st = ctrl.state.viewer
+    assert (st.x_index, st.y_index, st.z_index) == (1, 2, 3)
+    assert np.allclose(ctrl.mosaic_center(), (A2 @ [1, 2, 3, 1])[:3])
+    np.testing.assert_allclose(ctrl._layers.get(lid).transform, shift)
+
+
 def test_what_is_made_during_the_dialog_stays_after_cancel(env, tmp_path):
     ctrl = env
     ctrl._view = _Spy()
