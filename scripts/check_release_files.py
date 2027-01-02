@@ -27,9 +27,12 @@ PYTHON_TAG = "cp310-abi3"
 
 
 def _manylinux(arch: str, older: str) -> str:
-    """manylinux_2_<number>_<arch>, alone or joined by "." with the older name of the same number."""
-    pairs = "|".join(rf"{number}_{arch}\.{name}_{arch}" for number, name in (pair.split(":") for pair in older.split()))
-    return rf"manylinux_2_(?:{pairs}|[0-9]+_{arch})"
+    """manylinux_2_<number>_<arch>, alone or joined by "." with the older name of the same number, in either order."""
+    forms = [rf"manylinux_2_[0-9]+_{arch}"]
+    for number, name in (pair.split(":") for pair in older.split()):
+        new, old = rf"manylinux_2_{number}_{arch}", rf"{name}_{arch}"
+        forms += [rf"{new}\.{old}", rf"{old}\.{new}"]
+    return "(?:" + "|".join(forms) + ")"
 
 
 # The closed list: system of the wheel -> the exact forms of its platform tag.

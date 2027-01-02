@@ -1,4 +1,6 @@
-# Release v0.6.1rc3
+# Release v0.6.1rc4
+
+0.6.1rc3 was tagged, but its files were not published; 0.6.1rc4 is the same program with a repaired release check.
 
 Date: 2027-01-02
 

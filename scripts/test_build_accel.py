@@ -20,8 +20,8 @@ import check_release_files as crf  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 V = "9.8.7rc1"
 INFO = f"brkraw_viewer-{V}.dist-info"
-LINUX = "cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64"
-TAGS = [LINUX, "cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64", "cp310-abi3-macosx_10_12_x86_64",
+LINUX = "cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64"
+TAGS = [LINUX, "cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64", "cp310-abi3-macosx_10_12_x86_64",
         "cp310-abi3-macosx_11_0_arm64", "cp310-abi3-win_amd64"]
 
 
@@ -203,6 +203,10 @@ def test_a_wrong_tag_in_the_name_is_refused(seven, tag):
     ("manylinux_2_12_x86_64.manylinux2010_x86_64", True),
     ("manylinux_2_17_aarch64.manylinux2014_aarch64", True),
     ("manylinux_2_28_aarch64", True),
+    ("manylinux2014_x86_64.manylinux_2_17_x86_64", True),
+    ("manylinux1_x86_64.manylinux_2_5_x86_64", True),
+    ("manylinux2010_x86_64.manylinux_2_12_x86_64", True),
+    ("manylinux2014_aarch64.manylinux_2_17_aarch64", True),
     ("macosx_10_12_x86_64", True),
     ("macosx_11_0_arm64", True),
     ("win_amd64", True),
@@ -212,6 +216,8 @@ def test_a_wrong_tag_in_the_name_is_refused(seven, tag):
     ("manylinux_2_17_x86_64.manylinux2014_aarch64", False),
     ("manylinux_2_28_x86_64.manylinux2014_x86_64", False),
     ("manylinux_2_17_x86_64.manylinux_2_28_x86_64", False),
+    ("manylinux2014_x86_64.manylinux_2_28_x86_64", False),
+    ("manylinux2014_aarch64.manylinux_2_17_x86_64", False),
     ("linux_x86_64", False),
     ("linux_aarch64", False),
     ("musllinux_1_2_x86_64", False),
@@ -233,7 +239,8 @@ def test_the_platform_tags_are_a_closed_list(tmp_path, platform, right):
 @pytest.mark.parametrize("index", range(5))
 def test_a_system_that_comes_twice_is_refused(seven, index):
     tag = TAGS[index]
-    again = tag.replace("2_17", "2_28").split(".")[0] if "linux" in tag else tag.replace("_1", "_2", 1)
+    # For Linux the newer number alone: the last name of the pair.
+    again = "cp310-abi3-" + tag.replace("2_17", "2_28").split(".")[-1] if "linux" in tag else tag.replace("_1", "_2", 1)
     # Windows has one tag only, so its second file differs in the build number.
     name = f"1-{tag}" if tag == again else again
     shutil.copy(seven / f"brkraw_viewer-{V}-{tag}.whl", seven / f"brkraw_viewer-{V}-{name}.whl")
