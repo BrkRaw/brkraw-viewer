@@ -992,14 +992,15 @@ class ViewerAPI:
 
     @property
     def repetition_time(self) -> Optional[float]:
-        """Volume TR (time per frame) in seconds, or None."""
+        """Volume TR in seconds, or None. A derived image without timing has no TR."""
         _main_thread()
         return self._ctl.repetition_time()
 
     def repetition_time_source(self) -> Optional[str]:
         """Source of repetition_time: "external", "derived", "NPro x PVM_RepetitionTime" (SORDINO and ZTE),
         "NPro x RepetitionTime" (the same in old scans without PVM_RepetitionTime), "scan time / cycles" (VisuAcqScanTime /
-        cycles, as brkraw convert), "VisuAcqRepetitionTime" (never for SORDINO and ZTE) or None. Main thread."""
+        cycles, as brkraw convert), "VisuAcqRepetitionTime" (never for SORDINO, ZTE or segmented EPI)
+        or None. Main thread."""
         _main_thread()
         return self._ctl.repetition_time_source()
 

@@ -341,6 +341,7 @@ class MosaicTilesMixin:
         - a layer (style, place, frame, voxels, colors, the layer it takes its threshold from) and the order of
           the layers: the tiles whose slice it lies on, none while it is hidden
         - an extension overlay: the one slice of the one plane it was set on
+        - a fit preview: the slices of its visible label, even when the label has no fill or borders
         - style, voxels and place of the underlay: tiles with a slice of it, none while it is hidden; hiding it: all
         """
         layers = []
@@ -348,6 +349,11 @@ class MosaicTilesMixin:
             onto, nearest = (grid, False) if cut is None else (cut[0], not self.state.viewer.style.smooth)
             looks = (self._layer_look(layer, onto, nearest, axis, index) for layer in list(self._layers)[1:])
             layers = [look for look in looks if look is not None]
+            outline = self._fit_outline() if self._fit_preview is not None else None
+            if outline is not None:
+                layer, mask = outline
+                if layer.visible and _on_slice(layer, mask.shape, onto, axis, index):
+                    layers.append(("fit", self._fit_revision, layer.id, layer.space, layer.placed_affine.tobytes()))
         entries = [] if grid is None else [
             e for k, e in self.overlays_api._store.items() if k[1] == plane and e.slice_index == index]
         extra = [(e.seq, _colors(e.cmap) if e.kind == "param" else None)

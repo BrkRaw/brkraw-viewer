@@ -448,8 +448,8 @@ class LabelEditor:
     def end_stroke(self) -> bool:
         """Close the stroke in progress; True when it changed any voxel.
 
-        The result does not depend on the undo cap: a stroke larger than the cap
-        still reports True although it can no longer be undone.
+        Keep the latest stroke even when it alone exceeds max_undo_bytes.
+        Evict older steps first until the history fits or only that stroke remains.
         """
         parts, self._active = self._active, None
         if not parts:
@@ -457,11 +457,13 @@ class LabelEditor:
         flat = np.concatenate([p[0] for p in parts])
         old = np.concatenate([p[1] for p in parts])
         flat, first = np.unique(flat, return_index=True)  # keep earliest old value per voxel
+        if self.data.size - 1 <= np.iinfo(np.int32).max:
+            flat = flat.astype(np.int32, copy=False)
         old = old[first]
         self._undo.append((flat, old))
         self._stamps.append(next(_STEPS))
         self._undo_bytes += flat.nbytes + old.nbytes
-        while self._undo and self._undo_bytes > self.max_undo_bytes:
+        while len(self._undo) > 1 and self._undo_bytes > self.max_undo_bytes:
             f, o = self._undo.pop(0)
             self._stamps.pop(0)
             if f is not None:

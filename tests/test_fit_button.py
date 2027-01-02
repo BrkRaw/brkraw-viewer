@@ -15,6 +15,7 @@ import pytest
 from brkraw_viewer.app.controller import fit_label
 from brkraw_viewer.core import fit
 from brkraw_viewer.core.painter import LabelEditor
+from test_side_panel_gui import _panel
 from test_paint_tool_gui import UNDERLAY_ROW_ID, _new_layer, _show_fine_underlay, gui  # noqa: F401
 
 
@@ -34,7 +35,7 @@ class _HeadlessFit(fit_label.FitLabelMixin):
         data[2:-2, 2:-2, 2:-2] = 1
         layer = SimpleNamespace(placed_affine=np.diag([0.2, 0.2, 0.2, 1.0]))
         target = fit_label._Target(layer, LabelEditor(data), 1, "base", ())
-        self._fit_start(target, fit_label.DEFAULTS.copy(), preview=preview)
+        self._fit_start(target, fit_label._parameters("Fit to image", {}), preview=preview)
 
     def _threshold_array(self, layer, data, source):
         return np.where(data, 100.0, 10.0)
@@ -168,6 +169,7 @@ def _press(gui):
 def test_fit_block_and_undo(gui):
     ctrl = gui.ctrl
     lid, data = _new_layer(gui)
+    ctrl._paint_editor(lid, data).max_undo_bytes = 1  # even one changed voxel exceeds the cap
     block = np.zeros(data.shape, bool)
     block[6:26, 5:23, :] = True
     data[8:24, 7:21, :] = 1
@@ -265,6 +267,25 @@ def test_preview_is_only_a_line_and_press_reuses_it(gui, monkeypatch):
     assert len(planes()["xy"]) == len(initial["xy"])
     gui.release(3, 3)
     _ready(gui)
+    box.preview.invoke()
+
+
+def test_fit_preserves_shared_label_edit_after_preview(gui):
+    ctrl = gui.ctrl
+    grid = ctrl._display_grid()
+    data = np.zeros(grid.shape, np.uint8)
+    data[5, 6, 2] = 1
+    lid = ctrl.layers_api.add_overlay(data, grid.affine, name="Shared", kind="label", editable=True, copy=False)
+    ctrl.select_layer(lid)
+    box = gui.box.segment.fit
+    box.distance_var.set("0.1")  # less than one voxel, so Fit must keep the current mask
+    box.preview.invoke()
+    _ready(gui)
+    data[6, 6, 2] = 1
+    ctrl.layers_api.set_overlay(lid)
+    _press(gui)
+    assert "nothing to change" in gui.win.status_text()
+    np.testing.assert_array_equal(np.argwhere(data), [[5, 6, 2], [6, 6, 2]])
     box.preview.invoke()
 
 
@@ -460,13 +481,52 @@ def test_fit_settings(gui, fit_settings):
     box.direction.current(1)
     box.smoothness_var.set("2")
     box.three_d_var.set(False)
-    expected = {"distance": 0.8, "direction": "grow", "smoothness": 2.0, "three_d": False}
+    assert box.width_var.get() == "0.3"
+    box.width_var.set("0.75")
+    expected = {"distance": 0.8, "direction": "grow", "smoothness": 2.0, "three_d": False, "width": 0.75}
     assert settings["ui"]["fit"] == gui.ctrl.fit_prefs() == expected
     other = type(box)(gui.root, callbacks=gui.ctrl)
     try:
         assert other.options() == expected and not other.preview_var.get()
     finally:
         other.destroy()
+
+
+@pytest.mark.parametrize("action", ["fit", "preview", "failure", "remove"])
+def test_delayed_fit_progress(gui, monkeypatch, action):
+    _panel(gui).sections["Segment tool"].set_expanded(True)
+    lid, data = _new_layer(gui)
+    data[5, 5, 2] = 1
+    box = gui.box.segment.fit
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(mask, *args, **kwargs):
+        entered.set()
+        if not release.wait(20):
+            raise TimeoutError("Test did not release fit")
+        if action == "failure":
+            raise ValueError("bad image")
+        return mask
+
+    monkeypatch.setattr(fit, "fit_mask", hold)
+    height = box.winfo_reqheight()
+    try:
+        (box.preview if action == "preview" else box.button).invoke()
+        assert gui.pump(entered.is_set, 20)
+        assert not box.progress.winfo_ismapped()
+        assert gui.pump(box.progress.winfo_ismapped)
+        assert str(box.progress.cget("mode")) == "indeterminate"
+        value = box.progress.cget("value")
+        assert gui.pump(lambda: box.progress.cget("value") != value)
+        assert box.winfo_reqheight() == height
+        if action == "remove":
+            assert gui.ctrl._remove_layer(lid)
+            assert gui.pump(lambda: not box.progress.winfo_ismapped())
+    finally:
+        release.set()
+    assert gui.pump(lambda: not gui.ctrl.viewer_fit_state()["busy"], 20)
+    assert not box.progress.winfo_ismapped()
+    assert box.winfo_reqheight() == height
 
 
 def test_import_without_tk():

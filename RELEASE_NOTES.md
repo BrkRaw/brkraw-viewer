@@ -1,6 +1,6 @@
 # Release v0.6.1rc3
 
-Date: 2026-12-30
+Date: 2027-01-02
 
 This is a release candidate of 0.6.1.
 
@@ -22,11 +22,14 @@ Summary
 
 What you see
 
+- Explanations moved from the windows into tooltips and the documentation.
+
 Underlay and labels
 - Fixed a bug that replaced the underlay picture under its old name when you chose another scan.
 - The underlay keeps its value and position. Uncheck its row to see the scan alone.
 - The scan and underlay each have their own colormap, range, opacity and interpolation.
-- A new underlay sets the scan's opacity to 60 %. Removing it restores the previous opacity.
+- The scan starts at 60 % opacity over an underlay. If you set another opacity for that study, it comes back.
+  Removing the underlay restores the opacity of the scan alone.
 - Browsing NIfTI files keeps added layers and labels. The underlay stays visible in the same space.
 - In the Segment tool, use "Draw on" to paint on the scan or underlay. ROIs use the scan only.
 - Painting on another grid starts a new label. Select an earlier label to resume or see the voxel size it needs.
@@ -94,15 +97,28 @@ Narrow window
 - The sliders of the 1x3 layout stand each above its view, and the position box and the layout icons one line higher. In 2x2
   the three sliders share a line in equal parts.
 
-Fit to image
-- The new button Fit to image in the Segment tool moves a rough label, such as a brain mask, to the edge in the image.
-- Preview shows the new edge first. One Undo takes back one press.
+3D view
+- Roll the mouse wheel over the 3D view to zoom in or out. Double-click the image or press Reset to see the whole view again.
+- Switching between 2x2 (three slice views and 3D) and 3D alone keeps the angle, pan and zoom. The Zoom slider
+  controls the slices in 2x2 and the 3D view when it stands alone.
+
+Segment tool
+- Fit to image moves the edge of a rough label toward a nearby edge in the image. Distance (mm) sets how far it can move
+  in one press. A dark rim at the edge of the brain stays outside the mask.
+- Preview shows the fitted edge before you apply it. A progress bar appears during longer calculations.
+- Trim outside can remove skull or muscle attached to the brain by a connection thinner than Width (mm).
+  Set it from 0.05 to 5 mm (default 0.3 mm). Check the result. Trimming can remove thin parts of the brain too.
+- Fill holes fills enclosed gaps in the volume. With 3D off it fills each slice separately and leaves gaps open
+  to the edge of that slice.
+- Press Undo once to reverse a fit, trim or fill.
 
 Volume TR
 - The TR shown is the time from one volume to the next.
-- For SORDINO and ZTE scans it is NPro x PVM_RepetitionTime (old scans: RepetitionTime). It is never the TR of one spoke.
-- A segmented EPI time series no longer shows the TR of one shot.
-- Where the volume TR cannot be known, no TR is shown.
+- For SORDINO and ZTE scans the viewer uses NPro x PVM_RepetitionTime. Old scans without PVM_RepetitionTime
+  use NPro x RepetitionTime.
+- If these values are missing, the viewer divides scan time by the number of cycles when there is more than one cycle.
+  It also uses this rule for segmented EPI.
+- If the volume TR is unknown for these scans, no TR is shown. The TR field shows a dash.
 
 Fixed
 

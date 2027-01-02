@@ -98,17 +98,12 @@ class MovieExportDialog(tk.Toplevel):
         self.format_box = ttk.Combobox(body, state="readonly", width=16, textvariable=self._fmt,
                                        values=[mv.FORMAT_LABELS[f] for f in mv.FORMATS])
         self.format_box.grid(row=r, column=1, sticky="w", **pad)
-        self.format_box.bind("<<ComboboxSelected>>", lambda _e: self._format_changed())
+        self._format_tip = Tooltip(self.format_box, "GIF keeps up to 256 colors per movie.")
         r += 1
         ttk.Label(body, text="Scale").grid(row=r, column=0, sticky="w", **pad)
         self.scale_spin = ttk.Spinbox(body, from_=mv.MIN_SCALE, to=mv.MAX_SCALE, width=5, textvariable=self._scale)
         self.scale_spin.grid(row=r, column=1, sticky="w", **pad)
-        r += 1
-        self._note = ttk.Label(body, text=mv.NO_INTERPOLATION_NOTE, wraplength=320, justify=tk.LEFT)
-        self._note.grid(row=r, column=0, columnspan=2, sticky="w", **pad)
-        r += 1
-        self._gif_note = ttk.Label(body, text="", wraplength=320, justify=tk.LEFT)
-        self._gif_note.grid(row=r, column=0, columnspan=2, sticky="w", **pad)
+        self._scale_tip = Tooltip(self.scale_spin, "Scale repeats pixels without smoothing.")
         r += 1
         self.progress = ttk.Progressbar(body, maximum=100, mode="determinate")
         self.progress.grid(row=r, column=0, columnspan=2, sticky="ew", **pad)
@@ -125,7 +120,6 @@ class MovieExportDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self._ready_after: Optional[str] = None
         self._view_changed()
-        self._format_changed()
         self._sync_ready()
 
     # ----- inputs -----
@@ -223,13 +217,6 @@ class MovieExportDialog(tk.Toplevel):
             self._scale.set(mv.default_scale(w, h))
         except Exception:
             self._scale.set(1)
-
-    def _format_changed(self) -> None:
-        self._gif_note.configure(text=self._gif_message() if self.format_name() == "gif" else "")
-
-    def _gif_message(self) -> str:
-        """GIF is lossless only up to 256 colors; the popup says so before the data is known."""
-        return "GIF is lossless for up to 256 colors; with more it says: " + mv.GIF_WARNING
 
     def settings(self) -> Dict[str, Any]:
         n = self._n
@@ -353,9 +340,10 @@ class MovieExportDialog(tk.Toplevel):
             job.join(5.0)
         if state == "done":
             self.result = self._target
-            self._msg.configure(text=f"Saved {os.path.basename(self._target)}")
+            message = f"Saved {os.path.basename(self._target)}"
             if self._settings["format"] == "gif" and job is not None and not job.info.get("lossless", True):
-                self._gif_note.configure(text=mv.GIF_WARNING)
+                message += f"\n{mv.GIF_WARNING}"
+            self._msg.configure(text=message)
         elif state == "cancelled":
             self._msg.configure(text="Cancelled")
         else:

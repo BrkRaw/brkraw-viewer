@@ -46,7 +46,6 @@ class ViewerTopPanel(ttk.Frame):
         super().__init__(parent)
         self._callbacks = callbacks
         self._on_fold = on_fold
-        self._suspend_zoom = False
         self._sections: dict[str, CollapsibleSection] = {}
         self._panel_open = True
         self._width: int | None = None  # chosen panel width (handle, sash and content); None until known
@@ -232,14 +231,17 @@ class ViewerTopPanel(ttk.Frame):
         zoom_box.columnconfigure(0, weight=1)
         self._zoom_box = zoom_box
         self._zoom_inset = 0
-        self._zoom_entry_var = tk.StringVar(master=self, value="1.00")
+        self._zoom_text = "1.00"
+        self._zoom_entry_var = tk.StringVar(master=self, value=self._zoom_text)
         self._zoom_entry = ttk.Entry(zoom_box, textvariable=self._zoom_entry_var, width=6)
         self._zoom_entry.grid(row=0, column=1, sticky="e", padx=(COL_GAP, 0))
         self._zoom_entry.bind("<Return>", self._on_zoom_entry)
         self._zoom_entry.bind("<FocusOut>", self._on_zoom_entry)
 
+        self._zoom_slider_var = tk.DoubleVar(master=self, value=1.0)
         self._zoom_scale = tk.Scale(
             zoom_box,
+            variable=self._zoom_slider_var,
             from_=1.0,
             to=4.0,
             resolution=0.01,
@@ -249,7 +251,6 @@ class ViewerTopPanel(ttk.Frame):
             length=80,
             command=self._on_zoom,
         )
-        self._zoom_scale.set(1.0)
         self._zoom_scale.grid(row=0, column=0, sticky="ew")
 
         # One toggle for the 2D views and the 3D view.
@@ -778,28 +779,29 @@ class ViewerTopPanel(ttk.Frame):
             handler(self._rgb_var.get())
 
     def _on_zoom(self, value: str) -> None:
-        if self._suspend_zoom:
-            return
         val = float(value)
-        self._zoom_entry_var.set(f"{val:.2f}")
+        self.set_zoom_value(val)
         handler = getattr(self._callbacks, "on_viewer_zoom_change", None)
         if callable(handler):
             handler(val)
 
     def _on_zoom_entry(self, _event: tk.Event) -> None:
+        if self._zoom_entry_var.get() == self._zoom_text:
+            return  # FocusOut must keep the precise wheel zoom, even past a slider end.
         try:
             val = float(self._zoom_entry_var.get())
-            self._zoom_scale.set(val) 
         except ValueError:
-            pass
+            return
+        if val == self._zoom_scale.get():
+            self._on_zoom(str(val))  # typed the endpoint while the wheel was beyond it
+        else:
+            self._zoom_scale.set(val)
 
     def set_zoom_value(self, value: float) -> None:
-        self._suspend_zoom = True
-        try:
-            self._zoom_scale.set(float(value))
-            self._zoom_entry_var.set(f"{float(value):.2f}")
-        finally:
-            self._suspend_zoom = False
+        # Scale.set queues its command for idle. Updating the linked variable is silent.
+        self._zoom_slider_var.set(float(value))
+        self._zoom_text = f"{float(value):.2f}"
+        self._zoom_entry_var.set(self._zoom_text)
 
     @staticmethod
     def _read_direction_labels(callbacks) -> bool:

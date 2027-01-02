@@ -25,9 +25,6 @@ ACTIVE_COLOR = "#fff2a8"  # the circle under the pointer
 FILL_RGBA = (255, 204, 0, 38)  # the zone under the pointer: FRAME_COLOR, about 15 % opaque
 HINT_BACKGROUND = "#202020"
 HINT_TEXT = "#ffffff"
-HELP_WRAP = 220  # px: the widest the help line gets; a narrower visible panel bounds it further
-HELP_TEXT = ("Inside the circle: move. Outside it: turn. Squares: stretch. Shift: finer. "
-             "Ctrl+click: crosshair.")
 _SHIFT, _CONTROL, _MOD1 = 0x0001, 0x0004, 0x0008
 #: a turn takes the first of these that the system knows
 _TURN_CURSORS = ("exchange", "circle", "hand2")
@@ -218,24 +215,6 @@ class RegistrationPanel(ttk.LabelFrame):
         (self.grid_button,) = button_line(5, (
             ("Save layer on the scan's grid...", lambda: self._file(ask_save_on_grid)),
         ))
-        # one character asked for: the text takes the width that is there and never widens the panel
-        self.help_label = ttk.Label(self, text=HELP_TEXT, width=1, justify=tk.LEFT, anchor="w",
-                                    wraplength=HELP_WRAP)
-        self.help_label.grid(row=6, column=0, sticky="ew", pady=(ROW_GAP, 0))
-        self.help_label.bind("<Configure>", self._wrap_help)
-        if isinstance(parent.master, tk.Canvas):  # the side panel scrolls: it may show less than the label
-            parent.master.bind("<Configure>", self._wrap_help, add="+")
-
-    def _wrap_help(self, _event: object = None) -> None:
-        width = self.help_label.winfo_width()
-        if width <= 1:  # not laid out yet
-            return
-        wrap = min(width - 4, HELP_WRAP)
-        canvas = self.master.master
-        if isinstance(canvas, tk.Canvas) and canvas.winfo_width() > 1:
-            left = self.winfo_x() + self.help_label.winfo_x()  # the same room is left on the right
-            wrap = min(wrap, canvas.winfo_width() - 2 * left)
-        self.help_label.configure(wraplength=max(wrap, 1))
 
     def _run(self, name: str, *args) -> None:
         _call(self, self._callbacks, "Registration", name, *args)
@@ -323,6 +302,19 @@ class RegistrationHandles:
         self._ctrl = False  # Ctrl (Command) is held: a press moves the crosshair
         self._keys_bound = False
         self._views_bound = False
+
+        # Layers refreshes the tip on each selection. Keep its reason when Register is disabled.
+        tab = getattr(getattr(panel, "master", None), "_tab_instance", None)
+        if tab is not None:
+            layers = tab.top.layers_box
+
+            def show_gestures(event) -> None:
+                if event.widget.instate(["!disabled"]):
+                    layers.register_tip.text = (
+                        "Inside circle: move, outside: turn, squares: stretch, Shift: fine, Ctrl+click: crosshair"
+                    )
+
+            layers.register_button.bind("<Enter>", show_gestures, add="+")
 
     # ----- on and off -----
 

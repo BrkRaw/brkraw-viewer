@@ -1395,7 +1395,10 @@ def test_reorient_dialog_previews_and_cancel_restores(gui, tmp_path):
     _shown(gui, tmp_path)
     base_vol = np.array(gui.ctrl._viewer_volume)
     dlg = _dialog(gui)
-    assert "t.nii.gz" in str(dlg.file_label.cget("text")) and dlg.message.get() == ro.NO_CHANGE_TEXT
+    assert str(dlg.file_label.cget("text")) == "File: t.nii.gz"
+    assert dlg.message.get() == ro.NO_CHANGE_TEXT
+    assert not hasattr(dlg, "notes_label")
+    assert dlg._save_tip.widget is dlg.save_button and "original" in dlg._save_tip.text
     dlg.tabs.select(1)
     gui.root.update()
     assert dlg.code.get() == "RAS" and np.array_equal(gui.ctrl._viewer_volume, base_vol)
@@ -1433,6 +1436,7 @@ def test_dialog_names_what_lies_on_the_file(gui, tmp_path):
     gui.ctrl.overlays_api.set_param("my-extension", "xy", np.zeros((6, 6)))
     dlg = _dialog(gui)
     text = str(dlg.notes_label.cget("text"))
+    assert text == "\n".join(gui.ctrl.nifti_reorient_notes())
     assert "Goes with it: lesion" in text and "removed: what my-extension drew" in text
     before = _all_of(gui.ctrl)
     dlg.tabs.select(1)

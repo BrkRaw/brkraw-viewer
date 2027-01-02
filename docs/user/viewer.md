@@ -45,9 +45,16 @@ Below the tree, the **Crosshair** card writes the place of the crosshair at its 
 then shows two lines: the layer's name above, and below it the color, number and name of the label at the crosshair (a
 dash and "no label here" outside every label). Under it, the **Status panel** (headed **Image**) lists name/value rows
 for the shown image (Matrix, Frames, Voxel, TR, Space and Zoom, with Hook, Slicepack, RGB and Frame groups when they
-apply); a row that needs attention, for example frames lost while loading, is drawn in a warning color. The TR row shows the
-source of the value in its tooltip. **Refresh** re-reads
-the settings, reopens the current dataset and selects the same scan and
+apply); a row that needs attention, for example frames lost while loading, is drawn in a warning color.
+
+**Volume TR** is the time from one volume to the next. Point at **TR** in the Status panel to see its source.
+For radial scans in the SORDINO and ZTE families, the viewer multiplies the number of spokes per volume
+(`NPro`) by the time per spoke (`PVM_RepetitionTime`). Old scans without `PVM_RepetitionTime` use
+`NPro x RepetitionTime`. If the viewer cannot calculate this product, it divides scan time by the number
+of cycles, provided there are at least two cycles. It uses the same division for segmented EPI. If the
+volume TR is unknown for these scans, the **TR** field shows a dash. The viewer omits the time for one spoke or shot.
+
+**Refresh** re-reads the settings, reopens the current dataset and selects the same scan and
 reconstruction again. The **Study Info** button in the top bar opens the study parameters.
 The **Hook** controls are in the same top bar (see [Controls](#controls)).
 
@@ -395,8 +402,9 @@ stands beside the icons and shows the chosen view alone.
 In a narrow window (0.6.1) the sliders of 1x3 stand on a line of their own, each above its view, and the position box and
 the layout icons one line higher. In 2x2 the three sliders share that line in equal parts.
 
-Resizing the window keeps the views square-ish and the crosshair in sync across views. Every change of view (another layout,
-another single view, a resized window) fits the image to the width or height of its pane; zoom 1x is that fit.
+Changing the layout, switching slice views or resizing the window fits the slices to their panes at 1x.
+To enlarge the 3D view in **2x2**, choose **Single** and click **3D**. The viewer keeps the 3D viewing
+angle, pan and zoom when you switch between these layouts.
 
 ![The 1x3 layout: three slice views of the rat EPI over its RARE underlay, the side panel and the Layers list](img/layout-1x3.png)
 
@@ -565,8 +573,12 @@ accepted and adds nothing.
 
 Mouse (in the 3D view only):
 
-- **Left-drag** rotates; **right-drag** or **Shift + left-drag** pans; the **wheel** zooms.
-- **Double-click** resets the view.
+- **Left-drag** rotates. **Right-drag** or **Shift + left-drag** pans.
+- Roll the mouse wheel up over the 3D image to zoom in or down to zoom out. In **2x2**, the **Zoom**
+  slider controls the three slice views. In **Single** with **3D** selected, it controls the 3D view
+  from 1x to 4x. The wheel can go past either end. The number beside the slider shows the actual zoom.
+- To see the whole volume again, double-click the 3D image or click **Reset**. This centers the view
+  and restores the starting angle and 1x zoom.
 
 Corner icons: **Reset** (reset view), **Fast / Full** (quality), **PNG** (snapshot), **Cut** (see
 [Cut-away](#cut-away)) and a **...** menu with the **Glass brain** preset and the **Axis guide** switch. While you drag, a reduced-resolution image is drawn; the full image follows on
@@ -712,7 +724,8 @@ The other controls:
   Gap is grayed out while Crosshair is off
 - **RGB**: show data whose fourth axis has three channels as color; the indicator is on only for data the
   scan declares as color, and it is off for other data
-- **Zoom**: scale the view from 1x to 4x
+- **Zoom**: scale the slice views from 1x to 4x. In **Single** with **3D** selected, it controls the
+  [3D view](#3d-view).
 - **Background**: Black or White, see [Background](#background).
 - **Value**: the value at the crosshair is listed in the [Layers box](#layers-box). For multi-frame data the time series
   of the crosshair voxel is the **Voxel** tab of the [Timecourse panel](#roi-timecourse); clicking the plot moves to that frame.
@@ -728,13 +741,10 @@ The other controls:
   off for every scan you open; set [`viewer.hook.auto_apply`](config.md#viewer-settings) to `true` to have it on when the scan has a usable hook. The
   gear button opens a menu with **Hook options...** (edits the hook
   options; disabled when the scan has no hook) and **Install hooks...** (opens the Plugin manager on hook
-  packages). This is the converter hook of the scan, not a viewer extension. The apply state and the options are
-  one state shared with the Convert tab (kept once per scan and hook): **Apply** in either tab
-  changes them for both, and an open Hook Options window in the other tab shows the new
-  values. If the options window cannot open (the scan has no hook, the hook cannot be
-  loaded, or it has no options), a message says which.
-  The Hook is a slot of its own, separated from Study Date, with a fixed width kept for a later hook list; a long hook
-  name ends in an ellipsis and the full name is shown as a tooltip.
+  packages). The top bar controls the converter hook for both viewing and [conversion](convert.md).
+  The **Convert** tab shows whether the hook is applied. The viewer keeps the options for each hook
+  and reloads the image when you apply new options to an active hook. If the options window cannot
+  open, a message explains why. Point at a shortened hook name to see the full name.
 
 The control boxes (Control, Colormap, ROI tool, Segment tool, Layers) are framed cards in a side panel on the
 right of the views. Click a box title to fold or unfold it (Control, ROI tool and Layers start
@@ -803,7 +813,7 @@ fill and lasso is on.
 the button it goes to the point of release, and the other views and values follow. A release outside the image uses
 the last point inside it. A click with the ROI tool moves the crosshair and leaves no ROI.
 
-**Leaving a tool.** Press its button again or press **Esc**; a short line under the buttons says so while a tool is on.
+**Leaving a tool.** Press the active ROI or paint tool's button again or press **Esc**.
 Folding the tool's box also ends it. Switching to another tool ends the stroke in progress or drops a drag in progress.
 Leaving the ROI tool keeps the selected ROI.
 
@@ -1047,7 +1057,8 @@ or remove it. The viewer uses the first 3D volume and warns if the images do not
 - To compare scans at the same place, left-click another scan in **Scans**. The underlay picture stays in
   place. Its name and **Value** at the crosshair stay the same in the bottom row of **Layers**.
 - To adjust either image, select its row. Each image has its own colormap, range, opacity and interpolation.
-  By default, the scan starts at **60 %** opacity when you add an underlay. Lower **Opacity** on the scan
+  The scan starts at **60 %** opacity over an underlay unless the study has a saved value, which the viewer restores.
+  Lower **Opacity** on the scan
   row to see more of the underlay. Replacing the underlay keeps the scan's current opacity.
 - To see the scan alone, uncheck the underlay row. Check it again to bring the underlay back at the same place.
 - To remove it, right-click its row and choose **Remove underlay**, or select the row and click **Delete**.
@@ -1182,8 +1193,9 @@ position was entered before it was converted. Show the file as the image ([NIfTI
 **Orientation** section at the top of the left panel and press **Reorient...**. The button is gray for a scan, and
 while another image is shown over the file (close that one first); its tooltip says why.
 
-The **Reorient** window names the file and lists the layers and ROIs that move with it. An underlay shared
-with the scan stays in place. An underlay added to the file moves with it in the preview. Drawings of extensions
+**Reorient...** never changes the original file. The window names the file and lists the layers and ROIs
+that move with it. An underlay shared with the scan stays in place. An underlay added to the file moves
+with it in the preview. Drawings of extensions
 cannot go with it, and the window says so. Every change is shown in the views at once, and a line says what it does:
 **no change: the orientation in the file**, **mirror: left and right swap** or **no mirror (rotation or permutation
 only)**. The file is turned or mirrored about the center of its grid; the voxel values do not change. Only the tab that
@@ -1197,9 +1209,8 @@ is open counts.
 Then choose one of:
 
 - **Save as...**: writes a new NIfTI file (by default `<name>_reoriented.nii.gz` beside the original) with the same
-  data and a corrected sform and qform, and a `.json` file beside it that records the correction. The original file is
-  never changed, and nothing is replaced: a name that is taken is refused. The new file is then shown in place of the
-  old one, with your layers, unsaved labels and ROIs still on it.
+  data and a corrected sform and qform, and a `.json` file beside it that records the correction. Choose an unused
+  name. The viewer opens the new file with your layers, unsaved labels and ROIs still on it.
 - **Apply to view only** writes nothing. The viewer remembers the correction until you close the program.
   When you return to the file, the correction turns only the file. The underlay stays in place, whether it
   comes from a scan or a NIfTI file. The status says **orientation corrected (not saved)**.
@@ -1368,7 +1379,7 @@ Data with a single volume show the table only. In a [preview](#preview-and-full-
 
 ![The Timecourse panel with the ROI1 tab: the plot of the mean, its statistics and Export CSV](img/roi-timecourse.png)
 
-*Figure: the Timecourse panel with the ROI1 tab. The statistics table (Voxels, Mean, SD, Min, Max, tSNR), the Y axis choice and Export CSV form one column at the right of the plot. The ROI tool is on, with the line "Press again or Esc to leave"; the status line says "165 voxels in 1 slice".*
+*Figure: the Timecourse panel with the ROI1 tab. The statistics table (Voxels, Mean, SD, Min, Max, tSNR), the Y axis choice and Export CSV form one column at the right of the plot. The ROI tool is on and the status line says "165 voxels in 1 slice".*
 
 ![Two ROIs on the X-Y view and the Timecourse panel with the ROI1 and ROI2 tabs](img/roi-timecourse-add-roi.png)
 
@@ -1487,9 +1498,9 @@ are painted, so voxels inside the outline that are below or above the range stay
 
 ### Fit to image
 
-**Fit to image** moves a roughly drawn or roughly made label, such as a brain mask, to the edge seen in the image.
-It looks for the edge where the brightness is halfway between the values just inside and outside the label.
-It changes only the active row of the label table. Other labels of the layer stay as they are.
+**Fit to image** moves the edge of a rough label, such as a brain mask, toward a nearby edge in the image.
+**Distance (mm)** limits how far it can move in one step. A dark rim at the edge of a bright brain stays
+outside the mask. Only the active label changes.
 
 1. In **Segment tool**, select the label layer and the row of the label.
 2. Choose the image in **Draw on**.
@@ -1497,10 +1508,10 @@ It changes only the active row of the label table. Other labels of the layer sta
 4. Set the options.
 5. Press **Fit to image**.
 
-The **Fit to image** button is off while the viewer calculates the preview.
-This takes about one second for an image of 90 x 90 x 43 voxels.
+The **Fit to image** button is off while the viewer calculates the preview. A progress bar appears
+if the preview or fit takes more than a moment.
 
-One **Undo** takes back one press. A second press goes on from the present label.
+Press **Undo** to reverse the last fit. Press **Fit to image** again to start from the new edge.
 
 | Option | Range | Default | What it does |
 | --- | --- | --- | --- |
@@ -1520,6 +1531,19 @@ Limits:
 - Where tissue of the same brightness touches the label, there is no edge to find. Look at the preview and
   correct the label by hand.
 - A label layer that was read from a NIfTI file cannot be edited, so the button is off for it.
+
+### Trim outside and Fill holes
+
+Select the label you want to edit in **Segment tool**. Both buttons change the active label directly.
+**Preview** shows only the result of **Fit to image**. Press **Undo** once to reverse either change.
+
+- **Trim outside** removes parts attached to the main mask by a connection thinner than **Width (mm)**,
+  such as skull or muscle touching the brain. Set **Width (mm)** from 0.05 to 5 mm (default 0.3 mm).
+  Trimming always works on the whole volume. It can remove thin parts of the brain too.
+  Check the result. If you lose tissue, press **Undo** and try a smaller width.
+- **Fill holes** fills gaps enclosed by the label. With **3D** on, a gap that opens to the outside
+  through another slice stays open. Turn **3D** off to fill holes slice by slice. The viewer then fills
+  the gap on each slice where the label surrounds it. Other labels keep their voxels.
 
 ### Undo, cancel and save
 

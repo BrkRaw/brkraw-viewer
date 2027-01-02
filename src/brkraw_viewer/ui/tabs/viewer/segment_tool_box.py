@@ -18,7 +18,6 @@ from brkraw_viewer.ui.tabs.viewer.fit_box import FitBox
 from brkraw_viewer.ui.tabs.viewer.paint_tool import PaintTool
 
 PAINT_TOOLS = ("brush", "eraser", "fill", "lasso")
-LEAVE_HINT = "Press again or Esc to leave"
 LEAVE_TIP = "press again or Esc to leave"
 
 
@@ -44,7 +43,6 @@ class SegmentToolBox(ttk.Frame):
         self._listener: Optional[Callable[[], None]] = None
         self._tool_command: Optional[Callable[[], None]] = None
         self._scan_selector: Optional[Callable[[], None]] = None
-        self._paint_reason = ""
         self.ended_by_scan = False  # the tool that ended itself last was ended by another scan
         two_columns(self)
         self.tool_var = tk.StringVar(master=self, value="crosshair")  # the pressed tool of the shared group
@@ -64,9 +62,9 @@ class SegmentToolBox(ttk.Frame):
             btn.tooltip.text = tips[idx]  # type: ignore[attr-defined]
             btn.grid(row=0, column=idx, sticky="ns", padx=(0 if idx == 0 else COL_GAP // 2, 0))
             self.tool_buttons[tool] = btn
-        # how to leave a tool; the line is there (empty) without one, so nothing jumps
-        self.hint = ttk.Label(self.paint.tool_row, text="", font="TkSmallCaptionFont")
+        self.hint = ttk.Label(self.paint.tool_row, text="", font="TkSmallCaptionFont", wraplength=240)
         self.hint.grid(row=1, column=0, columnspan=12, sticky="w")
+        self.hint.grid_remove()
         # Plot sits in the section's one button row (Add Remove Rename, Plot, Save label...)
         self.plot_button = icon_button(self.paint.bar, "plot", "Plot", self._on_plot)
         self.paint.layout_buttons(self.plot_button)
@@ -83,9 +81,6 @@ class SegmentToolBox(ttk.Frame):
     def set_scan_selector(self, selector: Optional[Callable[[], None]]) -> None:
         """``selector()`` selects the scan's row in Layers (the side panel's Layers box)."""
         self._scan_selector = selector
-
-    def show_hint(self, on: bool) -> None:
-        self.hint.configure(text=self._paint_reason or (LEAVE_HINT if on else ""), wraplength=240)
 
     def leave(self, *, select_scan: bool) -> None:
         """A paint tool was left: drop its own empty layer; ``select_scan`` selects the scan in Layers."""
@@ -154,9 +149,13 @@ class SegmentToolBox(ttk.Frame):
         getter = getattr(self._callbacks, "viewer_paint_state", None)
         state = getter() if callable(getter) else {}
         enabled = bool(state.get("enabled"))
-        self._paint_reason = state.get("paint_reason", "")
-        self.show_hint(self.painting)
-        usable = not self._paint_reason and (enabled or bool(state.get("can_new")))
+        reason = state.get("paint_reason", "")
+        self.hint.configure(text=reason)
+        if reason:
+            self.hint.grid()
+        else:
+            self.hint.grid_remove()
+        usable = not reason and (enabled or bool(state.get("can_new")))
         for btn in self.tool_buttons.values():
             btn.configure(state="normal" if usable else "disabled")
         self.plot_button.configure(state="normal" if enabled else "disabled")

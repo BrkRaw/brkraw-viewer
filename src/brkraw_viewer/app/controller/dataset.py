@@ -10,7 +10,7 @@ from brkraw.specs import context_map as context_map_core
 from brkraw.specs import remapper as remapper_core
 from brkraw.specs.context_map import output as context_map_output
 from .helper import format_value as _format_value
-from ...core.volume_tr import is_radial_family, volume_tr
+from ...core.volume_tr import is_radial_family, is_segmented_epi, volume_tr
 
 if TYPE_CHECKING:
     from brkraw.api.types import (
@@ -197,10 +197,21 @@ class DatasetController:
         return rows
 
     def _tree_tr(self, scan_id: int, method: str, listed: object) -> str:
-        """The TR column in ms: brkraw's ``TR (ms)``; for SORDINO and ZTE, where that is the spoke TR, the volume TR."""
-        if not is_radial_family(method):
-            return _tr_text(listed)
+        override = self._volume_tr_text(scan_id, method)
+        return _tr_text(listed) if override is None else override
+
+    def _volume_tr_text(self, scan_id: int, method: str) -> Optional[str]:
+        """Volume TR in ms or "-" for a spoke or shot TR, None to keep the listed value."""
+        radial = is_radial_family(method)
+        if not radial and "epi" not in method.lower():
+            return None
         scan = self.get_scan(scan_id)
+        if not radial:
+            try:
+                if not is_segmented_epi(getattr(scan, "file_method", None)):
+                    return None
+            except Exception:
+                return None  # Keep the listed TR when the method file is unreadable.
         if scan is None or not scan.avail:
             return "-"
         tr = volume_tr(scan, min(scan.avail))[0]
@@ -539,9 +550,10 @@ class DatasetController:
             return {}
         if isinstance(summary, dict):
             method = _format_value(summary.get("Method", "")).strip()
-            if is_radial_family(method):  # its listed TR is the spoke TR
+            override = self._volume_tr_text(scan_id, method)
+            if override is not None:
                 summary = dict(summary)
-                summary["TR (ms)"] = self._tree_tr(scan_id, method, summary.get("TR (ms)"))
+                summary["TR (ms)"] = override
         return summary
 
     def search_params(self, scan_id: int, reco_id: int, scope: str, query: str, *, limit: int = 500) -> dict:

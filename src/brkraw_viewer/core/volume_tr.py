@@ -1,4 +1,4 @@
-"""The volume TR of a scan: the time of one volume, never the TR of one spoke.
+"""The volume TR of a scan: the time of one volume, never the TR of one spoke or shot.
 
 For the SORDINO and ZTE family the volume TR is NPro x PVM_RepetitionTime of the method file (RepetitionTime
 only in old scans without PVM_RepetitionTime). Without these, and for every other scan, it is
@@ -35,11 +35,23 @@ def _positive(value: Any) -> Optional[float]:
     return None
 
 
-def _family_tr(scan: Any) -> Tuple[bool, Optional[float], str]:
-    """(scan is of the family, NPro x TR in s or None, the source naming that TR), from the method file."""
-    params = getattr(scan, "file_method", None)
-    if params is None or not is_radial_family(params.get("Method")):
-        return False, None, SOURCE_NPRO
+def is_segmented_epi(params: Any) -> bool:
+    """Only a multi-shot EPI reports the shot TR in place of the volume TR.
+
+    EPI method files from ParaVision 5.1, 6.0.1 and 360 V3.7 used NSegments
+    for the segment count. No ParaVision 7 file was available for review.
+    """
+    if params is None or "epi" not in str(params.get("Method")).lower():
+        return False
+    try:
+        segments = _positive(params.get("NSegments"))
+    except (TypeError, ValueError):
+        return False
+    return segments is not None and segments > 1
+
+
+def _radial_tr(params: Any) -> Tuple[Optional[float], str]:
+    """NPro x TR in seconds and the source naming that TR, from the method file."""
     repetition, source = params.get("PVM_RepetitionTime"), SOURCE_NPRO
     if repetition is None:
         repetition, source = params.get("RepetitionTime"), SOURCE_NPRO_OLD
@@ -47,10 +59,10 @@ def _family_tr(scan: Any) -> Tuple[bool, Optional[float], str]:
         npro, step = _positive(params.get("NPro")), _positive(repetition)
     except (TypeError, ValueError):
         logger.warning("Volume TR: NPro or the repetition time is not a number", exc_info=True)
-        return True, None, source
+        return None, source
     if npro is None or step is None:
-        return True, None, source
-    return True, npro * step / 1000.0, source
+        return None, source
+    return npro * step / 1000.0, source
 
 
 def _cycle_tr(scan: Any, reco_id: int) -> Optional[float]:
@@ -69,17 +81,21 @@ def _cycle_tr(scan: Any, reco_id: int) -> Optional[float]:
 
 
 def volume_tr(scan: Any, reco_id: int) -> Tuple[Optional[float], Optional[str], bool]:
-    """(volume TR in s or None, its source or None, scan is of the SORDINO/ZTE family).
+    """(volume TR in s or None, its source or None, must suppress the listed TR).
 
-    For the family VisuAcqRepetitionTime is the spoke TR: a caller must not use it instead of None.
+    VisuAcqRepetitionTime times one spoke for SORDINO/ZTE or one shot for segmented EPI.
     """
     try:
-        family, tr, source = _family_tr(scan)
+        params = getattr(scan, "file_method", None)
+        radial = params is not None and is_radial_family(params.get("Method"))
+        if radial:
+            tr, source = _radial_tr(params)
+            if tr is not None:
+                return tr, source, True
+        suppress_listed = radial or is_segmented_epi(params)
     except Exception:
-        # Without the method name the scan can be of the family: no other TR may stand in.
+        # Without the method name the scan could be radial or segmented.
         logger.warning("Volume TR: the method file was not read", exc_info=True)
-        family, tr, source = True, None, SOURCE_NPRO
-    if tr is not None:
-        return tr, source, family
+        suppress_listed = True
     tr = _cycle_tr(scan, reco_id)
-    return tr, None if tr is None else SOURCE_CYCLES, family
+    return tr, None if tr is None else SOURCE_CYCLES, suppress_listed

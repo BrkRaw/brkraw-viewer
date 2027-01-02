@@ -773,7 +773,7 @@ class ViewerController(
         return out, aff
 
     def _volume_tr_info(self, scan: Any, sid: int, rid: int) -> tuple[Optional[float], Optional[str], bool]:
-        """core.volume_tr of the reco: (s or None, source, SORDINO/ZTE family), cached per (scan, reco)."""
+        """core.volume_tr of the reco: (s or None, source, suppress listed TR), cached per (scan, reco)."""
         key = (int(sid), int(rid))
         cache = self.__dict__.setdefault("_volume_tr_cache", {})
         if key not in cache:
@@ -785,8 +785,8 @@ class ViewerController(
         return self._volume_tr_info(scan, sid, rid)[0]
 
     def _repetition_time_info(self) -> tuple[Optional[float], Optional[str]]:
-        if self._derived_name is not None and self._derived_tr is not None:
-            return self._derived_tr, "derived"
+        if self._derived_name is not None:
+            return self._derived_tr, ("derived" if self._derived_tr is not None else None)
         if self._external_name is not None:
             return self._external_tr, ("external" if self._external_tr is not None else None)
         sid = self.state.dataset.selected_scan_id
@@ -797,11 +797,9 @@ class ViewerController(
             scan = self.dataset.get_scan(int(sid))
         except Exception:
             return None, None
-        vol, source, family = self._volume_tr_info(scan, int(sid), int(rid))
-        if vol is not None:
+        vol, source, suppress_listed = self._volume_tr_info(scan, int(sid), int(rid))
+        if vol is not None or suppress_listed:
             return vol, source
-        if family:  # VisuAcqRepetitionTime is the spoke TR
-            return None, None
         try:
             params = scan.avail[int(rid)].file_visu_pars
             val = params.get("VisuAcqRepetitionTime")
@@ -815,7 +813,7 @@ class ViewerController(
 
     def repetition_time(self) -> Optional[float]:
         """Volume TR in seconds, or None: external or derived ``tr``; NPro x PVM_RepetitionTime (SORDINO, ZTE);
-        VisuAcqScanTime / cycles; else VisuAcqRepetitionTime (never for SORDINO and ZTE)."""
+        VisuAcqScanTime / cycles; else VisuAcqRepetitionTime (never for SORDINO, ZTE or segmented EPI)."""
         return self._repetition_time_info()[0]
 
     def repetition_time_source(self) -> Optional[str]:
@@ -7660,17 +7658,39 @@ class ViewerController(
                 return
         self._render_viewer_views()
 
+    def _single_3d_pane(self):
+        panel = self._right_panel()
+        if panel is not None:
+            layout = panel.viewport_layout()
+            if layout.layout == "single" and layout.single == "3d":
+                return panel.pane3d
+        return None
+
+    def on_viewer_3d_zoom(self, value: float) -> None:
+        """The camera owns the Zoom row only when it has the whole pane."""
+        if self._single_3d_pane() is not None:
+            self._view.set_viewer_zoom_value(value)
+
     def on_viewer_zoom_change(self, value: float) -> None:
         try:
-            self.state.viewer.zoom = max(1.0, min(4.0, float(value)))
+            zoom = max(1.0, min(4.0, float(value)))
         except Exception:
-            self.state.viewer.zoom = 1.0
+            zoom = 1.0
+        pane = self._single_3d_pane()
+        if pane is not None:
+            pane.set_zoom(zoom)
+            return
+        self.state.viewer.zoom = zoom
         if self._view is not None:
-            self._view.set_viewer_zoom_value(self.state.viewer.zoom)
+            self._view.set_viewer_zoom_value(zoom)
         self._render_viewer_views()
 
     def on_viewer_zoom_reset(self) -> None:
-        """Zoom 1 without a draw: another layout was chosen, its one draw follows."""
+        """Show the camera zoom or fit the slices before the layout's one draw."""
+        pane = self._single_3d_pane()
+        if pane is not None:
+            self._view.set_viewer_zoom_value(pane.camera.zoom)
+            return
         self.state.viewer.zoom = 1.0
         if self._view is not None:
             self._view.set_viewer_zoom_value(1.0)

@@ -9,7 +9,7 @@ from typing import Optional
 
 import numpy as np
 
-from brkraw_viewer.core import fit
+from brkraw_viewer.core import brainmask, fit, trim
 from brkraw_viewer.core.layers import Layer
 from brkraw_viewer.core.painter import LabelEditor
 
@@ -17,10 +17,16 @@ from ..services.viewer_config import load_viewer_config, save_viewer_config
 
 logger = logging.getLogger("brkraw.viewer")
 
-DEFAULTS = {"distance": 0.5, "direction": "both", "smoothness": 3.0, "three_d": True}
+DEFAULTS = {"distance": 0.5, "direction": "both", "smoothness": 3.0, "three_d": True, "width": 0.3}
 DIRECTIONS = {"both": "Grow and shrink", "grow": "Only grow", "shrink": "Only shrink"}
-RANGES = {"distance": ("Distance", 0.01, 10), "smoothness": ("Smoothness", 0.1, 10)}
-_CHANGED = "Fit to image: the label or the image changed meanwhile; nothing was changed."
+RANGES = {"distance": ("Distance", 0.01, 10), "smoothness": ("Smoothness", 0.1, 10),
+          "width": ("Width", 0.05, 5)}
+_FIT = "Fit to image"
+_TRIM = "Trim outside"
+_FILL = "Fill holes"
+_CHANGED = "{action}: the label or the image changed meanwhile; nothing was changed."
+_FIELDS = {_FIT: ("distance", "direction", "smoothness", "three_d"),
+           _TRIM: ("width",), _FILL: ("three_d",)}
 
 
 def fit_options(values: dict, *, saved: bool = False) -> dict:
@@ -46,6 +52,13 @@ def fit_options(values: dict, *, saved: bool = False) -> dict:
     return options
 
 
+def _parameters(action: str, values: dict) -> dict:
+    """An incomplete field only affects the calculation that uses it."""
+    fields = _FIELDS[action]
+    options = fit_options({key: values[key] for key in fields if key in values})
+    return {key: options[key] for key in fields}
+
+
 @dataclass(frozen=True)
 class _Target:
     layer: Layer
@@ -55,9 +68,17 @@ class _Target:
     stamp: tuple
 
 
-def _calculate(mask, image, spacing, blocked, options):
+def _calculate(mask, image, spacing, blocked, options, action):
     """The slice fitter works along the last axis. Prefer the last largest spacing."""
+    if action == _TRIM:
+        return trim.trim_mask(mask, spacing, width=options["width"])
     axis = 2 if options["three_d"] else 2 - int(np.argmax(spacing[::-1]))
+    if action == _FILL:
+        box = fit._box(mask, (0, 0, 0))
+        drawing = np.moveaxis(mask[box], axis, 2)
+        filled = brainmask.fill_holes(drawing, three_d=options["three_d"])
+        mask[box] = np.moveaxis(filled, 2, axis)
+        return mask
     if axis != 2:
         mask, image, blocked = (np.moveaxis(a, axis, 2) for a in (mask, image, blocked))
         spacing = spacing[[i for i in range(3) if i != axis] + [axis]]
@@ -71,9 +92,11 @@ class FitLabelMixin:
     """A debounced preview and a press share the same worker and validity check."""
 
     _fit_busy = False
+    _fit_running = None
     _fit_controls = None
     _fit_options = None
     _fit_preview = None
+    _fit_revision = 0
     _fit_target = None
     _fit_timer = None
     _fit_pending = False
@@ -86,12 +109,11 @@ class FitLabelMixin:
         return fit_options(prefs if isinstance(prefs, dict) else {}, saved=True)
 
     def on_fit_prefs_change(self, prefs: dict) -> None:
+        self._fit_controls = prefs
         try:
             options = fit_options(prefs)
         except ValueError:
-            self._fit_controls = None
             return
-        self._fit_controls = options
         try:
             config = load_viewer_config()
             if not isinstance(config.get("ui"), dict):
@@ -120,7 +142,9 @@ class FitLabelMixin:
         # image, offset and grid without copying or sampling it during a redraw.
         image, grid = volume
         viewer = self.state.viewer
-        stamp = (self._paint_scan_key(), id(data), editor.last_step(), layer.placed_affine.tobytes(),
+        # Extensions can edit shared voxels in place without a new undo step.
+        revision = self.__dict__.get("_layer_voxels", {}).get(layer.id, 0)
+        stamp = (self._paint_scan_key(), id(data), editor.last_step(), revision, layer.placed_affine.tobytes(),
                  choice, id(self._viewer_volume if source == "base" else self._underlay["data"]),
                  viewer.frame_index, tuple(viewer.extra_indices or ()), image.ctypes.data,
                  image.shape, image.strides, grid.affine.tobytes())
@@ -168,33 +192,43 @@ class FitLabelMixin:
         if had_line and self._fit_preview is None:
             # The active index can change without an image redraw.
             self._view.after(0, self._render_viewer_views)
-        return {"enabled": self._segment_layer() is not None, "busy": self._fit_busy,
+        working = self._fit_busy and self._fit_running == self._fit_current()
+        return {"enabled": self._segment_layer() is not None, "busy": self._fit_busy, "working": working,
                 "preview": self._fit_options is not None, "ready": self._fit_preview is not None}
 
     def on_viewer_fit_preview(self, options: Optional[dict]) -> None:
         try:
-            self._fit_options = None if options is None else fit_options(options)
+            self._fit_options = None if options is None else _parameters(_FIT, options)
         except ValueError:
             self._fit_options = {}  # keep the switch on while a number is incomplete
         if options is not None:
-            self._fit_controls = self._fit_options
+            self._fit_controls = options
         redraw = self._fit_preview is not None
         self._fit_queue(self._fit_current() if self._fit_options else None)
         if redraw:
             self._render_viewer_views()
 
     def on_viewer_fit(self, options: dict) -> None:
+        self._fit_press(_FIT, options)
+
+    def on_viewer_trim(self, options: dict) -> None:
+        self._fit_press(_TRIM, options)
+
+    def on_viewer_fill_holes(self, options: dict) -> None:
+        self._fit_press(_FILL, options)
+
+    def _fit_press(self, action, options) -> None:
         if self._fit_busy:
             return
-        try:
-            options = fit_options(options)
-        except ValueError as exc:
-            self.on_viewer_paint_message(f"Fit to image: {exc}")
-            return
         self._fit_controls = options
+        try:
+            options = _parameters(action, options)
+        except ValueError as exc:
+            self.on_viewer_paint_message(f"{action}: {exc}")
+            return
         target = self._segment_layer()
         if target is None:
-            self.on_viewer_paint_message("Fit to image: draw the label first.")
+            self.on_viewer_paint_message(f"{action}: draw the label first.")
             return
         refusal = self._paint_refusal(target[0]) or self._missing_paint_grid(target[0])
         if refusal:
@@ -202,7 +236,10 @@ class FitLabelMixin:
             return
         current = self._fit_current()
         if current is None:
-            self.on_viewer_paint_message(_CHANGED)
+            self.on_viewer_paint_message(_CHANGED.format(action=action))
+            return
+        if action != _FIT:
+            self._fit_start(current, options, preview=False, action=action)
             return
         if self._fit_options is not None and self._fit_options != options:
             self.on_viewer_fit_preview(options)
@@ -211,38 +248,41 @@ class FitLabelMixin:
         else:
             self._fit_start(current, options, preview=False)
 
-    def _fit_start(self, target, options, *, preview: bool) -> None:
+    def _fit_start(self, target, options, *, preview: bool, action=_FIT) -> None:
         data = target.editor.data.copy()
         mask = data == target.index
         if not mask.any():
             if not preview:
-                self.on_viewer_paint_message("Fit to image: draw the label first.")
+                self.on_viewer_paint_message(f"{action}: draw the label first.")
             return
         try:
-            image = self._threshold_array(target.layer, data, target.source).copy()
+            image = blocked = None
+            if action == _FIT:
+                image = self._threshold_array(target.layer, data, target.source).copy()
+                blocked = (data != 0) & ~mask
             spacing = np.linalg.norm(target.layer.placed_affine[:3, :3], axis=0)
-            blocked = (data != 0) & ~mask
         except Exception as exc:
-            self._fit_failed(exc)
+            self._fit_failed(exc, action)
             return
 
         self._fit_busy = True
-        if self._fit_timer is not None:
+        self._fit_running = target
+        if action == _FIT and self._fit_timer is not None:
             # A press during the debounce interval takes the place of the preview.
             self._view.after_cancel(self._fit_timer)
             self._fit_timer = None
         self._render_viewer_views()
-        self.on_viewer_paint_message("Fit to image: working...")
+        self.on_viewer_paint_message(f"{action}: working...")
 
         def work():
             error = result = None
             try:
-                result = _calculate(mask, image, spacing, blocked, options)
+                result = _calculate(mask, image, spacing, blocked, options, action)
             except Exception as exc:
                 error = exc
             while threading.main_thread().is_alive():
                 try:
-                    self.call_on_main(lambda: self._fit_finish(target, data, options, preview, result, error))
+                    self.call_on_main(lambda: self._fit_finish(target, data, options, preview, result, error, action))
                     return
                 except TimeoutError:
                     # The main thread canceled the queued call before it started.
@@ -251,50 +291,61 @@ class FitLabelMixin:
                     # Closing the viewer releases queued main-thread calls.
                     break
             self._fit_busy = False
+            self._fit_running = None
 
         try:
             # Let Rust finish before interpreter shutdown to avoid a native abort.
             threading.Thread(target=work, daemon=False).start()
         except RuntimeError as exc:
             self._fit_busy = False
-            self._fit_failed(exc)
+            self._fit_running = None
+            self._fit_failed(exc, action)
             self._render_viewer_views()
 
-    def _fit_failed(self, error: Exception) -> None:
-        logger.error("Fit to image failed", exc_info=error)
-        self.on_viewer_paint_message(f"Fit to image: failed: {error}")
+    def _fit_failed(self, error: Exception, action) -> None:
+        logger.error("%s failed", action, exc_info=error)
+        self.on_viewer_paint_message(f"{action}: failed: {error}")
 
-    def _fit_finish(self, target, data, options, preview, result, error) -> None:
+    def _fit_finish(self, target, data, options, preview, result, error, action) -> None:
         self._fit_busy = False
+        self._fit_running = None
         current = self._fit_current()
+        try:
+            controls = _parameters(action, self._fit_controls or {})
+        except ValueError:
+            controls = None
         if error is not None:
-            self._fit_failed(error)
+            self._fit_failed(error, action)
         elif (target != current or not np.array_equal(data, target.editor.data)
-              or self._fit_controls != options or (preview and self._fit_options != options)):
-            self.on_viewer_paint_message("Fit to image: preview canceled." if preview else _CHANGED)
+              or controls != options or (preview and self._fit_options != options)):
+            message = "Fit to image: preview canceled." if preview else _CHANGED.format(action=action)
+            self.on_viewer_paint_message(message)
         elif preview:
             self._fit_target = target
             self._fit_preview = result
+            self._fit_revision += 1
             self.on_viewer_paint_message("Fit to image: preview.")
         else:
-            self._fit_apply(target, result)
-            return
+            self._fit_apply(target, result, action)
+            if not self._fit_pending:
+                return
         self._fit_watch()
         if self._fit_pending:
             self._fit_due()
         self._render_viewer_views()
 
-    def _fit_apply(self, target, result) -> None:
+    def _fit_apply(self, target, result, action=_FIT) -> None:
         editor, index = target.editor, target.index
         added = np.count_nonzero(result & (editor.data == 0))
         changed = editor.replace_index(index, result)
         if not changed:
             self._render_viewer_views()
-            self.on_viewer_paint_message("Fit to image: nothing to change.")
+            message = {_FIT: "nothing to change", _TRIM: "nothing removed", _FILL: "no holes to fill"}
+            self.on_viewer_paint_message(f"{action}: {message[action]}.")
             return
         lid = target.layer.id
         self._paint_last = lid
         self._mark_layer_dirty(lid)
         self._paint_refresh(lid)
         self._schedule_label_plot()
-        self.on_viewer_paint_message(f"Fit to image: {added} voxels added, {changed - added} removed.")
+        self.on_viewer_paint_message(f"{action}: {added} voxels added, {changed - added} removed.")
