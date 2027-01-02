@@ -23,7 +23,5 @@ jobs:
           uv python install 3.12
           uv venv --managed-python --python 3.12 env
           uv pip install --python env/bin/python . "brkraw==0.6.2"
-          uv venv --managed-python --python 3.12 env60
-          uv pip install --python env60/bin/python "brkraw-viewer==0.6.0" "brkraw==0.6.2"
       - name: Probe
         run: env/bin/python -I tools/mac_window_probe.py
