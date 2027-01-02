@@ -219,14 +219,17 @@ class StylePanelMixin:
             if not isinstance(source, str):
                 done = self._scan_result(row_id, source)
                 return None if done is None or "error" in done else done  # None while computing
-        key = (id(vol3), self.__dict__.get("_layer_voxels", {}).get(row_id, 0), tuple(vol3.shape), s["target"])
+        # Frame slices are temporary views whose Python ids can repeat on the next frame.
+        owner = vol3.base if isinstance(vol3.base, np.ndarray) else vol3
+        key = (vol3.ctypes.data, vol3.shape, vol3.strides, vol3.dtype, s["target"],
+               self.__dict__.get("_layer_voxels", {}).get(row_id, 0))
         cache = self.__dict__.setdefault("_style_hist_cache", {})
         hit = cache.get(row_id)
-        if hit is not None and hit[0] == key:
-            return hit[1]
+        if hit is not None and hit[0] == key and hit[1]() is owner:
+            return hit[2]
         counts, (lo, hi) = log_histogram(vol3)
         out = {"counts": counts, "lo": lo, "hi": hi}
-        cache[row_id] = (key, out)
+        cache[row_id] = (key, weakref.ref(owner), out)
         return out
 
     # ----- range scope: the shown volume or the whole scan -----

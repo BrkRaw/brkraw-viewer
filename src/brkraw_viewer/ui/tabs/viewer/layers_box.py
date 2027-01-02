@@ -451,6 +451,7 @@ class LayersBox(ttk.LabelFrame):
         self.labels_button.grid(row=0, column=3, padx=(6, 0))
         Tooltip(self.mode3d_combo, "draw this layer in the 3D pane")
         self._labels_win: Optional[LabelChecklist] = None
+        self._labels_owner: Optional[tuple] = None
         self.row3d.grid_remove()
 
         self.refresh()
@@ -929,6 +930,7 @@ class LayersBox(ttk.LabelFrame):
             if chosen["kind"] == "label" and chosen["editable"]:
                 self._selected = None  # the paint target was cleared elsewhere
         self._rows = rows
+        self._sync_open_labels()
         if self.rows_sink is not None:
             self.rows_sink(rows)
         self._busy = True
@@ -1090,6 +1092,32 @@ class LayersBox(ttk.LabelFrame):
         if name in r3d.TF_PRESETS:
             self._set_3d(tf=[tuple(p) for p in r3d.TF_PRESETS[name]])
 
+    def _sync_open_labels(self) -> None:
+        """Refresh only an open checklist, including when another row is selected."""
+        win = self._labels_win
+        if win is None or self._labels_owner is None:
+            return
+        if not win.winfo_exists():
+            self._labels_win = None
+            self._labels_owner = None
+            return
+        layer_id, owner = self._labels_owner
+        row = self._row(layer_id)
+        if row is None or row.get("_owner3d") != owner:
+            self._labels_win = None
+            self._labels_owner = None
+            win.destroy()
+            return
+        items = self._callbacks.viewer_3d_label_choices(layer_id)
+        present = {value for value, _ in items}
+        selected = row.get("labels3d")
+        checked = present if selected is None else present.intersection(selected)
+        if items != win._items or checked != win._checked:
+            # Refill the existing tree so the search text and window position survive.
+            win._items = items
+            win._checked = checked
+            win._fill()
+
     def open_labels(self) -> Optional[LabelChecklist]:
         """The "Labels..." checklist of the selected atlas layer (All / None / search)."""
         row = self._row(self._selected)
@@ -1102,9 +1130,23 @@ class LayersBox(ttk.LabelFrame):
             except Exception:
                 pass
         layer_id = row["id"]
-        self._labels_win = LabelChecklist(
-            self, getter(layer_id), row.get("labels3d"),
-            lambda sel, lid=layer_id: self._labels_changed(lid, sel), title=f"3D labels: {row['name']}",
+        owner = row.get("_owner3d")
+        items = getter(layer_id)
+        selected = row.get("labels3d")
+        if selected is not None:
+            selected = [v for v, _ in items if v in selected]
+
+        def change(values):
+            if self._labels_win is not win or not win.winfo_exists():
+                return
+            # A queued click can arrive before the refresh that closes a removed layer's popup.
+            current = next((r for r in self._callbacks.viewer_layer_rows() if r["id"] == layer_id), None)
+            if current is not None and current.get("_owner3d") == owner:
+                self._labels_changed(layer_id, values)
+
+        self._labels_owner = (layer_id, owner)
+        win = self._labels_win = LabelChecklist(
+            self, items, selected, change, title=f"3D labels: {row['name']}",
         )
         return self._labels_win
 
@@ -1452,8 +1494,8 @@ class LayersBox(ttk.LabelFrame):
             lo, hi = data["lo"], data["hi"]
             if span is not None:
                 lo, hi = min(lo, span[0]), max(hi, span[1])
-            if self._hist_key != (id(data), lo, hi):
-                self._hist_key = (id(data), lo, hi)
+            if self._hist_key is None or self._hist_key[0] is not data or self._hist_key[1:] != (lo, hi):
+                self._hist_key = (data, lo, hi)
                 self.histogram.set_data(data["counts"], lo, hi)
         if used is not None:
             self.histogram.set_window(used[0], used[1])

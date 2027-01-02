@@ -378,6 +378,8 @@ class ViewerController(
         # other layers are drawn over it, resampled per shown slice. Arrays given in this
         # process (source "array") are held here; the Python handle adds them.
         self._layers = LayerStack()
+        # Rebuilding a layer keeps its generation. Only dropping its data frees the id for reuse.
+        self._layer_generations: dict[str, int] = {}
         self._layer_data: dict[str, np.ndarray] = {}
         self._layer_windows: dict[tuple, tuple[float, float]] = {}
         self._layer_label_colors: dict[str, dict[int, tuple[int, int, int]]] = {}
@@ -431,7 +433,7 @@ class ViewerController(
         self._label_win = None
         self._label_after_id = None
         self._label_full_requested = False
-        self._labels_key: Optional[tuple] = None  # (layer, label array, volume) the Labels tab was drawn for
+        self._labels_key: Optional[tuple] = None  # state used for the current plot and CSV
         self._labels_last_id: Optional[str] = None
         self._label_series: dict[int, dict] = {}
         self._viewer_space_listeners: list[Callable[[str], None]] = []
@@ -711,15 +713,18 @@ class ViewerController(
         rid = self.state.dataset.selected_reco_id
         if self.state.dataset.path is None or sid is None or rid is None:
             raise ValueError("series: got no shown scan, expected a shown scan (open a dataset and select a scan first)")
-        full_view = self._full_scaled_series()
+        # A derived image has its own grid and sliders. Both read paths serve the scan behind it.
+        snap = self._derived_snap or {}
+        pack_index = snap["indices"][4] if snap else self.state.viewer.slicepack_index
+        full_view = self._full_scaled_series(snap)
         if full_view is not None:
             # fully loaded: the series is the read-only memmap on the display grid with per-frame slope/offset
             # applied lazily (``ScaledSeries``: no float copy; only what the caller indexes is read and scaled).
-            raw_aff = self._viewer_raw_affine
+            raw_aff = snap.get("affine", self._viewer_raw_affine)
             if raw_aff is None:
                 return full_view, np.eye(4)
             try:
-                shown = self._full["cached"].normalized(pack=self._full_pack())  # type: ignore[index]
+                shown = self._full["cached"].normalized(pack=self._full_pack(pack_index))  # type: ignore[index]
                 aff = np.asarray(ras_display_affine(np.asarray(raw_aff, dtype=float), shown.shape[:3]), dtype=float)
             except Exception:
                 aff = np.asarray(raw_aff, dtype=float)
@@ -739,7 +744,7 @@ class ViewerController(
             frame_count=None,
             hook_name=self._viewer_hook_name if hooked else None,
             hook_args=self._viewer_hook_args if hooked else None,
-            slicepack_index=st.slicepack_index,
+            slicepack_index=pack_index,
             space=st.space,
             subject_type=st.subject_type if subject else None,
             subject_pose=st.subject_pose if subject else None,
@@ -769,7 +774,7 @@ class ViewerController(
             raise ValueError(answer[1])
         out, aff = self._series_view(answer[1], answer[2])
         if out.ndim > 4:
-            out = self._series_4d(out, answer[3] if len(answer) > 3 else None)
+            out = self._series_4d(out, answer[3] if len(answer) > 3 else None, snap)
         if self._view is not None:
             self._view.set_status("Series loaded.")
         return out, aff
@@ -2013,14 +2018,12 @@ class ViewerController(
             self._view.set_dataset_path(Path(path) if path else None)
 
     def _off_scan_grid(self, layer: Layer, data: np.ndarray) -> bool:
-        """True when a label layer must be resampled onto the scan's grid before it is compared with the scan:
-        it has a transform, or it was carried from another Space and its axes now differ."""
-        if layer.transform is not None:
-            return True
+        """Compare the grid where the label is drawn with the scan where it is measured."""
         grid = self._display_grid()
-        if layer.id not in self._layer_carried or grid is None:
+        if grid is None:
             return False
-        return tuple(data.shape[:3]) != grid.shape or not np.allclose(layer.affine, grid.affine, rtol=0.0, atol=1e-6)
+        return (tuple(data.shape[:3]) != grid.shape or layer.space != grid.space
+                or not np.allclose(layer.placed_affine, grid.affine, rtol=0.0, atol=1e-6))
 
     def _add_array_layer(
         self,
@@ -2099,6 +2102,7 @@ class ViewerController(
         if released and self._view is not None:
             self._view.set_status(f"Threshold of {', '.join(released)} switched off: its threshold layer was removed.")
         self._nifti_ids().discard(layer_id)
+        self._layer_generations[layer_id] = self._layer_generations.get(layer_id, 0) + 1
         self._layer_data.pop(layer_id, None)
         self.__dict__.get("_layer_3d", {}).pop(layer_id, None)
         self.__dict__.get("_cmap_chosen", set()).discard(layer_id)
@@ -2107,6 +2111,10 @@ class ViewerController(
         if self.__dict__.get("_labels_last_id") == layer_id:
             self._labels_last_id = None
         self._forget_scan_histogram(layer_id)  # a later layer may reuse the id
+        self.__dict__.get("_style_hist_cache", {}).pop(layer_id, None)
+        registered = self.__dict__.get("_reg_labels")
+        if registered is not None and registered[0][0] == layer_id:
+            self.__dict__.pop("_reg_labels", None)
         self.__dict__.get("_style_scope", {}).pop(layer_id, None)
         self.__dict__.get("_layer_partial", set()).discard(layer_id)
         self._layer_editors.pop(layer_id, None)
@@ -5444,14 +5452,21 @@ class ViewerController(
                     on_capture=lambda plot, tag: self._capture_plot(plot, tag, "Label Capture"),
                 )
             )
-        key = self._labels_state_key(target)
-        if win.shown and key != self._labels_key:
-            self._labels_key = key
+        if win.shown and self._label_after_id is None and self._labels_state_key(target) != self._labels_key:
             self._schedule_label_plot()
 
     def _labels_state_key(self, target: tuple) -> tuple:
-        moved = None if target[0].transform is None else target[0].transform.tobytes()
-        return (target[0].id, id(target[1]), id(self._viewer_volume), moved)
+        layer, data = target
+        grid = self._display_grid()
+        scan_grid = None if grid is None else (grid.shape, grid.affine.tobytes(), grid.space)
+        revision = self.__dict__.get("_layer_voxels", {}).get(layer.id, 0)
+        st = self.state.viewer
+        # Frame steps of a fully loaded scan replace the displayed volume but plot the same series.
+        full = self._derived_name is None and self._is_full()
+        source = self._full["cached"] if full else self._viewer_volume  # type: ignore[index]
+        return (layer.id, self._layer_generations.get(layer.id, 0), id(data), revision,
+                layer.placed_affine.tobytes(), scan_grid, id(source), full, st.slicepack_index,
+                st.flatten_frame_groups, tuple(st.extra_indices or ()))
 
     def _refresh_labels_tab(self) -> None:
         """Redraw the Labels tab now when it is the one on screen (otherwise it is drawn when selected)."""
@@ -5519,9 +5534,9 @@ class ViewerController(
         target = self._labels_layer()
         if target is None:
             return None, None, "No label layer."
-        if self._off_scan_grid(*target):  # a moved layer: its labels where it is drawn
+        if self._off_scan_grid(*target):
             target = (target[0], self._labels_on_scan(target[0], target[1]))
-        full_view = self._full_scaled_series()
+        full_view = self._full_scaled_series() if self._derived_name is None else None
         if full_view is not None and int(full_view.shape[3]) > 1:
             # fully loaded: the series is the memmap itself (read in chunks by the plot), not a copy in main
             if target[1].shape != full_view.shape[:3]:
@@ -5554,10 +5569,10 @@ class ViewerController(
         from brkraw_viewer.core.roi import frame_stats, series_statistics
 
         shown_for = self._labels_layer()
-        if shown_for is not None:
-            self._labels_key = self._labels_state_key(shown_for)  # drawn for this: no second refresh from a render
+        key = self._labels_state_key(shown_for) if shown_for is not None else None
         data, labels, msg = self._label_source()
         if data is None or labels is None:
+            self._labels_key = key
             self._label_series = {}
             if msg == _LOADING_FULL and self._in_preview():
                 win.set_message(FULL_NEEDED_TEXT)  # the series needs every frame: Full load first
@@ -5572,7 +5587,7 @@ class ViewerController(
         series = label_series_chunked(data, labels)  # a fully loaded scan is read a few frames at a time
         self._label_series = series
         target = self._labels_layer()
-        colors = self._label_colors(target[0], labels) if target is not None else {}
+        colors = self._label_colors(*target) if target is not None else {}
         names = self._layer_label_names.get(target[0].id, {}) if target is not None else {}
         entries = []
         for value, s in series.items():
@@ -5597,27 +5612,31 @@ class ViewerController(
             )
         x = list(range(int(data.shape[3]))) if not single else [0]
         win.set_data(entries, x, single_frame=single)
+        self._labels_key = key
 
     def labels_csv(self) -> Optional[str]:
         """CSV text of the checked labels of the Labels tab (frame, then mean/sd/n per label), or None."""
         from brkraw_viewer.core.labelstats import labels_csv_text
 
         win = self.label_window()
-        if win is not None and not getattr(win, "shown", True):
-            self._update_label_plot()  # a tab that is not on screen is not kept current
-        if win is None or not self._label_series:
+        target = self._labels_layer()
+        if win is None or target is None:
+            return None
+        if not getattr(win, "shown", True) or self._labels_state_key(target) != self._labels_key:
+            self._cancel_label_refresh()
+            self._update_label_plot()
+        if not self._label_series:
             return None
         values = [v for v in win.visible_values() if v in self._label_series]
         if not values:
             return None
-        target = self._labels_layer()
         return labels_csv_text(
-            layer=target[0].name if target is not None else "",
+            layer=target[0].name,
             scan=self.state.dataset.selected_scan_id,
             reco=self.state.dataset.selected_reco_id,
             values=values,
             series=self._label_series,
-            names=self._layer_label_names.get(target[0].id, {}) if target is not None else {},
+            names=self._layer_label_names.get(target[0].id, {}),
         )
 
     def export_labels_csv(self, path: Optional[str] = None) -> bool:
@@ -5827,13 +5846,15 @@ class ViewerController(
             except Exception:
                 logger.debug("Convert flatten update failed", exc_info=True)
 
-    def _series_4d(self, arr: np.ndarray, fg: Optional[dict]) -> np.ndarray:
+    def _series_4d(self, arr: np.ndarray, fg: Optional[dict], snap: Optional[dict] = None) -> np.ndarray:
         """A series of more than 4 dimensions on the display grid as 4 (x, y, z, frames): flattened in the scan's
         ``convert -F`` order, or the first frame group with the other group indices fixed at the shown ones."""
-        order = "C" if (fg or self._fg or {}).get("order") == "C" else "F"
-        if self.state.viewer.flatten_frame_groups:
+        snap = snap or {}
+        order = "C" if (fg or snap.get("fg", self._fg) or {}).get("order") == "C" else "F"
+        if snap.get("flatten", self.state.viewer.flatten_frame_groups):
             return _fgroups.flatten_tail(np.asarray(arr), arr.ndim - 3, order)
-        cut = (slice(None),) * 3 + tuple(_fgroups.reduce_tail(arr.shape[3:], False, self.state.viewer.extra_indices))
+        extra = snap.get("extra", self.state.viewer.extra_indices)
+        cut = (slice(None),) * 3 + tuple(_fgroups.reduce_tail(arr.shape[3:], False, extra))
         return np.asarray(arr[cut])
 
     # ----- preview first, Full load (office#386 V3) -----
@@ -5991,16 +6012,18 @@ class ViewerController(
             return None
         return self._full_oriented(cached.normalized(pack=self._full_pack()))
 
-    def _full_pack(self) -> Optional[int]:
+    def _full_pack(self, index: Optional[int] = None) -> Optional[int]:
         """The selected slice pack of a fully loaded scan (None when the scan has one pack)."""
         cached = self._full["cached"] if self._full is not None else None
         if cached is None or not cached.packs:
             return None
-        return min(max(int(self.state.viewer.slicepack_index), 0), len(cached.packs) - 1)
+        if index is None:
+            index = self.state.viewer.slicepack_index
+        return min(max(int(index), 0), len(cached.packs) - 1)
 
-    def _full_oriented(self, arr: np.ndarray) -> np.ndarray:
+    def _full_oriented(self, arr: np.ndarray, snap: Optional[dict] = None) -> np.ndarray:
         """``arr`` (a view in brkraw's axis order, the shown pack) on the display grid: a transpose and flips."""
-        aff = self._viewer_raw_affine
+        aff = snap["affine"] if snap else self._viewer_raw_affine
         if aff is None:
             return arr
         try:
@@ -6009,38 +6032,31 @@ class ViewerController(
         except Exception:
             return arr
 
-    def _full_scaled_series(self) -> Optional[Any]:
-        """``_full_display_view`` with slope and offset applied lazily (a ``ScaledSeries``).
+    def _full_scaled_series(self, snap: Optional[dict] = None) -> Optional[Any]:
+        """The selected scan series with slope and offset applied lazily (a ``ScaledSeries``).
 
         The scaling grids (per frame, per slice where Bruker lists it) go through the same swap, slice pack cut and
         reorientation as the data, so each voxel gets its own slope and offset."""
         from brkraw_viewer.app.services.scan_cache import ScaledSeries
 
-        if self._is_full() and self._full["cached"].fg_shape:  # type: ignore[index]
-            # several frame groups: one frame axis (flattened in convert -F order) or the first group with the
-            # other group indices fixed; both are views of the memmap and its scaling grids
-            cached = self._full["cached"]  # type: ignore[index]
-            pack = self._full_pack()
-            sgb, ogb = cached.raw_grids()
-            nd = self._full_oriented(cached.normalized(pack=pack))
-            sv = self._full_oriented(cached.normalized(sgb, pack=pack))
-            ov = self._full_oriented(cached.normalized(ogb, pack=pack))
-            if self.state.viewer.flatten_frame_groups:
-                return ScaledSeries(nd, sv, ov, flatten=cached.fg_order)
-            cut = (slice(None),) * 3 + tuple(
-                _fgroups.reduce_tail(nd.shape[3:], False, self.state.viewer.extra_indices)
-            )
-            return ScaledSeries(nd[cut], sv[cut], ov[cut])
-        view = self._full_display_view()
-        if view is None:
+        if not self._is_full():
             return None
-
         cached = self._full["cached"]  # type: ignore[index]
-        pack = self._full_pack()
+        if not cached.fg_shape and (cached.frame_axis is None or np.ndim(cached.raw) != 4):
+            return None
+        snap = snap or {}
+        pack = self._full_pack(snap["indices"][4] if snap else None)
         sgb, ogb = cached.raw_grids()
-        return ScaledSeries(
-            view, self._full_oriented(cached.normalized(sgb, pack=pack)), self._full_oriented(cached.normalized(ogb, pack=pack))
-        )
+        nd = self._full_oriented(cached.normalized(pack=pack), snap)
+        sv = self._full_oriented(cached.normalized(sgb, pack=pack), snap)
+        ov = self._full_oriented(cached.normalized(ogb, pack=pack), snap)
+        if not cached.fg_shape:
+            return ScaledSeries(nd, sv, ov)
+        if snap.get("flatten", self.state.viewer.flatten_frame_groups):
+            return ScaledSeries(nd, sv, ov, flatten=cached.fg_order)
+        extra = snap.get("extra", self.state.viewer.extra_indices)
+        cut = (slice(None),) * 3 + tuple(_fgroups.reduce_tail(nd.shape[3:], False, extra))
+        return ScaledSeries(nd[cut], sv[cut], ov[cut])
 
     def on_viewer_full_load(self) -> None:
         self.start_full_load()

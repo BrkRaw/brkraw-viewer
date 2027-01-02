@@ -117,14 +117,17 @@ class View3DMixin:
 
     def _row_3d(self, layer_id: str) -> dict:
         """Fields of a Layers-box row for the 3D row: ``choices3d``, ``mode3d``, ``in3d``, ``labels3d``, ``tf3d``, ``glass3d``."""
+        owner = self._layer_generations.get(layer_id, 0)
         try:
             choices = self.viewer_3d_choices(layer_id)
             o = self.viewer_layer_3d(layer_id)
         except Exception:
-            return {"choices3d": (), "mode3d": r3d.OFF, "in3d": False, "labels3d": None, "tf3d": None, "glass3d": False}
+            return {"choices3d": (), "mode3d": r3d.OFF, "in3d": False, "labels3d": None,
+                    "_owner3d": owner, "tf3d": None, "glass3d": False}
         mode = self._3d_mode(o["mode"], choices)
         mode = mode if mode in choices else r3d.OFF
         return {"choices3d": choices, "mode3d": mode, "in3d": mode != r3d.OFF, "labels3d": o["labels"],
+                "_owner3d": owner,
                 "tf3d": o["tf"], "glass3d": o["glass"]}
 
     def _push_3d(self) -> None:
@@ -250,7 +253,7 @@ class View3DMixin:
         if not layers or layers[0].kind == "rgb":
             return None
         key = (id(self._viewer_volume), self._3d_count("base"), self._3d_base_index(), grid.shape,
-               grid.affine.tobytes())
+               grid.affine.tobytes(), grid.space, layers[0].placed_affine.tobytes(), layers[0].space)
         cached = self.__dict__.get("_3d_brain_cache")
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -343,14 +346,18 @@ class View3DMixin:
                 parts.append((lay.id, id(src), self._3d_count(lay.id), o["mode"], tuple(o.get("labels") or ()) if o.get("labels") is not None else None,
                               tuple(o.get("tf") or ()), bool(o.get("glass")), float(style.alpha), style.cmap, style.window,
                               lay.placed_affine.tobytes(), style.negative, style.neg_cmap, style.neg_window,
-                              style.interpolation, frame, str(st.space),
+                              style.interpolation, frame, str(st.space), lay.space,
                               _colormaps.revision(), (self._3d_labels_map(lay) or (None,))[0],
                               tuple(sorted(self._layer_custom_colors.get(lay.id, {}).items()))
                               if lay.kind == "label" else ()))
             g = self._3d_grid()
-            gkey = (g.shape, g.affine.tobytes()) if g is not None else None
+            gkey = (g.shape, g.affine.tobytes(), g.space) if g is not None else None
             cut = self.viewer_3d_cut()
-            ckey = (cut["clip"], cut["mask"], self._3d_base_index() if cut["mask"] else None)
+            base = self._layers.base
+            mask_source = None
+            if cut["mask"] and base is not None:
+                mask_source = (self._3d_base_index(), base.placed_affine.tobytes(), base.space)
+            ckey = (cut["clip"], cut["mask"], mask_source)
             return (tuple(parts), id(self._viewer_volume), self._3d_count("base"), gkey,
                     tuple(sorted(self.viewer_3d_settings().__dict__.items(), key=str)), ckey)
         except Exception:
@@ -421,12 +428,13 @@ class View3DMixin:
         shown = self._display_grid()
         if pos == 0:
             vol = np.asarray(self._base_frame_view(self._viewer_volume), dtype=np.float32)
-            if shown is None or (tuple(shown.shape) == tuple(grid.shape) and np.allclose(shown.affine, grid.affine)):
-                return vol
+            if shown is None or (shown.shape == grid.shape and shown.space == grid.space
+                                 and np.allclose(shown.affine, grid.affine, rtol=0.0, atol=1e-6)):
+                return _colormaps._rounded_labels(vol) if nearest else vol
             src_grid = shown
             interp = "nearest" if nearest else self.state.viewer.style.interpolation
             key = ("base", id(self._viewer_volume), self._3d_count("base"), self._3d_base_index(), grid.shape,
-                   grid.affine.tobytes(), nearest)
+                   grid.affine.tobytes(), nearest, shown.affine.tobytes(), shown.space, grid.space)
             fill = 0 if nearest else np.nan
         else:
             data = self._layer_data.get(lay.id)
@@ -435,7 +443,7 @@ class View3DMixin:
             frame = self._layers.frame_for(lay.id, base_frame)
             interp = "nearest" if nearest else lay.interpolation
             key = (lay.id, id(data), self._3d_count(lay.id), frame, grid.shape, grid.affine.tobytes(), str(grid.space),
-                   nearest, interp, lay.placed_affine.tobytes())
+                   nearest, interp, lay.placed_affine.tobytes(), lay.space)
             vol = self._first3d(data, frame)
             src_grid = Grid(tuple(vol.shape[:3]), lay.placed_affine, lay.space)
             fill = 0 if nearest else np.nan
@@ -449,6 +457,9 @@ class View3DMixin:
         out = np.empty(grid.shape, dtype=np.float32)
         for k in range(grid.shape[2]):
             out[:, :, k] = sample_slice(vol, matrix, grid.shape, 2, k, interpolation=interp, fill=fill)
+        if nearest and (pos == 0 or lay.kind == "image"):
+            # A saved label map uses the same indices in Surface and Surfaces modes.
+            out = _colormaps._rounded_labels(out)
         # k[1:3] is (id of the array, count): volumes of the layer made from another array or before a change leave
         for old in [k for k in cache if k[0] == key[0] and k[1:3] != key[1:3]]:
             del cache[old]
